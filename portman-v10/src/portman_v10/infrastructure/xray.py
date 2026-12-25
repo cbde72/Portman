@@ -122,7 +122,7 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
     date_query = urlencode({"as_of": holdings_as_of.isoformat()}) if holdings_as_of else ""
     catalog = fetch("/holdings" + ("?" + date_query if date_query else ""))
     funds = [fund["isin"] for fund in catalog["data"] if fund.get("latest")]
-    params = [("portfolio", "1"), ("limit", "500" if all_positions else "25")]
+    params = [("limit", "500" if all_positions else "25")]
     if holdings_as_of:
         params.append(("as_of", holdings_as_of.isoformat()))
     params.extend(("allocation", f"{isin}:{ratios.get(isin, '0')}") for isin in funds)
@@ -131,17 +131,28 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
     cache_key = (base, all_positions, fingerprint)
 
     def load_combined():
-        # Der Depotstand liegt global auf dem Datenserver: Übertragen und Abrufen bleiben ein gesperrter Ablauf.
+        # Der Bestand geht mit jeder Anfrage mit und bleibt nicht auf dem Datenserver (V10-398). Ältere Datenserver
+        # halten ihn global: Übertragen und Abrufen bleiben dort ein gesperrter Ablauf.
+        if catalog.get("depot_in_request"):
+            body = {"rows": rows, "allocation": [value for name, value in params if name == "allocation"],
+                    **{name: value for name, value in params if name != "allocation"}}
+
+            def combined(offset):
+                return fetch("/holdings/combined", {**body, "offset": offset})
+        else:
+            def combined(offset):
+                if not offset:
+                    fetch("/depotstand", {"rows": rows})
+                return fetch("/holdings/combined?" + urlencode([("portfolio", "1"), *params, ("offset", str(offset))]))
         with _lock:
             # Ein laufendes Vorladen hat die Liste womöglich gerade gespeichert: dann nicht erneut laden.
             with _cache_lock:
                 hit = _combined_cache.get(cache_key)
             if hit is not None and time.monotonic() - hit[0] < _CACHE_SECONDS:
                 return hit[1]
-            fetch("/depotstand", {"rows": rows})
-            loaded = fetch("/holdings/combined?" + urlencode(params))
+            loaded = combined(0)
             while all_positions and len(loaded["rows"]) < loaded["total"]:
-                page = fetch("/holdings/combined?" + urlencode(params + [("offset", str(len(loaded["rows"])))]))
+                page = combined(len(loaded["rows"]))
                 if not page["rows"]:
                     raise ValueError("Die kombinierte Positionsliste wurde unvollständig geladen.")
                 loaded["rows"].extend(page["rows"])

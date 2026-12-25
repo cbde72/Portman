@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 import time
 from urllib.parse import quote
@@ -52,7 +53,7 @@ def refresh(instruments, path: Path):
             updated += 1
             if datetime.fromtimestamp(stamp, timezone.utc).date() == now.date():
                 current += 1
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as error:
             errors.append({"isin": isin, "symbol": symbol, "error": str(error)[:160]})
             history["status"][isin] = {"status": "error", "checked_at": datetime.now(timezone.utc).isoformat(), "error": str(error)[:160]}
         time.sleep(0.35)

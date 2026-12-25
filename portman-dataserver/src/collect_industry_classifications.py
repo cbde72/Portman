@@ -9,8 +9,9 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+import depot_securities
 
 GICS_SOURCE = "https://en.wikipedia.org/wiki/Global_Industry_Classification_Standard"
 STOXX_SOURCE = "https://en.wikipedia.org/wiki/STOXX_Europe_600"
@@ -98,20 +99,7 @@ def collect(base):
     # Alle ETF-Positionen sind öffentliche Emittentenbestände. Die Gewichtung
     # wird hier nur intern zur Abdeckungsmessung verwendet.
     catalog = get("/holdings")
-    depot = get("/depotstand")["rows"]
-    total = sum(row["market_value"] for row in depot)
-    allocations = {row["isin"]: row["market_value"] / total * 100 for row in depot if row.get("isin")}
-    params = [("portfolio", "1"), ("limit", "500")]
-    params += [("allocation", f"{fund['isin']}:{allocations.get(fund['isin'], 0)}")
-               for fund in catalog["data"] if fund.get("latest")]
-    all_rows = []
-    offset = 0
-    while True:
-        response = get("/holdings/combined?" + urlencode(params + [("offset", str(offset))]))
-        all_rows.extend(response["rows"])
-        offset += len(response["rows"])
-        if offset >= response["total"] or not response["rows"]:
-            break
+    all_rows = depot_securities.combined_rows(base, catalog)
 
     timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     classifications = {}
@@ -125,7 +113,7 @@ def collect(base):
             classifications[isin] = {**source, "as_of": timestamp[:10], "name": record["name"]}
 
     covered = sum(row["total_weight_pct"] for row in all_rows if row.get("isin") in classifications)
-    print(f"{len(classifications)} ISIN-Zuordnungen; {covered:.2f} % des bewerteten Depots abgedeckt")
+    print(f"{len(classifications)} ISIN-Zuordnungen; {covered:.2f} % bei gleicher Gewichtung aller Wertpapiere abgedeckt")
     print("Größte noch nicht klassifizierte Positionen:")
     for row in sorted(all_rows, key=lambda row: row["total_weight_pct"], reverse=True)[:100]:
         if row.get("isin") and row["isin"] not in classifications and row["total_weight_pct"] >= 0.1:

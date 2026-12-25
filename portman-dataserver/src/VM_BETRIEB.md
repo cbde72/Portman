@@ -87,6 +87,12 @@ Setze restriktive Dateirechte:
 
 Den Schlüssel nicht in das Image, Compose-Manifest oder Repository schreiben.
 
+## Update vom 25.12.2026: Depotbestand und Abrufschleifen
+
+- Der Datenserver speichert keine Stückzahlen und Werte mehr. Portman schickt den Bestand mit der einzelnen X-Ray-Anfrage mit. Beim ersten Start wird die alte Datei `data/depotstand.json` auf die Wertpapierliste `data/depot_securities.json` (Kennung, Name, zuletzt gesehen; 90 Tage) verkürzt und gelöscht.
+- **Reihenfolge:** zuerst Portman V10 auf PC und Portman-Server aktualisieren, danach den Datenserver. Ein älteres Portman zeigt sonst bei der X-Ray-Analyse einen Fehler; ein neues Portman arbeitet auch mit dem alten Datenserver.
+- Ein unerwarteter Fehler beendet die Hintergrundabrufe nicht mehr. Ein einzelner Anbieterabruf wird nach drei Stunden abgebrochen, danach folgt der nächste Anbieter.
+
 ## Start und Zugriff
 
     cd /opt/portman-dataserver/src

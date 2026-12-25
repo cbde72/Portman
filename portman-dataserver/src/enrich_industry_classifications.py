@@ -6,8 +6,8 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
 
+import depot_securities
 from collect_industry_classifications import fetch, table, GICS_SOURCE
 
 
@@ -20,13 +20,7 @@ def enrich(path, base, count):
     def get(endpoint):
         return json.loads(fetch(base + endpoint))
     catalog = get("/holdings")
-    depot = get("/depotstand")["rows"]
-    total = sum(row["market_value"] for row in depot)
-    allocations = {row["isin"]: row["market_value"] / total * 100 for row in depot if row.get("isin")}
-    params = [("portfolio", "1"), ("limit", "500")]
-    params += [("allocation", f"{fund['isin']}:{allocations.get(fund['isin'], 0)}")
-               for fund in catalog["data"] if fund.get("latest")]
-    rows = get("/holdings/combined?" + urlencode(params))["rows"]
+    rows = depot_securities.combined_rows(base, catalog, limit=500)
     missing = [row for row in rows if row.get("isin") and row["isin"] not in classifications
                and row["total_weight_pct"] > 0 and row["isin"] not in {"DE000A0S9GB0", "XC000A2YY6Q6"}
                and not str(row.get("asset_class") or "").lower().startswith(("rohstoff", "cash"))]

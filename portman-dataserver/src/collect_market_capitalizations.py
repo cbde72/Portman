@@ -8,8 +8,8 @@ import time
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlencode
 
+import depot_securities
 from collect_industry_classifications import fetch, normalize_name, ticker_key
 
 SOURCE = "https://companiesmarketcap.com/?download=csv"
@@ -72,19 +72,7 @@ def collect(base, country_data, enrich_count):
         return choose(candidates, country)
 
     catalog = get("/holdings")
-    depot = get("/depotstand")["rows"]
-    total = sum(row["market_value"] for row in depot)
-    allocations = {row["isin"]: row["market_value"] / total * 100 for row in depot if row.get("isin")}
-    params = [("portfolio", "1"), ("limit", "500")]
-    params += [("allocation", f"{fund['isin']}:{allocations.get(fund['isin'], 0)}")
-               for fund in catalog["data"] if fund.get("latest")]
-    rows, offset = [], 0
-    while True:
-        page = get("/holdings/combined?" + urlencode(params + [("offset", str(offset))]))
-        rows.extend(page["rows"])
-        offset += len(page["rows"])
-        if offset >= page["total"] or not page["rows"]:
-            break
+    rows = depot_securities.combined_rows(base, catalog)
     fundamentals = get("/fundamentals")
     country_by_isin = {item["isin"]: (item.get("country_classification") or {}).get("country_code")
                        for item in fundamentals["data"]}

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from collect_industry_classifications import normalize_name, ticker_key
 from holdings_scheduler import xlsx_to_rows
+import depot_securities
 from market_cap_store import FILE_NAME, completed, connect, latest, migrate_legacy, save
 
 ROOT = Path(__file__).resolve().parent
@@ -125,13 +126,11 @@ def universe(data_dir):
                 continue
             if isin not in result or (ticker and not result[isin].get("ticker")):
                 result[isin] = {"name": name, "ticker": ticker}
-    depot = data_dir / "depotstand.json"
-    if depot.exists():
-        for row in json.loads(depot.read_text(encoding="utf-8")).get("rows", ()):
-            isin = str(row.get("isin") or "").upper()
-            if (re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", isin) and isin not in funds
-                    and isin not in {"DE000A0S9GB0", "XC000A2YY6Q6"}):
-                result.setdefault(isin, {"name": row.get("name") or isin, "ticker": row.get("ticker")})
+    for row in depot_securities.load(data_dir):
+        isin = str(row.get("isin") or "").upper()
+        if (re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", isin) and isin not in funds
+                and isin not in {"DE000A0S9GB0", "XC000A2YY6Q6"}):
+            result.setdefault(isin, {"name": row.get("name") or isin, "ticker": row.get("ticker")})
     return result
 
 

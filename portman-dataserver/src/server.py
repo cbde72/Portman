@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from holdings_scheduler import ishares_rows, xlsx_to_rows
 from yahoo_live_quotes import refresh as refresh_yahoo_live_quotes
 import api_budget
+import depot_securities
 import market_cap_store
 from status_log import configure_logging, send_gotify, status
 
@@ -36,6 +37,8 @@ ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("portman")
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
+DEPOT_GONE = ("Der Datenserver speichert keinen Depotbestand mehr. Bitte Portman aktualisieren oder den Bestand mit "
+              "POST /api/v1/holdings/combined mitschicken.")
 FETCH_RUNS_FILE = DATA_DIR / "fetch_last_runs.json"
 PREVIOUS_CLOSE_STATE_FILE = DATA_DIR / "previous_close_run.json"
 YAHOO_PRICE_UNIT_FIXES = {isin: tuple(fix) for isin, fix in config_section("yahoo_price_unit_fixes", {}).items()}
@@ -212,7 +215,7 @@ WEB_DIR = ROOT / "web"
 _YAHOO_INDEX_CACHE: dict[str, Any] | None = None
 _YAHOO_INDEX_CACHE_MTIME: float | None = None
 _YAHOO_INDEX_CACHE_LOCK = threading.Lock()
-DEPOTSTAND_FILE = DATA_DIR / "depotstand.json"
+DEPOTSTAND_FILE = DATA_DIR / "depotstand.json"  # Altbestand mit Stückzahlen; wird beim Start aufgelöst
 
 
 def _normalize_depotstand(rows: Any) -> list[dict[str, Any]]:
@@ -252,6 +255,19 @@ def _normalize_depotstand(rows: Any) -> list[dict[str, Any]]:
                        "quantity": quantity, "price": price, "market_value": quantity * price, "is_fund": values.get("is_fund") is True,
                        "currency": str(row["currency"] or "EUR").strip().upper()}
     return list(result.values())
+
+
+def migrate_depotstand() -> None:
+    """Früher gespeicherten Depotstand auf die Wertpapierliste ohne Stückzahlen und Werte verkürzen."""
+    if not DEPOTSTAND_FILE.is_file():
+        return
+    try:
+        rows = json.loads(DEPOTSTAND_FILE.read_text(encoding="utf-8"))["rows"]
+        depot_securities.remember(DATA_DIR, rows)
+        DEPOTSTAND_FILE.unlink()
+        LOG.info("Gespeicherter Depotstand entfernt; nur die Wertpapierliste bleibt erhalten.")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        LOG.warning("Alter Depotstand konnte nicht aufgelöst werden: %s", type(error).__name__)
 
 
 def load_yahoo_indices() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -508,6 +524,48 @@ def save_last_run(provider: str, stamp: float) -> None:
         status(logging.WARNING, f"Zeitpunkt des Abrufs konnte nicht gespeichert werden ({type(error).__name__}).")
 
 
+FETCH_TIMEOUT_SECONDS = 3 * 3600  # längster erlaubter Einzelabruf; danach wird der Prozess beendet
+RETRY_SECONDS = 15 * 60
+
+
+def run_fetch_process(command: list[str], on_line, timeout: float | None = None) -> tuple[int, bool]:
+    """Startet einen Abruf und meldet jede Ausgabezeile; liefert Rückgabewert und ob die Zeitgrenze griff."""
+    timed_out = threading.Event()
+    with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", bufsize=1) as process:
+        def stop() -> None:
+            timed_out.set()
+            process.kill()
+
+        watchdog = threading.Timer(FETCH_TIMEOUT_SECONDS if timeout is None else timeout, stop)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                on_line(line.rstrip())
+            return process.wait(), timed_out.is_set()
+        except BaseException:
+            process.kill()
+            raise
+        finally:
+            watchdog.cancel()
+
+
+def run_forever(name: str, step) -> None:
+    """Führt ``step`` dauerhaft aus; ein unerwarteter Fehler beendet den Hintergrunddienst nicht.
+
+    ``step`` liefert die Wartezeit bis zum nächsten Durchlauf in Sekunden."""
+    while True:
+        try:
+            delay = step()
+        except Exception as error:  # noqa: BLE001 - der Dienst muss weiterlaufen
+            LOG.exception("%s: unerwarteter Fehler", name)
+            status(logging.ERROR, f"{name}: unerwarteter Fehler ({type(error).__name__}); neuer Versuch in 15 Minuten.")
+            delay = RETRY_SECONDS
+        time.sleep(max(1.0, delay))
+
+
 def start_fetcher(interval_hours: float) -> None:
     providers = (
         ("Fonds-Rücknahmepreise", "fonds_nav_scheduler.py", None),
@@ -550,183 +608,178 @@ def start_fetcher(interval_hours: float) -> None:
         "DivvyDiary Wertpapierseiten": 24.0,
     }
 
-    def loop() -> None:
-        # Nach einem Neustart nur nachholen, was wirklich fällig ist.
-        last_run = {name: time.monotonic() - (time.time() - stamp) for name, stamp in load_last_runs().items()}
-        while True:
-            cycle_started = time.monotonic()
-            completed = failed = 0
-            waiting: list[str] = []
-            status(logging.INFO, "Anbieter-Abrufrunde gestartet; Fetcher laufen nacheinander, um RAM-Spitzen zu vermeiden.")
-            for provider, script_name, env_name, *script_args in providers:
-                provider_interval = provider_intervals.get(provider, interval_hours)
-                now = time.monotonic()
-                previous_run = last_run.get(provider)
-                if previous_run is not None and now - previous_run < provider_interval * 3600:
-                    continue
-                if provider == "Marktkapitalisierungen" and market_cap_store.completed(
-                        DATA_DIR / market_cap_store.FILE_NAME, datetime.now(BERLIN_TZ).date().isoformat()):
-                    last_run[provider] = now
-                    continue
-                if env_name and not os.environ.get(env_name):
-                    waiting.append(provider)
-                    status(logging.WARNING, f"{provider}: Abruf übersprungen; Umgebungsvariable {env_name} fehlt.")
-                    last_run[provider] = time.monotonic()
-                    continue
+    # Nach einem Neustart nur nachholen, was wirklich fällig ist.
+    last_run = {name: time.monotonic() - (time.time() - stamp) for name, stamp in load_last_runs().items()}
 
-                status(logging.INFO, f"{provider}: Abruf gestartet.")
-                started = time.monotonic()
-                started_at = time.time()
-                last_run[provider] = started
-                try:
-                    with _FETCH_LOCK:
-                        process = subprocess.Popen(
-                            [sys.executable, str(ROOT / script_name), *script_args],
-                            cwd=ROOT,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1,
-                        )
-                        assert process.stdout is not None
-                        provider_result = None
-                        for line in process.stdout:
-                            line = line.rstrip()
-                            if line:
-                                status(logging.INFO, f"[{provider}] {line}")
-                                if line.startswith("YAHOO_DAILY_RESULT "):
-                                    provider_result = line.removeprefix("YAHOO_DAILY_RESULT ")
-                                elif any(marker in line.casefold() for marker in (
-                                    "zyklus beendet", "-zyklus:", "abruf beendet", "abruf abgeschlossen",
-                                    "positionsabruf beendet", "kalender aktualisiert", "wechselkurszeilen aktualisiert",
-                                    "kennzahlabfrage", "ergebnis:", "tagesbudget", "kontingent", "wartet auf",
-                                    "stoppt wegen limit", "keine überfällige",
-                                )):
-                                    provider_result = line
-                        return_code = process.wait()
-                    duration = time.monotonic() - started
-                    save_last_run(provider, started_at)
-                    if return_code == 0:
-                        completed += 1
-                        if provider == "Yahoo Finance täglich" and provider_result:
-                            fields = dict(part.split("=", 1) for part in provider_result.split() if "=" in part)
-                            message = (f"Yahoo Finance: {fields.get('new_quotes', '0')} neue Tageskurse für "
-                                       f"{fields.get('securities_updated', '0')} Wertpapiere; "
-                                       f"{fields.get('unchanged', '0')} unverändert, {fields.get('errors', '0')} Fehler.")
-                        elif provider_result:
-                            message = f"{provider}: {provider_result}"
-                        else:
-                            message = f"{provider}: Update erfolgreich ({duration:.0f} s)."
-                        status(
-                            logging.INFO,
-                            message,
-                            notify_title="Portman: Yahoo-Kurse aktualisiert" if provider == "Yahoo Finance täglich" else f"Portman: {provider}-Abruf abgeschlossen",
-                            priority=2,
-                        )
+    def run_round() -> float:
+        cycle_started = time.monotonic()
+        completed = failed = 0
+        waiting: list[str] = []
+        status(logging.INFO, "Anbieter-Abrufrunde gestartet; Fetcher laufen nacheinander, um RAM-Spitzen zu vermeiden.")
+        for provider, script_name, env_name, *script_args in providers:
+            provider_interval = provider_intervals.get(provider, interval_hours)
+            now = time.monotonic()
+            previous_run = last_run.get(provider)
+            if previous_run is not None and now - previous_run < provider_interval * 3600:
+                continue
+            if provider == "Marktkapitalisierungen" and market_cap_store.completed(
+                    DATA_DIR / market_cap_store.FILE_NAME, datetime.now(BERLIN_TZ).date().isoformat()):
+                last_run[provider] = now
+                continue
+            if env_name and not os.environ.get(env_name):
+                waiting.append(provider)
+                status(logging.WARNING, f"{provider}: Abruf übersprungen; Umgebungsvariable {env_name} fehlt.")
+                last_run[provider] = time.monotonic()
+                continue
+
+            status(logging.INFO, f"{provider}: Abruf gestartet.")
+            started = time.monotonic()
+            started_at = time.time()
+            last_run[provider] = started
+            try:
+                provider_result = None
+
+                def on_line(line: str, provider: str = provider) -> None:
+                    nonlocal provider_result
+                    if not line:
+                        return
+                    status(logging.INFO, f"[{provider}] {line}")
+                    if line.startswith("YAHOO_DAILY_RESULT "):
+                        provider_result = line.removeprefix("YAHOO_DAILY_RESULT ")
+                    elif any(marker in line.casefold() for marker in (
+                        "zyklus beendet", "-zyklus:", "abruf beendet", "abruf abgeschlossen",
+                        "positionsabruf beendet", "kalender aktualisiert", "wechselkurszeilen aktualisiert",
+                        "kennzahlabfrage", "ergebnis:", "tagesbudget", "kontingent", "wartet auf",
+                        "stoppt wegen limit", "keine überfällige",
+                    )):
+                        provider_result = line
+
+                with _FETCH_LOCK:
+                    return_code, timed_out = run_fetch_process(
+                        [sys.executable, str(ROOT / script_name), *script_args], on_line)
+                duration = time.monotonic() - started
+                save_last_run(provider, started_at)
+                if return_code == 0:
+                    completed += 1
+                    if provider == "Yahoo Finance täglich" and provider_result:
+                        fields = dict(part.split("=", 1) for part in provider_result.split() if "=" in part)
+                        message = (f"Yahoo Finance: {fields.get('new_quotes', '0')} neue Tageskurse für "
+                                   f"{fields.get('securities_updated', '0')} Wertpapiere; "
+                                   f"{fields.get('unchanged', '0')} unverändert, {fields.get('errors', '0')} Fehler.")
+                    elif provider_result:
+                        message = f"{provider}: {provider_result}"
                     else:
-                        failed += 1
-                        status(
-                            logging.ERROR,
-                            f"{provider}: Abruf fehlgeschlagen nach {duration:.0f} Sekunden (Exit {return_code}).",
-                            notify_title="Portman: Abruffehler",
-                            priority=8,
-                        )
-                except OSError as error:
+                        message = f"{provider}: Update erfolgreich ({duration:.0f} s)."
+                    status(
+                        logging.INFO,
+                        message,
+                        notify_title="Portman: Yahoo-Kurse aktualisiert" if provider == "Yahoo Finance täglich" else f"Portman: {provider}-Abruf abgeschlossen",
+                        priority=2,
+                    )
+                else:
                     failed += 1
                     status(
                         logging.ERROR,
-                        f"{provider}: Fetcher konnte nicht gestartet werden ({type(error).__name__}: {error}).",
-                        notify_title="Portman: Fetcher-Startfehler",
+                        f"{provider}: Abruf fehlgeschlagen nach {duration:.0f} Sekunden ({'Zeitgrenze überschritten' if timed_out else f'Exit {return_code}'}).",
+                        notify_title="Portman: Abruffehler",
                         priority=8,
                     )
-
-            duration = time.monotonic() - cycle_started
-            summary = (
-                f"Abrufrunde beendet: {completed} erfolgreich, {failed} fehlgeschlagen, "
-                f"{len(waiting)} ohne Zugangsdaten; Laufzeit {duration:.0f} Sekunden."
-            )
-            status(logging.INFO if failed == 0 else logging.WARNING, summary)
-            if waiting:
-                send_gotify(
-                    "Portman: Anbieter warten auf Zugangsdaten",
-                    "Noch nicht konfiguriert: " + ", ".join(waiting),
-                    priority=5,
+            except Exception as error:  # noqa: BLE001 - ein Anbieter darf die übrigen nicht aufhalten
+                failed += 1
+                status(
+                    logging.ERROR,
+                    f"{provider}: Abruf abgebrochen ({type(error).__name__}: {error}).",
+                    notify_title="Portman: Abruffehler",
+                    priority=8,
                 )
-            scheduled_runs = [last_run.get(provider, time.monotonic()) + provider_intervals.get(provider, interval_hours) * 3600
-                              for provider, *_ in providers]
-            if scheduled_runs:
-                time.sleep(max(1.0, min(scheduled_runs) - time.monotonic()))
 
-    threading.Thread(target=loop, name="provider-fetcher", daemon=True).start()
+        duration = time.monotonic() - cycle_started
+        summary = (
+            f"Abrufrunde beendet: {completed} erfolgreich, {failed} fehlgeschlagen, "
+            f"{len(waiting)} ohne Zugangsdaten; Laufzeit {duration:.0f} Sekunden."
+        )
+        status(logging.INFO if failed == 0 else logging.WARNING, summary)
+        if waiting:
+            send_gotify(
+                "Portman: Anbieter warten auf Zugangsdaten",
+                "Noch nicht konfiguriert: " + ", ".join(waiting),
+                priority=5,
+            )
+        scheduled_runs = [last_run.get(provider, time.monotonic()) + provider_intervals.get(provider, interval_hours) * 3600
+                          for provider, *_ in providers]
+        return min(scheduled_runs) - time.monotonic()
+
+    threading.Thread(target=run_forever, args=("Anbieter-Abrufrunde", run_round), name="provider-fetcher", daemon=True).start()
 
 
 def start_previous_close_scheduler() -> None:
     """Aktualisiert jeden Morgen um 06:00 Europe/Berlin fehlende Yahoo-Schlusskurse."""
-    def loop() -> None:
-        while True:
-            now = datetime.now(BERLIN_TZ)
-            run_at = datetime.combine(now.date(), datetime_time(6, 0), tzinfo=BERLIN_TZ)
-            if now >= run_at:
+    def step() -> float:
+        now = datetime.now(BERLIN_TZ)
+        run_at = datetime.combine(now.date(), datetime_time(6, 0), tzinfo=BERLIN_TZ)
+        if now >= run_at:
+            try:
+                state = json.loads(PREVIOUS_CLOSE_STATE_FILE.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                state = {}
+            if not isinstance(state, dict):
+                state = {}
+            already_ran = state.get("scheduled_date") == now.date().isoformat() and state.get("success") is True
+            if not already_ran:
+                status(logging.INFO, "06-Uhr-Lauf: Yahoo-Schlusskurse werden auf fehlende Vortagswerte geprüft.")
+                started_at = datetime.now(BERLIN_TZ).isoformat()
                 try:
-                    state = json.loads(PREVIOUS_CLOSE_STATE_FILE.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    state = {}
-                already_ran = state.get("scheduled_date") == now.date().isoformat() and state.get("success") is True
-                if not already_ran:
-                    status(logging.INFO, "06-Uhr-Lauf: Yahoo-Schlusskurse werden auf fehlende Vortagswerte geprüft.")
-                    started_at = datetime.now(BERLIN_TZ).isoformat()
-                    try:
-                        with _FETCH_LOCK:
-                            result = subprocess.run(
-                                [sys.executable, str(ROOT / "yahoo_daily_scheduler.py")],
-                                cwd=ROOT, capture_output=True, text=True, check=False,
-                            )
-                        output = (result.stdout or "").strip()
-                        if output:
-                            status(logging.INFO, output[-4000:])
-                        success = result.returncode == 0
-                        report = {
-                            "scheduled_date": now.date().isoformat(), "started_at": started_at,
-                            "finished_at": datetime.now(BERLIN_TZ).isoformat(), "success": success,
-                            "exit_code": result.returncode,
-                        }
-                        PREVIOUS_CLOSE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-                        temp = PREVIOUS_CLOSE_STATE_FILE.with_suffix(".json.tmp")
-                        temp.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
-                        temp.replace(PREVIOUS_CLOSE_STATE_FILE)
-                        status(logging.INFO if success else logging.ERROR,
-                               "06-Uhr-Lauf der Vortagsschlusskurse abgeschlossen." if success else "06-Uhr-Lauf der Vortagsschlusskurse fehlgeschlagen; erneuter Versuch in 15 Minuten.")
-                        if not success:
-                            time.sleep(15 * 60)
-                            continue
-                    except OSError as error:
-                        status(logging.ERROR, f"06-Uhr-Lauf konnte nicht gestartet werden: {type(error).__name__}: {error}")
-                        time.sleep(15 * 60)
-                        continue
-                next_run = datetime.combine(now.date() + timedelta(days=1), datetime_time(6, 0), tzinfo=BERLIN_TZ)
-            else:
-                next_run = run_at
-            time.sleep(max(1, (next_run - datetime.now(BERLIN_TZ)).total_seconds()))
+                    with _FETCH_LOCK:
+                        result = subprocess.run(
+                            [sys.executable, str(ROOT / "yahoo_daily_scheduler.py")],
+                            cwd=ROOT, capture_output=True, text=True, errors="replace", check=False,
+                            timeout=FETCH_TIMEOUT_SECONDS,
+                        )
+                    output = (result.stdout or "").strip()
+                    if output:
+                        status(logging.INFO, output[-4000:])
+                    success = result.returncode == 0
+                    report = {
+                        "scheduled_date": now.date().isoformat(), "started_at": started_at,
+                        "finished_at": datetime.now(BERLIN_TZ).isoformat(), "success": success,
+                        "exit_code": result.returncode,
+                    }
+                    PREVIOUS_CLOSE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    temp = PREVIOUS_CLOSE_STATE_FILE.with_suffix(".json.tmp")
+                    temp.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                    temp.replace(PREVIOUS_CLOSE_STATE_FILE)
+                    status(logging.INFO if success else logging.ERROR,
+                           "06-Uhr-Lauf der Vortagsschlusskurse abgeschlossen." if success else "06-Uhr-Lauf der Vortagsschlusskurse fehlgeschlagen; erneuter Versuch in 15 Minuten.")
+                    if not success:
+                        return RETRY_SECONDS
+                except (OSError, subprocess.SubprocessError) as error:
+                    status(logging.ERROR, f"06-Uhr-Lauf abgebrochen: {type(error).__name__}; erneuter Versuch in 15 Minuten.")
+                    return RETRY_SECONDS
+            next_run = datetime.combine(now.date() + timedelta(days=1), datetime_time(6, 0), tzinfo=BERLIN_TZ)
+        else:
+            next_run = run_at
+        return (next_run - datetime.now(BERLIN_TZ)).total_seconds()
 
-    threading.Thread(target=loop, name="previous-close-scheduler", daemon=True).start()
+    threading.Thread(target=run_forever, args=("06-Uhr-Lauf", step), name="previous-close-scheduler", daemon=True).start()
 
 
 def start_hourly_quotes_scheduler(store) -> None:
     """Holt Yahoo-Livekurse einmal pro Stunde; manueller Lauf nutzt denselben Lock."""
-    def run_once() -> None:
+    def run_once() -> float:
         if not _YAHOO_LIVE_LOCK.acquire(blocking=False):
-            return
-        started = datetime.now(BERLIN_TZ).isoformat(timespec="seconds")
-        with _HOURLY_RUN_LOCK:
-            _HOURLY_RUN.update(running=True, started_at=started, total=len(store.get()["yahoo"]), updated=0, errors=0, error_items=[])
+            return 3600
         try:
+            started = datetime.now(BERLIN_TZ).isoformat(timespec="seconds")
+            total = len(store.get()["yahoo"])
+            with _HOURLY_RUN_LOCK:
+                _HOURLY_RUN.update(running=True, started_at=started, total=total, updated=0, errors=0, error_items=[])
             instruments = {isin: {"symbol": item.get("symbol"), "currency": item.get("currency")}
                            for isin, item in store.get()["yahoo"].items()}
             result = refresh_yahoo_live_quotes(instruments, YAHOO_LIVE_FILE)
             store.get()
             with _HOURLY_RUN_LOCK:
                 _HOURLY_RUN.update(updated=result["updated"], errors=len(result["errors"]), error_items=result["errors"])
-        except (OSError, ValueError, KeyError) as error:
+        except Exception as error:  # noqa: BLE001 - die Sperre muss frei und der Dienst am Leben bleiben
             LOG.exception("Stündlicher Yahoo-Abruf fehlgeschlagen: %s", error)
             with _HOURLY_RUN_LOCK:
                 _HOURLY_RUN.update(errors=_HOURLY_RUN["total"], error_items=[{"error": str(error)[:160]}])
@@ -735,12 +788,9 @@ def start_hourly_quotes_scheduler(store) -> None:
             with _HOURLY_RUN_LOCK:
                 _HOURLY_RUN.update(running=False, finished_at=finished.isoformat(timespec="seconds"), next_at=(finished + timedelta(hours=1)).isoformat(timespec="seconds"))
             _YAHOO_LIVE_LOCK.release()
+        return 3600
 
-    def loop() -> None:
-        while True:
-            run_once()
-            time.sleep(3600)
-    threading.Thread(target=loop, name="hourly-yahoo-quotes", daemon=True).start()
+    threading.Thread(target=run_forever, args=("Stündlicher Yahoo-Abruf", run_once), name="hourly-yahoo-quotes", daemon=True).start()
 
 
 def _aggregate_quotes(quotes: list[dict[str, Any]], interval: str) -> list[dict[str, Any]]:
@@ -821,8 +871,9 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/factsheets/{isin}/ter": {"get": {"summary": "TER eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
             "/api/v1/factsheets/{isin}/distribution": {"get": {"summary": "Ausschüttungsart eines ETF anhand der ISIN abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok, "404": {"description": "ISIN nicht im Factsheet-Katalog"}}}},
             "/api/v1/holdings": {"get": {"summary": "Verfügbare ETF-Positionslisten und historische Snapshots auflisten", "parameters": [query("as_of", "Letzte Positionsliste bis zum Stichtag YYYY-MM-DD")], "responses": {"200": ok}}},
-            "/api/v1/depotstand": {"get": {"summary": "Importierten Depotstand abrufen", "responses": {"200": ok}}, "post": {"summary": "Depotstand vollständig ersetzen", "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {"type": "object"}}}}}}}, "responses": {"200": ok, "400": {"description": "Ungültige Depotpositionen"}}}},
-            "/api/v1/holdings/combined": {"get": {"summary": "ETF-Positionen und direkte Depotbestände nach Gesamtgewicht zusammenfassen", "parameters": [query("allocation", "ETF-Anteil: ISIN:Prozent; mehrfach angeben"), query("portfolio", "1: ETF-Anteile sind Prozent des Gesamtdepots und direkte Depotpositionen werden ergänzt"), query("as_of", "Letzte Positionsliste bis zum Stichtag YYYY-MM-DD"), query("q", "Positionssuche"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
+            "/api/v1/depotstand": {"get": {"summary": "Wertpapiere der zuletzt angefragten Depots (ohne Stückzahlen und Werte)", "responses": {"200": ok}}},
+            "/api/v1/depotstand/pruefen": {"post": {"summary": "Depotpositionen prüfen und vereinheitlichen, ohne sie zu speichern", "responses": {"200": ok, "400": {"description": "Ungültige Depotpositionen"}}}},
+            "/api/v1/holdings/combined": {"get": {"summary": "ETF-Positionen und direkte Depotbestände nach Gesamtgewicht zusammenfassen", "parameters": [query("allocation", "ETF-Anteil: ISIN:Prozent; mehrfach angeben"), query("as_of", "Letzte Positionsliste bis zum Stichtag YYYY-MM-DD"), query("q", "Positionssuche"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}, "post": {"summary": "Wie GET, zusätzlich mit Depotpositionen (rows) in der Anfrage; nichts davon wird mit Stückzahl oder Wert gespeichert", "responses": {"200": ok, "400": {"description": "Ungültige Depotpositionen"}}}},
             "/api/v1/holdings/{isin}/positions": {"get": {"summary": "Bestandteile eines ETF als tabellarische JSON-Zeilen abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, query("as_of", "Optionaler Stichtag YYYY-MM-DD"), query("q", "Optionale Suche in den Positionsfeldern"), query("limit", "Zeilen pro Seite, maximal 500"), query("offset", "Ergebnisoffset")], "responses": {"200": ok, "404": {"description": "Keine Positionsliste gefunden"}}}},
             "/api/v1/holdings/{isin}.{format}": {"get": {"summary": "ETF-Positionsliste als CSV oder Excel herunterladen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, {"name": "format", "in": "path", "required": True, "schema": {"type": "string", "enum": ["csv", "xlsx", "json"]}}], "responses": {"200": {"description": "Positionsdatei"}, "404": {"description": "Positionsdatei nicht gefunden"}}}},
             "/api/v1/market-capitalizations": {"get": {"summary": "Letzte Marktkapitalisierung je ISIN bis Stichtag (EUR)", "parameters": [query("as_of", "Stichtag YYYY-MM-DD"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok, "400": {"description": "Unzulässiges Datum"}}}},
@@ -889,7 +940,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         finished = datetime.now(BERLIN_TZ)
                         _HOURLY_RUN.update(running=False, finished_at=finished.isoformat(timespec="seconds"), next_at=(finished + timedelta(hours=1)).isoformat(timespec="seconds"), updated=result["updated"], errors=len(result["errors"]), error_items=result["errors"])
                     self._json(200, result)
-                except (OSError, ValueError, KeyError) as error:
+                except Exception as error:  # noqa: BLE001 - jede Anfrage erhält eine Antwort
                     LOG.warning("Manueller Yahoo-Abruf fehlgeschlagen: %s", error)
                     self._json(502, {"error": "Yahoo-Abruf konnte nicht abgeschlossen werden."})
                 finally:
@@ -897,36 +948,204 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         _HOURLY_RUN["running"] = False
                     _YAHOO_LIVE_LOCK.release()
                 return
-            if urlparse(self.path).path != "/api/v1/depotstand":
+            path = urlparse(self.path).path
+            try:
+                payload = self._json_body()
+            except (ValueError, UnicodeDecodeError) as error:
+                self._json(400, {"error": str(error)})
+                return
+            if path == "/api/v1/depotstand":
+                self._json(410, {"error": DEPOT_GONE})
+                return
+            if path not in {"/api/v1/depotstand/pruefen", "/api/v1/holdings/combined"}:
                 self._json(404, {"error": "Unbekannter Import-Endpunkt."})
                 return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 5_000_000:
-                    raise ValueError("Importdatei fehlt oder ist größer als 5 MB.")
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                rows = _normalize_depotstand(payload.get("rows") if isinstance(payload, dict) else None)
-                DEPOTSTAND_FILE.parent.mkdir(parents=True, exist_ok=True)
-                temporary = DEPOTSTAND_FILE.with_suffix(".json.tmp")
-                temporary.write_text(json.dumps({"imported_at": datetime.now().astimezone().isoformat(timespec="seconds"), "rows": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
-                temporary.replace(DEPOTSTAND_FILE)
-            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                rows = _normalize_depotstand(payload.get("rows"))
+                params = {key: [str(payload[key])] for key in ("as_of", "q", "limit", "offset") if payload.get(key) not in (None, "")}
+                allocations = payload.get("allocation") or []
+                if not isinstance(allocations, list):
+                    raise ValueError("allocation muss eine Liste mit ISIN:Prozent sein.")
+                params["allocation"] = [str(entry) for entry in allocations]
+            except ValueError as error:
                 self._json(400, {"error": str(error)})
                 return
-            except OSError as error:
-                LOG.exception("Depotstand konnte nicht gespeichert werden")
-                self._json(500, {"error": f"Depotstand konnte nicht gespeichert werden: {error}"})
+            if path == "/api/v1/depotstand/pruefen":
+                self._json(200, {"count": len(rows), "rows": rows})
                 return
-            self._json(200, {"imported_at": datetime.now().astimezone().isoformat(timespec="seconds"), "count": len(rows), "rows": rows})
+            try:
+                depot_securities.remember(DATA_DIR, rows)
+            except OSError as error:
+                LOG.warning("Wertpapierliste konnte nicht gespeichert werden: %s", type(error).__name__)
+            self._combined_holdings(params, rows)
+
+        def _json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 5_000_000:
+                raise ValueError("Importdatei fehlt oder ist größer als 5 MB.")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("Ungültige Anfrage.")
+            return payload
+
+        def _combined_holdings(self, params: dict[str, list[str]], depot_rows: list[dict[str, Any]] | None) -> None:
+            """Kombinierte Positionsliste; ein Depotbestand kommt mit der Anfrage und wird nicht gespeichert."""
+            portfolio_mode = depot_rows is not None
+            requested_date = params.get("as_of", [None])[0]
+            try:
+                if requested_date:
+                    requested_date = date.fromisoformat(requested_date).isoformat()
+            except ValueError:
+                self._json(400, {"error": "Ungültiger Stichtag."})
+                return
+            try:
+                limit = min(500, max(1, int(params.get("limit", ["100"])[0])))
+                offset = max(0, int(params.get("offset", ["0"])[0]))
+                search = params.get("q", [""])[0].strip().casefold()
+                index = json.loads((DATA_DIR / "etf_holdings.json").read_text(encoding="utf-8"))
+                facts = json.loads((DATA_DIR / "factsheet_summary.json").read_text(encoding="utf-8"))
+                names = {str(row.get("isin") or ""): row.get("name") for row in facts.get("data", [])}
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+                LOG.warning("Kombinierte ETF-Positionsliste kann nicht vorbereitet werden: %s", error)
+                self._json(500, {"error": "ETF-Positionskatalog konnte nicht gelesen werden."})
+                return
+
+            funds = []
+            for fund_isin, item in index.get("data", {}).items():
+                snapshots = sorted(item.get("snapshots", []), key=lambda row: str(row.get("as_of") or ""), reverse=True)
+                snapshot = next((row for row in snapshots if not requested_date or row.get("as_of", "") <= requested_date), None)
+                if not snapshot:
+                    continue
+                try:
+                    _, rows = _read_holdings_file(fund_isin, snapshot)
+                except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+                    LOG.warning("ETF-Bestand %s wird in der kombinierten Ansicht übersprungen: %s", fund_isin, error)
+                    continue
+                funds.append({"isin": fund_isin, "name": item.get("name") or names.get(fund_isin) or fund_isin, "as_of": snapshot.get("as_of"), "provider": snapshot.get("provider"), "rows": rows})
+
+            allocation_values: dict[str, float] = {}
+            supplied_allocations = params.get("allocation", [])
+            if supplied_allocations:
+                try:
+                    for entry in supplied_allocations:
+                        fund_isin, raw_value = entry.split(":", 1)
+                        allocation_values[fund_isin.upper()] = float(raw_value)
+                    if any(not (value >= 0 and value < 100_000) for value in allocation_values.values()):
+                        raise ValueError("ETF-Anteile müssen nichtnegative Prozentwerte sein.")
+                    unknown = sorted(set(allocation_values) - {fund["isin"] for fund in funds})
+                    if unknown:
+                        raise ValueError(f"Keine Bestandsliste für ETF {unknown[0]}.")
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": f"Ungültige ETF-Gewichtung: {error}"})
+                    return
+                allocation_total = sum(allocation_values.values())
+                if allocation_total <= 0 and not portfolio_mode:
+                    self._json(400, {"error": "Die Summe der ETF-Gewichtungen muss größer als null sein."})
+                    return
+                if portfolio_mode:
+                    if allocation_total > 100.000001:
+                        self._json(400, {"error": "Die ETF-Anteile am Gesamtdepot dürfen zusammen höchstens 100 % betragen."})
+                        return
+                    allocations = {fund["isin"]: allocation_values.get(fund["isin"], 0.0) for fund in funds}
+                    allocation_basis = "depot_portfolio"
+                else:
+                    allocations = {fund["isin"]: allocation_values.get(fund["isin"], 0.0) * 100.0 / allocation_total for fund in funds}
+                    allocation_basis = "user_defined"
+            else:
+                allocations = {fund["isin"]: 0.0 if portfolio_mode else 100.0 / len(funds) for fund in funds}
+                allocation_basis = "depot_portfolio" if portfolio_mode else "equal_weight"
+
+            grouped: dict[str, dict[str, Any]] = {}
+            weighted_rows = unknown_weight_rows = 0
+            for fund in funds:
+                fund_positions: dict[str, dict[str, Any]] = {}
+                for row_number, raw in enumerate(fund["rows"]):
+                    position_isin = str(_first_value(raw, "isin", "ISIN", "securityIsin") or "").strip().upper()
+                    ticker = str(_first_value(raw, "ticker", "Ticker", "symbol", "Symbol") or "").strip()
+                    name = str(_first_value(raw, "issueName", "Name", "name", "Security", "securityName") or ticker or position_isin or f"Unbenannte Position {row_number + 1}").strip()
+                    normalized_name = " ".join(name.casefold().split())
+                    key = f"isin:{position_isin}" if position_isin else f"ticker:{ticker.casefold()}" if ticker else f"name:{normalized_name}"
+                    weight = _holding_weight(raw)
+                    position = fund_positions.setdefault(key, {"isin": position_isin or None, "name": name, "ticker": ticker or None, "asset_class": _first_value(raw, "assetClass", "Type", "type"), "sector": _first_value(raw, "sectorName", "Sector", "sector"), "country": _first_value(raw, "countryOfRisk", "Country", "country"), "currency": _first_value(raw, "marketCurrencyCode", "Currency", "currency"), "holding_weight_pct": 0.0, "weight_known": True})
+                    if weight is None:
+                        position["weight_known"] = False
+                        unknown_weight_rows += 1
+                    else:
+                        position["holding_weight_pct"] += weight
+                        weighted_rows += 1
+
+                for key, position in fund_positions.items():
+                    entry = grouped.setdefault(key, {"isin": position["isin"], "name": position["name"], "ticker": position["ticker"], "asset_class": position["asset_class"], "sector": position["sector"], "country": position["country"], "currency": position["currency"], "total_weight_pct": 0.0, "weight_complete": True, "fund_count": 0, "funds": []})
+                    if position["weight_known"]:
+                        contribution = position["holding_weight_pct"] * allocations[fund["isin"]] / 100.0
+                        entry["total_weight_pct"] += contribution
+                        entry["funds"].append({"isin": fund["isin"], "name": fund["name"], "as_of": fund["as_of"], "allocation_pct": allocations[fund["isin"]], "holding_weight_pct": position["holding_weight_pct"], "contribution_pct": contribution})
+                    else:
+                        entry["weight_complete"] = False
+                        entry["funds"].append({"isin": fund["isin"], "name": fund["name"], "as_of": fund["as_of"], "allocation_pct": allocations[fund["isin"]], "holding_weight_pct": None, "contribution_pct": None})
+                    entry["fund_count"] += 1
+
+            direct_count = 0
+            unresolved_funds = []
+            if portfolio_mode:
+                portfolio_value = sum(float(row.get("market_value") or 0) for row in depot_rows if isinstance(row, dict))
+                fund_isins = {fund["isin"].upper() for fund in funds}
+                known_fund_isins = set(index.get("data", {}))
+                if portfolio_value > 0:
+                    for held in depot_rows:
+                        if not isinstance(held, dict):
+                            continue
+                        isin = str(held.get("isin") or "").strip().upper()
+                        ticker = str(held.get("ticker") or "").strip()
+                        name = str(held.get("name") or ticker or isin or "Unbenannte Depotposition").strip()
+                        if not isin and not ticker:
+                            continue
+                        if isin in fund_isins:
+                            continue
+                        if isin in known_fund_isins or held.get("is_fund") is True:
+                            unresolved_funds.append({"isin": isin, "name": name,
+                                "weight_pct": round(float(held.get("market_value") or 0) * 100.0 / portfolio_value, 8)})
+                            continue
+                        key = f"isin:{isin}" if isin else f"ticker:{ticker.casefold()}"
+                        contribution = float(held.get("market_value") or 0) * 100.0 / portfolio_value
+                        entry = grouped.setdefault(key, {"isin": isin or None, "name": name, "ticker": ticker or None,
+                                                         "asset_class": "Direkter Depotbestand", "sector": None, "country": None,
+                                                         "currency": held.get("currency"), "total_weight_pct": 0.0,
+                                                         "weight_complete": True, "fund_count": 0, "funds": []})
+                        entry["total_weight_pct"] += contribution
+                        entry["direct_holding"] = {"quantity": held.get("quantity"), "price": held.get("price"),
+                                                    "market_value": held.get("market_value"), "currency": held.get("currency"),
+                                                    "contribution_pct": contribution}
+                        if not entry.get("isin"):
+                            entry["isin"] = isin or None
+                        if not entry.get("ticker"):
+                            entry["ticker"] = ticker or None
+                        direct_count += 1
+
+            rows = list(grouped.values())
+            if search:
+                rows = [row for row in rows if search in " ".join([str(row.get(field) or "") for field in ("isin", "name", "ticker", "sector", "country")] + [str(fund.get("name") or "") for fund in row["funds"]]).casefold()]
+            rows.sort(key=lambda row: (-row["total_weight_pct"], str(row.get("name") or "").casefold()))
+            total = len(rows)
+            page = rows[offset:offset + limit]
+            for row in page:
+                row["total_weight_pct"] = round(row["total_weight_pct"], 8)
+                if row.get("direct_holding"):
+                    row["direct_holding"]["contribution_pct"] = round(row["direct_holding"]["contribution_pct"], 8)
+                row["funds"].sort(key=lambda fund: (fund.get("contribution_pct") is None, -(fund.get("contribution_pct") or 0)))
+                for fund in row["funds"]:
+                    if fund["contribution_pct"] is not None:
+                        fund["contribution_pct"] = round(fund["contribution_pct"], 8)
+                        fund["holding_weight_pct"] = round(fund["holding_weight_pct"], 8)
+                        fund["allocation_pct"] = round(fund["allocation_pct"], 8)
+            allocation_rows = [{"isin": fund["isin"], "name": fund["name"], "allocation_pct": round(allocations[fund["isin"]], 6), "as_of": fund["as_of"], "provider": fund["provider"]} for fund in funds]
+            self._json(200, {"allocation_basis": allocation_basis, "allocation_total_pct": round(sum(allocations.values()), 6), "fund_count": len(funds), "direct_position_count": direct_count, "unresolved_funds": unresolved_funds, "fund_allocations": allocation_rows, "positions_with_weight": weighted_rows, "positions_without_weight": unknown_weight_rows, "data_as_of": max((fund["as_of"] for fund in funds if fund.get("as_of") and (not portfolio_mode or allocations[fund["isin"]] > 0)), default=None), "rows": page, "count": len(page), "total": total, "offset": offset, "limit": limit})
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             if parsed.path == "/api/v1/depotstand":
-                try:
-                    payload = json.loads(DEPOTSTAND_FILE.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    payload = {"imported_at": None, "rows": []}
-                self._json(200, {**payload, "count": len(payload.get("rows", []))})
+                rows = depot_securities.load(DATA_DIR)
+                self._json(200, {"rows": rows, "count": len(rows)})
                 return
             if parsed.path == "/":
                 try:
@@ -1177,166 +1396,16 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     rows.append({**item, "isin": isin, "name": item.get("name") or security_names.get(isin), "latest": latest or None, "snapshots": snapshots,
                                  "download_url": f"/api/v1/holdings/{isin}.{latest.get('format')}?as_of={latest['as_of']}" if latest else None})
                 rows.sort(key=lambda row: str(row.get("isin") or ""))
-                self._json(200, {"as_of": payload.get("as_of"), "data": rows, "count": len(rows), "available": sum(bool(row.get("latest")) for row in rows)})
+                self._json(200, {"as_of": payload.get("as_of"), "data": rows, "count": len(rows), "available": sum(bool(row.get("latest")) for row in rows),
+                                 "depot_in_request": True})
                 return
 
             if parsed.path == "/api/v1/holdings/combined":
                 params = parse_qs(parsed.query)
-                portfolio_mode = params.get("portfolio", ["0"])[0].strip().lower() in {"1", "true", "yes"}
-                requested_date = params.get("as_of", [None])[0]
-                try:
-                    if requested_date:
-                        requested_date = date.fromisoformat(requested_date).isoformat()
-                except ValueError:
-                    self._json(400, {"error": "Ungültiger Stichtag."})
+                if params.get("portfolio", ["0"])[0].strip().lower() in {"1", "true", "yes"}:
+                    self._json(410, {"error": DEPOT_GONE})
                     return
-                try:
-                    limit = min(500, max(1, int(params.get("limit", ["100"])[0])))
-                    offset = max(0, int(params.get("offset", ["0"])[0]))
-                    search = params.get("q", [""])[0].strip().casefold()
-                    index = json.loads((DATA_DIR / "etf_holdings.json").read_text(encoding="utf-8"))
-                    facts = json.loads((DATA_DIR / "factsheet_summary.json").read_text(encoding="utf-8"))
-                    names = {str(row.get("isin") or ""): row.get("name") for row in facts.get("data", [])}
-                except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-                    LOG.warning("Kombinierte ETF-Positionsliste kann nicht vorbereitet werden: %s", error)
-                    self._json(500, {"error": "ETF-Positionskatalog konnte nicht gelesen werden."})
-                    return
-
-                funds = []
-                for fund_isin, item in index.get("data", {}).items():
-                    snapshots = sorted(item.get("snapshots", []), key=lambda row: str(row.get("as_of") or ""), reverse=True)
-                    snapshot = next((row for row in snapshots if not requested_date or row.get("as_of", "") <= requested_date), None)
-                    if not snapshot:
-                        continue
-                    try:
-                        _, rows = _read_holdings_file(fund_isin, snapshot)
-                    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
-                        LOG.warning("ETF-Bestand %s wird in der kombinierten Ansicht übersprungen: %s", fund_isin, error)
-                        continue
-                    funds.append({"isin": fund_isin, "name": item.get("name") or names.get(fund_isin) or fund_isin, "as_of": snapshot.get("as_of"), "provider": snapshot.get("provider"), "rows": rows})
-
-                allocation_values: dict[str, float] = {}
-                supplied_allocations = params.get("allocation", [])
-                if supplied_allocations:
-                    try:
-                        for entry in supplied_allocations:
-                            fund_isin, raw_value = entry.split(":", 1)
-                            allocation_values[fund_isin.upper()] = float(raw_value)
-                        if any(not (value >= 0 and value < 100_000) for value in allocation_values.values()):
-                            raise ValueError("ETF-Anteile müssen nichtnegative Prozentwerte sein.")
-                        unknown = sorted(set(allocation_values) - {fund["isin"] for fund in funds})
-                        if unknown:
-                            raise ValueError(f"Keine Bestandsliste für ETF {unknown[0]}.")
-                    except (ValueError, TypeError) as error:
-                        self._json(400, {"error": f"Ungültige ETF-Gewichtung: {error}"})
-                        return
-                    allocation_total = sum(allocation_values.values())
-                    if allocation_total <= 0 and not portfolio_mode:
-                        self._json(400, {"error": "Die Summe der ETF-Gewichtungen muss größer als null sein."})
-                        return
-                    if portfolio_mode:
-                        if allocation_total > 100.000001:
-                            self._json(400, {"error": "Die ETF-Anteile am Gesamtdepot dürfen zusammen höchstens 100 % betragen."})
-                            return
-                        allocations = {fund["isin"]: allocation_values.get(fund["isin"], 0.0) for fund in funds}
-                        allocation_basis = "depot_portfolio"
-                    else:
-                        allocations = {fund["isin"]: allocation_values.get(fund["isin"], 0.0) * 100.0 / allocation_total for fund in funds}
-                        allocation_basis = "user_defined"
-                else:
-                    allocations = {fund["isin"]: 0.0 if portfolio_mode else 100.0 / len(funds) for fund in funds}
-                    allocation_basis = "depot_portfolio" if portfolio_mode else "equal_weight"
-
-                grouped: dict[str, dict[str, Any]] = {}
-                weighted_rows = unknown_weight_rows = 0
-                for fund in funds:
-                    fund_positions: dict[str, dict[str, Any]] = {}
-                    for row_number, raw in enumerate(fund["rows"]):
-                        position_isin = str(_first_value(raw, "isin", "ISIN", "securityIsin") or "").strip().upper()
-                        ticker = str(_first_value(raw, "ticker", "Ticker", "symbol", "Symbol") or "").strip()
-                        name = str(_first_value(raw, "issueName", "Name", "name", "Security", "securityName") or ticker or position_isin or f"Unbenannte Position {row_number + 1}").strip()
-                        normalized_name = " ".join(name.casefold().split())
-                        key = f"isin:{position_isin}" if position_isin else f"ticker:{ticker.casefold()}" if ticker else f"name:{normalized_name}"
-                        weight = _holding_weight(raw)
-                        position = fund_positions.setdefault(key, {"isin": position_isin or None, "name": name, "ticker": ticker or None, "asset_class": _first_value(raw, "assetClass", "Type", "type"), "sector": _first_value(raw, "sectorName", "Sector", "sector"), "country": _first_value(raw, "countryOfRisk", "Country", "country"), "currency": _first_value(raw, "marketCurrencyCode", "Currency", "currency"), "holding_weight_pct": 0.0, "weight_known": True})
-                        if weight is None:
-                            position["weight_known"] = False
-                            unknown_weight_rows += 1
-                        else:
-                            position["holding_weight_pct"] += weight
-                            weighted_rows += 1
-
-                    for key, position in fund_positions.items():
-                        entry = grouped.setdefault(key, {"isin": position["isin"], "name": position["name"], "ticker": position["ticker"], "asset_class": position["asset_class"], "sector": position["sector"], "country": position["country"], "currency": position["currency"], "total_weight_pct": 0.0, "weight_complete": True, "fund_count": 0, "funds": []})
-                        if position["weight_known"]:
-                            contribution = position["holding_weight_pct"] * allocations[fund["isin"]] / 100.0
-                            entry["total_weight_pct"] += contribution
-                            entry["funds"].append({"isin": fund["isin"], "name": fund["name"], "as_of": fund["as_of"], "allocation_pct": allocations[fund["isin"]], "holding_weight_pct": position["holding_weight_pct"], "contribution_pct": contribution})
-                        else:
-                            entry["weight_complete"] = False
-                            entry["funds"].append({"isin": fund["isin"], "name": fund["name"], "as_of": fund["as_of"], "allocation_pct": allocations[fund["isin"]], "holding_weight_pct": None, "contribution_pct": None})
-                        entry["fund_count"] += 1
-
-                direct_count = 0
-                unresolved_funds = []
-                if portfolio_mode:
-                    try:
-                        depot = json.loads(DEPOTSTAND_FILE.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        depot = {"rows": []}
-                    depot_rows = depot.get("rows", []) if isinstance(depot, dict) else []
-                    portfolio_value = sum(float(row.get("market_value") or 0) for row in depot_rows if isinstance(row, dict))
-                    fund_isins = {fund["isin"].upper() for fund in funds}
-                    known_fund_isins = set(index.get("data", {}))
-                    if portfolio_value > 0:
-                        for held in depot_rows:
-                            if not isinstance(held, dict):
-                                continue
-                            isin = str(held.get("isin") or "").strip().upper()
-                            ticker = str(held.get("ticker") or "").strip()
-                            name = str(held.get("name") or ticker or isin or "Unbenannte Depotposition").strip()
-                            if not isin and not ticker:
-                                continue
-                            if isin in fund_isins:
-                                continue
-                            if isin in known_fund_isins or held.get("is_fund") is True:
-                                unresolved_funds.append({"isin": isin, "name": name,
-                                    "weight_pct": round(float(held.get("market_value") or 0) * 100.0 / portfolio_value, 8)})
-                                continue
-                            key = f"isin:{isin}" if isin else f"ticker:{ticker.casefold()}"
-                            contribution = float(held.get("market_value") or 0) * 100.0 / portfolio_value
-                            entry = grouped.setdefault(key, {"isin": isin or None, "name": name, "ticker": ticker or None,
-                                                             "asset_class": "Direkter Depotbestand", "sector": None, "country": None,
-                                                             "currency": held.get("currency"), "total_weight_pct": 0.0,
-                                                             "weight_complete": True, "fund_count": 0, "funds": []})
-                            entry["total_weight_pct"] += contribution
-                            entry["direct_holding"] = {"quantity": held.get("quantity"), "price": held.get("price"),
-                                                        "market_value": held.get("market_value"), "currency": held.get("currency"),
-                                                        "contribution_pct": contribution}
-                            if not entry.get("isin"):
-                                entry["isin"] = isin or None
-                            if not entry.get("ticker"):
-                                entry["ticker"] = ticker or None
-                            direct_count += 1
-
-                rows = list(grouped.values())
-                if search:
-                    rows = [row for row in rows if search in " ".join([str(row.get(field) or "") for field in ("isin", "name", "ticker", "sector", "country")] + [str(fund.get("name") or "") for fund in row["funds"]]).casefold()]
-                rows.sort(key=lambda row: (-row["total_weight_pct"], str(row.get("name") or "").casefold()))
-                total = len(rows)
-                page = rows[offset:offset + limit]
-                for row in page:
-                    row["total_weight_pct"] = round(row["total_weight_pct"], 8)
-                    if row.get("direct_holding"):
-                        row["direct_holding"]["contribution_pct"] = round(row["direct_holding"]["contribution_pct"], 8)
-                    row["funds"].sort(key=lambda fund: (fund.get("contribution_pct") is None, -(fund.get("contribution_pct") or 0)))
-                    for fund in row["funds"]:
-                        if fund["contribution_pct"] is not None:
-                            fund["contribution_pct"] = round(fund["contribution_pct"], 8)
-                            fund["holding_weight_pct"] = round(fund["holding_weight_pct"], 8)
-                            fund["allocation_pct"] = round(fund["allocation_pct"], 8)
-                allocation_rows = [{"isin": fund["isin"], "name": fund["name"], "allocation_pct": round(allocations[fund["isin"]], 6), "as_of": fund["as_of"], "provider": fund["provider"]} for fund in funds]
-                self._json(200, {"allocation_basis": allocation_basis, "allocation_total_pct": round(sum(allocations.values()), 6), "fund_count": len(funds), "direct_position_count": direct_count, "unresolved_funds": unresolved_funds, "fund_allocations": allocation_rows, "positions_with_weight": weighted_rows, "positions_without_weight": unknown_weight_rows, "data_as_of": max((fund["as_of"] for fund in funds if fund.get("as_of") and (not portfolio_mode or allocations[fund["isin"]] > 0)), default=None), "rows": page, "count": len(page), "total": total, "offset": offset, "limit": limit})
+                self._combined_holdings(params, None)
                 return
 
             holdings_positions_match = re.fullmatch(r"/api/v1/holdings/([A-Z0-9]{12})/positions", parsed.path)
@@ -2031,6 +2100,7 @@ def main() -> None:
     parser.add_argument("--fetch-interval-hours", type=float, default=24.0)
     args = parser.parse_args()
 
+    migrate_depotstand()
     try:
         store = DataStore()
     except (OSError, json.JSONDecodeError) as error:

@@ -36,6 +36,9 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `GET /api/v1/factsheets/{ISIN}/distribution` | Ausschüttungsart für eine ISIN; Antwort enthält Stichtag und Quelle |
 | `GET /api/v1/holdings` | ETF-Positionslisten mit Quelle, Stichtag und historischer Snapshot-Liste |
 | `GET /api/v1/holdings/{ISIN}/positions?limit=100&offset=0` | Einzelpositionen als paginierte JSON-Tabelle; optionale Parameter `as_of` und `q` |
+| `POST /api/v1/holdings/combined` | Wie GET, zusätzlich mit Depotpositionen in der Anfrage: JSON mit `rows` (ISIN oder Ticker, Name, Stückzahl, Kurs, Währung), `allocation` (Liste `ISIN:Prozent`, Anteil am Gesamtdepot), `as_of`, `q`, `limit`, `offset`. Stückzahlen und Werte werden nicht gespeichert. |
+| `GET /api/v1/depotstand` | Wertpapiere der zuletzt angefragten Depots, nur Kennung und Name. |
+| `POST /api/v1/depotstand/pruefen` | Depotpositionen prüfen und vereinheitlichen, ohne sie zu speichern. |
 | `GET /api/v1/holdings/combined` | Nach Wertpapier zusammengefasste ETF-Positionen mit gemeinsamer Gewichtung. Standard: ETFs gleich gewichtet; eigene ETF-Anteile durch wiederholte Parameter `allocation=ISIN:Prozent` übergeben. Optional `q`, `limit`, `offset`. |
 | `GET /api/v1/holdings/{ISIN}.csv` oder `.xlsx` | Aktuelle lokale Positionsdatei als CSV beziehungsweise Excel herunterladen |
 | `GET /api/v1/data?provider=all` | Alle gespeicherten Daten aller Anbieter, einschließlich EZB und DivvyDiary |

@@ -3,4 +3,5 @@ logs/
 .env
 __pycache__/
 *.py[cod]
+*.tar
 *.tar.gz

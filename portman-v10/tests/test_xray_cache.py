@@ -23,6 +23,8 @@ class FakeServer:
 
     def __init__(self):
         self.calls = []
+        self.bodies = []
+        self.modern = False
         self.catalog_as_of = "2026-12-01"
         self.rows = [{"isin": f"US000000000{index}", "name": f"Firma {index}", "total_weight_pct": 10.0,
                       "sector": "Information Technology", "funds": []} for index in range(3)]
@@ -34,10 +36,17 @@ class FakeServer:
         self.calls.append(path)
         if path == "/holdings":
             body = {"data": [{"isin": "IE000TEST001", "latest": {"as_of": self.catalog_as_of, "format": "json"}}]}
+            if self.modern:
+                body["depot_in_request"] = True
         elif path == "/depotstand":
             body = {"ok": True}
         elif path == "/holdings/combined":
-            offset = int(parse_qs(parsed.query).get("offset", ["0"])[0])
+            if self.modern:
+                sent = json.loads(request.data)
+                self.bodies.append(sent)
+                offset = int(sent["offset"])
+            else:
+                offset = int(parse_qs(parsed.query).get("offset", ["0"])[0])
             body = {"rows": [dict(row) for row in self.rows[offset:offset + 2]], "total": len(self.rows)}
         else:
             raise AssertionError(f"unerwarteter Abruf {url}")
@@ -62,6 +71,17 @@ class XrayCacheTest(unittest.TestCase):
         self.assertEqual(self.server.calls.count("/holdings/combined"), 2)  # zwei Seiten, nur beim ersten Aufruf
         self.assertEqual(self.server.calls.count("/depotstand"), 1)
         self.assertEqual(self.server.calls.count("/holdings"), 2)  # Katalog prüft jeden Aufruf
+
+    def test_current_server_receives_the_depot_with_each_request_only(self):
+        self.server.modern = True
+
+        result = xray.combined_positions(*_inputs(), all_positions=True)
+
+        self.assertEqual(len(result["rows"]), 3)
+        self.assertNotIn("/depotstand", self.server.calls)
+        self.assertEqual([body["offset"] for body in self.server.bodies], [0, 2])
+        self.assertEqual(self.server.bodies[0]["allocation"], ["IE000TEST001:100.000000000000"])
+        self.assertEqual(self.server.bodies[0]["rows"][0]["quantity"], "10.000000000000")
 
     def test_new_catalog_state_loads_the_list_again(self):
         xray.combined_positions(*_inputs(), all_positions=True)
