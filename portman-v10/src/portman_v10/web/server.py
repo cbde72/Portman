@@ -1712,6 +1712,13 @@ def create_app(
             abort(404, description="Keine abhakbare Checkliste")
         return items
 
+    @app.get("/docs/<name>/<target>")
+    def doc_neighbour(name: str, target: str):
+        """Relative Links aus der HTML-Ansicht („TASKS.md“) zeigen im Browser unter /docs/<name>/ – auf das Dokument umleiten."""
+        if documentation_file(name) is None or documentation_file(target) is None:
+            abort(404, description="Dokument nicht gefunden")
+        return redirect(url_for("doc_page", name=target), code=302)
+
     @app.get("/docs/<name>/haken")
     def doc_checklist(name: str):
         """Haken einer Checkliste setzen (normale Seite mit Formularschutz; die Dokumentansicht selbst ist ohne Formulare)."""

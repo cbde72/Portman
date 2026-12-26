@@ -223,6 +223,17 @@ class ChecklistTests(unittest.TestCase):
         self.assertIn("(Haken)", view.get_data(as_text=True))
         self.assertIn('href="haken"', view.get_data(as_text=True))
 
+    def test_links_in_offene_punkte_reach_existing_documents(self):
+        view = self.client.get("/docs/Offene-Punkte.html/ansicht", base_url=BASE_URL).get_data(as_text=True)
+        targets = {link.split("#")[0] for link in re.findall(r'href="([^"]+)"', view)} - {"haken", ""}
+        self.assertIn("Pruefliste-Einzelheiten.md", targets)
+        for target in targets:
+            response = self.client.get(f"/docs/Offene-Punkte.html/{target}", base_url=BASE_URL)
+            self.assertEqual((response.status_code, response.headers.get("Location")), (302, f"/docs/{target}"))
+            self.assertEqual(self.client.get(f"/docs/{target}", base_url=BASE_URL).status_code, 200, target)
+        for wrong in ("Fehlt.md", "..%2FAGENTS.md"):
+            self.assertEqual(self.client.get(f"/docs/Offene-Punkte.html/{wrong}", base_url=BASE_URL).status_code, 404, wrong)
+
     def test_post_without_token_is_rejected_and_unknown_documents_have_no_checklist(self):
         url = "/docs/Offene-Punkte.html/haken"
         self.assertNotEqual(self.client.post(url, base_url=BASE_URL, data={"punkt": ["parser-neu-installieren"]}).status_code, 303)
