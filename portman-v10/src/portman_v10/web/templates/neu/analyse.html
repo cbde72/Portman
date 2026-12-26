@@ -10,7 +10,6 @@
             {% for segment in section.segments if segment.label_at %}<g class="donut-label" aria-hidden="true"><rect x="{{ segment.label_at.x|float - 22 }}" y="{{ segment.label_at.y|float - 8 }}" width="44" height="16" rx="8"/><text x="{{ segment.label_at.x }}" y="{{ segment.label_at.y|float + 3.5 }}">{{ segment.percent }}&nbsp;%</text></g>{% endfor %}
             <text x="120" y="110" class="donut-caption">Gesamt</text>
             <text x="120" y="130" class="donut-total">{{ section.total.text if section.total else "–" }}&nbsp;{{ section.total.currency if section.total else "" }}</text>
-            {% if section.calculated %}<text x="120" y="146" class="donut-caption">davon {{ section.calculated }} berechnet</text>{% endif %}
           </svg>
           {% else %}<p class="empty-title">Keine bewerteten Positionen</p>{% endif %}
         </figure>

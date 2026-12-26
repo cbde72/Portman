@@ -100,6 +100,21 @@ class NeuBestandPageTests(unittest.TestCase):
             response = self.client.get(url, base_url=BASE_URL, headers=headers or {})
         return response, core
 
+    def test_day_gain_in_row_total_and_security_page_unknown_stays_open(self):
+        self.items = (replace(self.items[0], api_day_gain=RationalAmount(42), api_day_previous_value=RationalAmount(4200),
+                              api_price_date=date(2026, 3, 31), api_previous_price_date=date(2026, 3, 30)), self.items[1])
+        response, _core = self._get("/neu/bestand?date=2026-03-31")
+        html = unescape(response.get_data(as_text=True))
+        total = html.split('id="nb-total-day"')[1].split("</div>")[0]
+        for text in ("+42,00", "+1,00", "ohne 1", "gegenüber dem vom 30.03."):
+            self.assertIn(text, total)
+        cells = [part.split("</td>")[0] for part in html.split('data-label="Zum Vortag"')[1:]]
+        self.assertEqual(len(cells), 2)
+        self.assertIn("+42,00", cells[0])
+        self.assertIn("–", cells[1], "ohne Vergleichskurs unbekannt, nie 0")
+        page, _core = self._get(f"/neu/wertpapier/{self.instrument.instrument_id}?date=2026-03-31")
+        self.assertIn("+42,00", unescape(page.get_data(as_text=True)).split('id="sec-day"')[1].split("</div>")[0])
+
     def test_all_depots_show_positions_and_core_totals_in_german_notation(self):
         response, core = self._get("/neu/bestand?date=2026-03-31")
         self.assertEqual(response.status_code, 200)

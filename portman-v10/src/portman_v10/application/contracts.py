@@ -1854,6 +1854,11 @@ class DepotHolding:
     api_previous_price: RationalAmount | None = None
     api_previous_price_date: date | None = None
     api_day_change_ratio: RationalAmount | None = None
+    # Gewinn zum Vortag in EUR (V10-407): aktueller Bestand × (letzter Kurs ÷ EZB-Kurs − vorletzter Kurs ÷ dessen
+    # EZB-Kurs) und Wert zum vorletzten Kurs. None ohne beide Kurse, ohne EZB-Kurs, bei unbekanntem Bestand oder wenn
+    # der letzte Kurs älter als 7 Tage ist. Käufe zwischen den Kurstagen zählen mit dem vollen heutigen Bestand.
+    api_day_gain: RationalAmount | None = None
+    api_day_previous_value: RationalAmount | None = None
     # Wertentwicklung der Position (10. Dezember 2026: im Kern statt in der Oberfläche): G/V ÷ Kaufwert laut Report,
     # nur bei einer Währung; None = unbekannt. Gefüllt von der Anwendungsschnittstelle (get_depot_holdings).
     report_return_ratio: RationalAmount | None = None

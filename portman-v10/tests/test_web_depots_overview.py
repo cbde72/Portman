@@ -164,7 +164,7 @@ class WebDepotsOverviewTests(unittest.TestCase):
         table = html[html.index(f'id="depot-totals-{self.depot_a.account_id}"'):]
         row = self._row(table[:table.index("</table>")], ">Kurswert<")
         self.assertIn("≈ 693.00", row)
-        self.assertIn("davon 1 berechnet", row)
+        self.assertNotIn("berechnet", row, "Herkunft nur in den Einzelheiten (V10-408)")
         self.assertIn('class="depot-figure-value">≈ 693.00', html, "Kopfzeile aus derselben Summe")
 
     def test_without_depots_shows_hint(self):

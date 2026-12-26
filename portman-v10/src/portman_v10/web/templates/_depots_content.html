@@ -44,7 +44,7 @@
                 <tr data-metric="{{ total.metric_code }}" data-completeness="{{ total.completeness }}">
                   <td>{{ total.metric }}</td>
                   <td>{{ total.currency }}</td>
-                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}"{% if total.amount.title %} title="{{ total.amount.title }}"{% endif %}>{{ total.amount.text }}</span>{% if total.calculated %} <small class="check-point">(davon {{ total.calculated }} berechnet)</small>{% endif %}{% else %}{{ total_gaps(total) }}{% endif %}</td>
+                  <td class="amount">{% if total.amount %}<span class="{% if total.amount.tone %}amount-{{ total.amount.tone }}{% endif %}"{% if total.amount.title %} title="{{ total.amount.title }}"{% endif %}>{{ total.amount.text }}</span>{% else %}{{ total_gaps(total) }}{% endif %}</td>
                 </tr>
               {% endfor %}
             </tbody>

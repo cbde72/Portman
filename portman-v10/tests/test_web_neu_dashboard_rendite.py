@@ -126,6 +126,8 @@ class NeuDashboardReturnTileTests(NeuAnalysePageTests):
         self.assertIn("Anlageklassen", html)
         self.assertIn("Gewinner", html)
         self.assertIn("Verlierer", html)
+        self.assertIn('id="db-mover-day-pane"', html)
+        self.assertIn("Zum Vortag", html[html.index('id="db-day"'):][:400], "ohne aktuelle Kurse offen, nie 0")
         tile = html[html.index('id="db-returns"'):]
         tile = tile[:tile.index("</section>")]
         self.assertIn("seit 1. Februar 2026", tile, "Januar ohne Monatsrendite: Zeitraum ab Februar")

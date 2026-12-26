@@ -24,6 +24,7 @@
   <dl class="sec-tiles" id="sec-tiles">
     {% if row %}
     <div class="card"><dt>Kurswert</dt><dd>{{ amount(row.market_value) }}</dd><dd class="sub">{{ row.quantity if row.quantity_known else "unbekannt viele" }} Stück{% if share %} · {{ share.text }} des Depots{% endif %}</dd></div>
+    <div class="card" id="sec-day" title="{{ row.day.title }}"><dt>Zum Vortag</dt><dd>{{ amount(row.day.gain) }}</dd><dd class="sub">{% if row.day.ratio %}{{ amount(row.day.ratio) }} · Kurs vom {{ row.day.days }}{% else %}keine zwei aktuellen Kurse{% endif %}</dd></div>
     <div class="card"><dt>Seit Kauf</dt><dd>{{ amount(row.gain_loss) }}</dd><dd class="sub">{% if row.gain_loss_percent %}{{ amount(row.gain_loss_percent) }} · {% endif %}Kaufkurs {% if entry %}{{ entry }}&nbsp;€{% else %}{{ amount(row.entry_price) }}{% endif %}</dd></div>
     {% else %}
     <div class="card"><dt>Kurswert</dt><dd>–</dd><dd class="sub">am {{ as_of_text }} nicht im Bestand</dd></div>

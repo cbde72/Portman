@@ -384,7 +384,8 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
   .search-text, .search-btn kbd { display: none; }
 }
 @media (max-width: 980px) {
-  .work.has-pane .holdings [data-label="Kursdatum"], .work.has-pane .holdings thead th:nth-child(5) { display: none; }
+  .work.has-pane .holdings [data-label="Kursdatum"], .work.has-pane .holdings thead th:nth-child(5),
+  .work.has-pane .holdings [data-label="Zum Vortag"], .work.has-pane .holdings thead th:nth-child(6) { display: none; }
 }
 /* Handy: Navigation unten, Positionen als Karten, Detailbereich als Blatt */
 @media (max-width: 760px) {
@@ -1047,11 +1048,12 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .db-header-tabs input:checked + span { color: var(--pos); background: var(--pos-soft); font-weight: 600; }
 .db-header-tabs input:focus-visible + span { outline: 2px solid var(--pos); outline-offset: 1px; }
 .db-switch { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
-.db-switch-first, .db-switch-second { grid-area: 1 / 1; min-width: 0; overflow-x: auto; visibility: hidden; }
+.db-switch-first, .db-switch-second, .db-switch-third { grid-area: 1 / 1; min-width: 0; overflow-x: auto; visibility: hidden; }
 #db-allocation:has(#db-allocation-depots:checked) .db-switch-first,
 #db-allocation:has(#db-allocation-classes:checked) .db-switch-second,
 #db-movers:has(#db-mover-winners:checked) .db-switch-first,
-#db-movers:has(#db-mover-losers:checked) .db-switch-second { visibility: visible; }
+#db-movers:has(#db-mover-losers:checked) .db-switch-second,
+#db-movers:has(#db-mover-day:checked) .db-switch-third { visibility: visible; }
 .db-overview-table { width: 100%; border-collapse: collapse; font-size: var(--type-2); font-variant-numeric: tabular-nums; }
 .db-overview-table th, .db-overview-table td { border-bottom: 1px solid var(--border); padding: 10px 3px; text-align: right; white-space: nowrap; font-weight: 400; }
 .db-overview-table th:first-child { text-align: left; width: 100%; max-width: 135px; overflow: hidden; text-overflow: ellipsis; }
@@ -1252,7 +1254,7 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 #db-activities > .db-mini-list, #db-movers > .db-switch { flex: 1 1 0; min-height: 380px; }
 #db-activities > .db-mini-list { overflow-y: auto; }
 #db-movers > .db-switch { grid-template-rows: minmax(0, 1fr); align-items: stretch; }
-#db-movers .db-switch-first, #db-movers .db-switch-second { overflow-y: auto; }
+#db-movers .db-switch-first, #db-movers .db-switch-second, #db-movers .db-switch-third { overflow-y: auto; }
 
 /* V10-367: Zinssatz und Laufzeit in der Kachel „Cash“ gut auffindbar */
 .db-cash-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; padding: 6px 0; }
@@ -1263,12 +1265,12 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .db-cash-terms:target { background: var(--surface-2); }
 
 /* Schmale Bildlaufleisten in „Letzte Aktivitäten“ und „Top Mover“ (V10-365) */
-#db-activities > .db-mini-list::-webkit-scrollbar, #db-movers .db-switch-first::-webkit-scrollbar, #db-movers .db-switch-second::-webkit-scrollbar { width: 5px; }
-#db-activities > .db-mini-list::-webkit-scrollbar-button, #db-movers .db-switch-first::-webkit-scrollbar-button, #db-movers .db-switch-second::-webkit-scrollbar-button { display: none; }
-#db-activities > .db-mini-list::-webkit-scrollbar-track, #db-movers .db-switch-first::-webkit-scrollbar-track, #db-movers .db-switch-second::-webkit-scrollbar-track { background: transparent; }
-#db-activities > .db-mini-list::-webkit-scrollbar-thumb, #db-movers .db-switch-first::-webkit-scrollbar-thumb, #db-movers .db-switch-second::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(128 134 148 / 50%); }
-#db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second { padding-right: 8px; }
-@supports not selector(::-webkit-scrollbar) { #db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second { scrollbar-width: thin; } }
+#db-activities > .db-mini-list::-webkit-scrollbar, #db-movers .db-switch-first::-webkit-scrollbar, #db-movers .db-switch-second::-webkit-scrollbar, #db-movers .db-switch-third::-webkit-scrollbar { width: 5px; }
+#db-activities > .db-mini-list::-webkit-scrollbar-button, #db-movers .db-switch-first::-webkit-scrollbar-button, #db-movers .db-switch-second::-webkit-scrollbar-button, #db-movers .db-switch-third::-webkit-scrollbar-button { display: none; }
+#db-activities > .db-mini-list::-webkit-scrollbar-track, #db-movers .db-switch-first::-webkit-scrollbar-track, #db-movers .db-switch-second::-webkit-scrollbar-track, #db-movers .db-switch-third::-webkit-scrollbar-track { background: transparent; }
+#db-activities > .db-mini-list::-webkit-scrollbar-thumb, #db-movers .db-switch-first::-webkit-scrollbar-thumb, #db-movers .db-switch-second::-webkit-scrollbar-thumb, #db-movers .db-switch-third::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(128 134 148 / 50%); }
+#db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second, #db-movers .db-switch-third { padding-right: 8px; }
+@supports not selector(::-webkit-scrollbar) { #db-activities > .db-mini-list, #db-movers .db-switch-first, #db-movers .db-switch-second, #db-movers .db-switch-third { scrollbar-width: thin; } }
 
 /* Analyse (V10-387): neutrale Schrift auf farbigen Renditefeldern in jedem Farbschema, Tranchen und Kennzahlen */
 .analysis-view { --cell-ink: #1a2230; }
@@ -1449,3 +1451,8 @@ html:not(.js) .import-view .js-only { display: none; }
 @media (max-width: 900px) { .sec-grid { grid-template-columns: minmax(0, 1fr); } }
 /* Handy: lesbare Größe statt Verkleinerung; das Bild rollt seitlich und beginnt am neuesten Kurs. */
 @media (max-width: 600px) { .sec-price-chart { overflow-x: auto; direction: rtl; } .sec-price-chart > * { direction: ltr; } .sec-price-chart > svg { min-width: 760px; } }
+
+/* Gewinn zum Vortag im Dashboard-Kopf (V10-407) */
+.db-day { margin: 2px 0 8px; font-size: var(--type-2); color: var(--text-2); }
+.db-day small { display: block; color: var(--text-3); }
+.db-day .tone-positive { color: var(--pos); } .db-day .tone-negative { color: var(--neg); }

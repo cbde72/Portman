@@ -255,7 +255,7 @@ def treemap(items, x: float, y: float, width: float, height: float) -> list[tupl
     return result
 
 
-def totals_view(totals, money_view, returns=(), calculated=None, report_fallback=None) -> tuple[dict, ...]:
+def totals_view(totals, money_view, returns=(), calculated=None) -> tuple[dict, ...]:
     """Summen je Kennzahl und Währung, wie sie der Kern in ``DepotHoldings.totals`` liefert.
 
     Stückzinsen zeigt die neue Oberfläche nicht (Nutzerentscheidung 2. Dezember 2026); nicht ausgewiesene Summen
@@ -278,8 +278,6 @@ def totals_view(totals, money_view, returns=(), calculated=None, report_fallback
             "unavailable_count": total.unavailable_count,
             # Anzahl berechneter Werte in der Summe (Nutzerentscheidung 8. Dezember 2026), nur bei bekannter Summe.
             "calculated_count": (calculated or {}).get((total.metric, total.currency), 0) if total.amount is not None else 0,
-            "report_fallback_count": ((report_fallback or {}).get(total.currency, 0)
-                                      if total.metric in {"purchase_value", "gain_loss"} else 0),
         })
     return tuple(rows)
 

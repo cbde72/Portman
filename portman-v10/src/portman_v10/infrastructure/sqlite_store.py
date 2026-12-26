@@ -11511,6 +11511,14 @@ class SQLiteStore:
                 if earlier is not None and earlier.numerator > 0:
                     changes.update(api_previous_price=earlier, api_previous_price_date=date.fromisoformat(before["as_of"]),
                                    api_day_change_ratio=price / earlier - RationalAmount(1))
+                    held = item.current_quantity
+                    if held is not None and held.numerator > 0 and (as_of - day).days <= 7:
+                        # Gewinn zum Vortag in EUR (V10-407), Fremdwährung mit dem EZB-Kurs des jeweiligen Kurstags.
+                        now_rate, before_rate = ((RationalAmount(1), RationalAmount(1)) if row["currency"] == "EUR" else
+                                                 (euro_rate(row["currency"], row["as_of"]), euro_rate(row["currency"], before["as_of"])))
+                        if now_rate is not None and before_rate is not None and now_rate.numerator > 0 and before_rate.numerator > 0:
+                            before_value = held * earlier / before_rate
+                            changes.update(api_day_previous_value=before_value, api_day_gain=held * price / now_rate - before_value)
             known_days = ([item.valuation.price_date] if item.valuation.price_date else []) if item.valuation is not None else [
                 value for value in (item.price_date, item.report_as_of, item.last_trade_price_date) if value]
             quantity = item.current_quantity

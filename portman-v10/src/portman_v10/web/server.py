@@ -4485,22 +4485,19 @@ def create_app(
         Seite und Detailbereich nutzen dieselben Zeilen (Anfragespeicher, kein zweiter Kernabruf)."""
         selected_ids = (requested_depot,) if requested_depot else ()
         report = depot_report_data(as_of, selected_ids, history=False, closed=False)
-        totals, data_revision = (), None
+        totals, data_revision, day_total, held_items = (), None, None, {}
         source_rows = tuple({**row, "accounts": (row["account"],)} for row in report["rows"])
         if not report["error"] and report["available"]:
             holdings = cached_depot_holdings(as_of, selected_ids, False, False)
             data_revision = getattr(holdings, "data_revision", None)
+            day_total = day_change_view(holdings.items)
+            for item in holdings.items:
+                held_items.setdefault(item.instrument_id, []).append(item)
             # Nutzerentscheidung 8. Dezember 2026: berechnete Werte (letzte Abrechnung, aus Buchungen) zählen in den
             # Summen mit und werden gekennzeichnet (Kern: depot_totals_with_calculated).
             with_calculated = getattr(holdings, "totals_with_calculated", None)
-            report_fallback = {}
-            for item in holdings.items:
-                valuation = item.valuation
-                if valuation and getattr(valuation, "purchase_source", None) == "report":
-                    report_fallback[valuation.currency] = report_fallback.get(valuation.currency, 0) + 1
             totals = (neu_view.totals_view(with_calculated, _cent_money_view, holdings.returns_with_calculated,
-                                           {(metric, currency): count for metric, currency, count in holdings.calculated_counts},
-                                           report_fallback=report_fallback)
+                                           {(metric, currency): count for metric, currency, count in holdings.calculated_counts})
                       if with_calculated is not None else
                       neu_view.totals_view(holdings.totals, _money_view, getattr(holdings, "returns", ())))
             if not requested_depot:
@@ -4592,6 +4589,7 @@ def create_app(
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
                 "gain_loss_percent": neu_view.percent_view(return_ratio),
+                "day": day_change_view(held_items.get(instrument_id, ())),
                 "price": neu_view.money(price),
                 # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
                 "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": price},
@@ -4607,8 +4605,22 @@ def create_app(
                 "status_code": row["status_code"], "status": row["status"], "report_as_of": row["report_as_of"],
             })
         rows = tuple(sorted(rows, key=lambda row: row["group"]))  # stabil: Reihenfolge je Gruppe bleibt
-        return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"],
+        return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"], "day": day_total,
                 "data_revision": data_revision}
+
+    def day_change_view(items) -> dict:
+        """Gewinn zum Vortag (V10-407) aus application/day_change; nur Formatierung."""
+        from portman_v10.application.day_change import day_change
+        change = day_change(tuple(items))
+        view = {"gain": None, "ratio": neu_view.percent_view(change.ratio), "missing": change.missing, "days": None,
+                "title": "Keine zwei aktuellen Kurse aus der Kurs-API"}
+        if change.gain is not None:
+            view["gain"] = neu_view.money(_cent_rational_view(change.gain, "EUR", signed=True), signed=True)
+            view["days"] = (f"{change.last_day:%d.%m.}" if change.first_day == change.last_day
+                            else f"{change.first_day:%d.%m.} bis {change.last_day:%d.%m.}")
+            view["title"] = (f"Heutige Stückzahl × Kursänderung in Euro: letzter Kurs ({view['days']}) gegenüber "
+                             + (f"dem vom {change.previous_day:%d.%m.}" if change.previous_day else "dem Kurs davor"))
+        return view
 
     def neu_position_view(as_of: date, step: str, requested_depot: str, instrument_id: str, view: dict) -> dict | None:
         """Detailbereich einer Position (4. Dezember 2026): dieselbe Zeile wie in der Tabelle, Aufteilung je Depot und
@@ -4878,7 +4890,7 @@ def create_app(
             "neu/_bestand_inhalt.html" if partial else "neu/bestand.html",
             as_of=as_of, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
             is_today=as_of == today, step=step, steps=STEPS,
-            depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"],
+            depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"], day_total=view["day"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
             detail=detail, pos=pos, data_revision=view["data_revision"],
             export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
@@ -6700,7 +6712,7 @@ def create_app(
         banks = {depot.account_id: depot.institution for depot in scoped}
         allocation = {"klasse": [], "depot": []}
         movers, activities = [], []
-        overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [],
+        overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [], "day": None, "day_movers": [],
                     "missing_movers": 0, "unvalued": 0, "error": None}
         if weighting is None:
             return overview
@@ -6714,9 +6726,10 @@ def create_app(
 
         try:
             holdings = cached_depot_holdings(as_of, (requested_depot,) if requested_depot else (), False, False)
-            by_depot = {}
+            by_depot, by_instrument = {}, {}
             for item in holdings.items:
                 by_depot.setdefault(item.account_id, []).append(item)
+                by_instrument.setdefault(item.instrument_id, []).append(item)
             for dimension in weighting.dimensions:
                 if dimension.key not in allocation:
                     continue
@@ -6745,6 +6758,14 @@ def create_app(
                     "gain": neu_view.money(_cent_rational_view(value.gain_loss, value.currency, signed=True), signed=True),
                     "ratio": neu_view.percent_view(value.return_ratio),
                     "estimated": getattr(value, "purchase_source", None) in {"report", "mixed"}}))
+            overview["day"] = day_change_view(holdings.items)
+            day_movers = []
+            for item in holdings.combined:
+                change = day_change_view(by_instrument.get(item.instrument_id, ()))
+                if change["gain"] and change["ratio"]:
+                    day_movers.append((abs(float(change["ratio"]["sort"])), {**security(item.instrument_id), **change}))
+            day_movers.sort(key=lambda entry: entry[0], reverse=True)  # größte Bewegung zuerst, gleich welche Richtung
+            overview["day_movers"] = [row for _size, row in day_movers][:DASHBOARD_LIST_ROWS]
             movers.sort(key=lambda entry: entry[0], reverse=True)
             overview["winners"] = [row for ratio, row in movers if RationalAmount(0) < ratio][:DASHBOARD_LIST_ROWS]
             overview["losers"] = [row for ratio, row in reversed(movers) if ratio < RationalAmount(0)][:DASHBOARD_LIST_ROWS]

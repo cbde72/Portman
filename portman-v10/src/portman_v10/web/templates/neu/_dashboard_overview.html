@@ -40,6 +40,7 @@
         <legend class="visually-hidden">Top-Mover-Ansicht</legend>
         <label><input type="radio" name="db-mover-tab" id="db-mover-winners" checked aria-controls="db-mover-first-pane"><span>↑ Gewinner</span></label>
         <label><input type="radio" name="db-mover-tab" id="db-mover-losers" aria-controls="db-mover-second-pane"><span>↓ Verlierer</span></label>
+        <label><input type="radio" name="db-mover-tab" id="db-mover-day" aria-controls="db-mover-day-pane"><span>Vortag</span></label>
       </fieldset>
     </div>
     <a class="db-more" href="{{ url_for('neu_depot_holdings_page', date=as_of_input, depot=selected_depot or none) }}">Bestand ›</a>
@@ -49,7 +50,10 @@
     <div class="db-switch-{{ pane }}" id="db-mover-{{ pane }}-pane"><ul class="db-mini-list">
       {% for row in rows %}<li><a href="{{ row.url }}" class="db-mini-row">{{ mark(row) }}<span class="db-mini-name"><strong title="{{ row.name }}">{{ row.name }}</strong><small>{{ value(row.amount) }}{% if row.estimated %} <span title="Kaufwert teilweise aus Finanzreport">*</span>{% endif %}</small></span><span class="db-mini-value">{{ performance(row.ratio) }}<strong class="tone-{{ row.ratio.tone }}">{{ value(row.gain) }}</strong></span></a></li>{% else %}<li class="db-hint">Keine {{ "Gewinner" if pane == "first" else "Verlierer" }} mit bekannter Wertentwicklung.</li>{% endfor %}
     </ul></div>{% endfor %}
+    <div class="db-switch-third" id="db-mover-day-pane"><ul class="db-mini-list">
+      {% for row in overview.day_movers %}<li><a href="{{ row.url }}" class="db-mini-row" title="{{ row.title }}">{{ mark(row) }}<span class="db-mini-name"><strong>{{ row.name }}</strong><small>Kurs vom {{ row.days }}</small></span><span class="db-mini-value">{{ performance(row.ratio) }}<strong class="tone-{{ row.gain.tone }}">{{ value(row.gain) }}</strong></span></a></li>{% else %}<li class="db-hint">Keine Wertpapiere mit zwei aktuellen Kursen.</li>{% endfor %}
+    </ul></div>
   </div>
-  <p class="db-hint">Offene Positionen nach Wertentwicklung seit Kauf{% if overview.missing_movers %}; {{ overview.missing_movers }} ohne bekannte Rendite{% endif %}.</p>
+  <p class="db-hint">Vortag: größte Kursbewegungen zuerst. Gewinner und Verlierer: offene Positionen nach Wertentwicklung seit Kauf{% if overview.missing_movers %}; {{ overview.missing_movers }} ohne bekannte Rendite{% endif %}.</p>
 </section>
 {% if overview.error %}<p class="alert" role="alert">{{ overview.error }}</p>{% endif %}

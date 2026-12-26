@@ -490,6 +490,21 @@ class PriceHistoryFetchTest(unittest.TestCase):
                          "Monatsende je Monat, vor dem Split ×2, dazu der vorletzte Schlusskurs")
         holding = self.store.get_depot_holdings(date(2026, 3, 31), (self.depot.account_id,)).items[0]
         self.assertEqual(holding.api_day_change_ratio, R(495, 490) - R(1), "Tagesveränderung letzter ÷ vorletzter − 1")
+        self.assertEqual((holding.api_day_gain, holding.api_day_previous_value), (R(10), R(980)), "20 Stück × 0,50 € zum Vortag")
+        later = self.store.get_depot_holdings(date(2026, 4, 8), (self.depot.account_id,)).items[0]
+        self.assertIsNone(later.api_day_gain, "Kurs älter als 7 Tage: kein Gewinn zum Vortag")
+
+    def test_day_gain_converts_each_price_with_its_own_rate(self):
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1050", "105"))
+        with self.store.transaction() as connection:
+            for day, price, rate in (("2026-03-30", "100", "1.25"), ("2026-03-31", "110", "1.1")):
+                connection.execute("INSERT INTO market_prices VALUES(?,?,?,?,'USD','kurs-api:yahoo','2026-04-01T00:00:00+00:00','complete',1)",
+                                   ("p" + day, self.fund.instrument_id, day, price))
+                connection.execute("INSERT INTO exchange_rates VALUES(?,'EUR','USD',?,?,'ezb','2026-04-01T00:00:00+00:00','complete',1)",
+                                   ("r" + day, day, rate))
+        holding = self.store.get_depot_holdings(date(2026, 3, 31), (self.depot.account_id,)).items[0]
+        self.assertEqual((holding.api_day_previous_value, holding.api_day_gain), (R(800), R(200)), "Kurs und Währung zusammen")
 
     def test_history_saves_ecb_rate_with_trailing_zero_canonically(self):
         # EZB-Reihe liefert 1.0850 (Nullen am Ende); gespeichert wird kanonisch 1.085 statt eines Vertragsfehlers.
