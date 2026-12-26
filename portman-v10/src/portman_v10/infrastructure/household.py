@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from portman_v10.application.annual_forecast import _all_pages
+from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import ApplicationError, CashFlowCategoryInput, CashFlowCategoryRuleInput, ErrorCode
 from portman_v10.application.household import (
     CARD, DEFAULT_CATEGORIES, OPEN, TRANSFER, CardStatus, HouseholdBook, HouseholdEntry, HouseholdSettings, is_card_payment, pattern_of, payee_of)
@@ -51,6 +52,16 @@ def _suggested_accounts(connection, accounts) -> tuple[str, ...]:
                  and (item.subtype in ("checking", "credit_card") or "giro" in item.name.casefold()))
 
 
+def _without_returned(items: list) -> list:
+    """Zurückgewiesene Zahlung und ihre Rückbuchung (gleicher Betrag innerhalb einer Woche) heben sich auf."""
+    rest = [item for item in items if item[2] < 0]
+    for day, _covered, amount in (item for item in items if item[2] > 0):
+        match = next((item for item in rest if item[2] == -amount and 0 <= (day - item[0]).days <= 7), None)
+        if match is not None:
+            rest.remove(match)
+    return rest
+
+
 def build_book(service) -> HouseholdBook:
     settings, accounts = service.get_household_settings(), _all_pages(service.list_accounts)
     connection = service.store.connect()
@@ -60,9 +71,11 @@ def build_book(service) -> HouseholdBook:
         categories = {row[0]: row[1] for row in connection.execute("SELECT category_id,name FROM cash_flow_categories ORDER BY name")}
         chosen = settings.accounts if settings.accounts is not None else _suggested_accounts(connection, accounts)
         cards = {item.account_id: item for item in accounts if item.subtype == "credit_card"}
+        numbers = {key: card_numbers(item) for key, item in cards.items()}
         places = ",".join("?" * len(chosen)) or "NULL"
         rows = connection.execute(
             "SELECT e.event_id,e.booking_date,e.original_text,e.counterparty,e.purpose,p.account_id,p.currency,p.amount_decimal,k.classification,"
+            "(SELECT max(l.account_id) FROM positions l WHERE l.event_id=k.linked_event_id) linked_account,"
             "(SELECT g.category_id FROM event_category_assignments g WHERE g.event_id=e.event_id ORDER BY g.source_kind='manual' DESC,g.revision DESC LIMIT 1) category "
             "FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN cash_flow_classifications k ON k.event_id=e.event_id "
             f"WHERE p.account_id IN ({places}) AND e.kind='CASH_BOOKING' AND e.booking_date IS NOT NULL AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL "
@@ -89,17 +102,21 @@ def build_book(service) -> HouseholdBook:
         payee = payee_of(row["original_text"] or row["purpose"] or "", row["counterparty"])
         category = TRANSFER if row["classification"] == "internal_transfer" else row["category"] or OPEN
         for key, card in cards.items():
-            if row["account_id"] == key or not is_card_payment(text, card.institution or ""):
+            if row["account_id"] == key or not (row["linked_account"] == key or is_card_payment(text, card.institution or "", numbers[key])):
+                continue
+            if category == TRANSFER and row["linked_account"] != key:   # z. B. zurückgewiesene Zahlung, mit ihrer Rückbuchung verknüpft
                 continue
             first, last, _count = periods[key]
             # Umbuchung nur, wenn die Karte mitzählt und ihre Umsätze den Abrechnungszeitraum abdecken; sonst fehlten die Ausgaben ganz.
             covered = key in chosen and first is not None and date.fromisoformat(first[:10]) <= day <= date.fromisoformat(last[:10]) + timedelta(days=45)
-            payments[key].append((day, covered))
-            category = TRANSFER if covered else CARD if category == OPEN else category
+            payments[key].append((day, covered, amount))
+            # Auch eine bestätigte Umbuchung auf die Karte bleibt Ausgabe, solange deren Umsätze nicht mitzählen.
+            category = TRANSFER if covered else CARD if category in (OPEN, TRANSFER) else category
             break
         entries.append(HouseholdEntry(row["event_id"], day, row["account_id"], amount, payee, pattern_of(payee, text), text, category))
+    payments = {key: _without_returned(items) for key, items in payments.items()}
     return HouseholdBook(tuple(entries), categories, settings, tuple(chosen), revision, len(foreign), tuple(
-        CardStatus(key, card.name, len(payments[key]), sum(covered for _day, covered in payments[key]), max((day for day, _covered in payments[key]), default=None),
+        CardStatus(key, card.name, len(payments[key]), sum(covered for _day, covered, _amount in payments[key]), max((day for day, _covered, _amount in payments[key]), default=None),
                    periods[key][2], key in chosen) for key, card in cards.items() if card.active or payments[key]))
 
 

@@ -3017,6 +3017,30 @@ class ImportWorkflow(OnlineServiceMixin):
                 self._household_book = cached
         return replace(cached[1], settings=settings)
 
+    def get_card_settlement(self, account_id):
+        """V10-413: Zahlungen an eine Kreditkarte, Vorschläge und offene Abrechnungen; liest nur. Gemerkt bis zur nächsten Datenänderung."""
+        from portman_v10.infrastructure.card_settlement import plan_card_settlement
+
+        connection = self.store.connect()
+        try:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        finally:
+            connection.close()
+        cached = getattr(self, "_card_plan", None)
+        if cached is None or (cached.account_id, cached.data_revision) != (account_id, revision):
+            cached = self._card_plan = plan_card_settlement(self.store, account_id)
+        return cached
+
+    def settle_card(self, account_id, payment_event_ids, expected_data_revision):
+        from portman_v10.infrastructure.card_settlement import settle_card
+
+        return settle_card(self.store, account_id, payment_event_ids, expected_data_revision)
+
+    def unsettle_card(self, account_id, payment_event_id, expected_data_revision):
+        from portman_v10.infrastructure.card_settlement import unsettle_card
+
+        return unsettle_card(self.store, account_id, payment_event_id, expected_data_revision)
+
     def add_household_categories(self):
         from portman_v10.infrastructure.household import add_default_categories
 

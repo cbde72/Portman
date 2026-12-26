@@ -39,44 +39,50 @@ _SELECT = ("SELECT e.event_id,e.purpose,e.counterparty,p.account_id,p.effective_
            "WHERE e.kind='CASH_BOOKING' AND substr(e.event_id,1,?)=?")
 
 
+def insert_booking(store, connection, value: ManualCashBookingInput, new_revision: int) -> str:
+    """Prüft und schreibt eine Geldbuchung in der laufenden Transaktion; Revision und Bestandsindex pflegt der Aufrufer."""
+    event_id, position_id, day = _event_id(value.booking_id), _position_id(value.booking_id), value.effective_date.isoformat()
+    purpose, counterparty = _optional(value.purpose), _optional(value.counterparty)
+    if connection.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone() is not None:
+        raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Diese Geldbuchung ist bereits gespeichert")
+    account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (value.account_id,)).fetchone()
+    if account is None:
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Konto nicht gefunden")
+    if account["kind"] != "cash":
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbuchungen nur auf Geldkonten")
+    if account["currency"] != value.currency:
+        raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Währung muss die Kontowährung sein")
+    connection.execute(
+        "INSERT INTO events(event_id,kind,booking_date,value_date,original_text,completeness,revision,counterparty,"
+        "counterparty_key,purpose) VALUES(?,?,?,?,?,?,1,?,?,?)",
+        (event_id, "CASH_BOOKING", day, day, "Manuelle Geldbuchung ohne Beleg" + (f": {purpose}" if purpose else ""),
+         "complete", counterparty, store._counterparty_key(counterparty), purpose))
+    connection.execute(
+        "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,"
+        "effective_date) VALUES(?,?,?,?,?,NULL,NULL,?)",
+        (position_id, event_id, value.account_id, value.currency, value.amount.text, day))
+    connection.execute(
+        "INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,"
+        "value_text) VALUES(?, 'manual','event',?,'event','create',?,?)",
+        (uuid4().hex, event_id, datetime.now().astimezone().isoformat(), "CASH_BOOKING"))
+    store._record_manual_change(connection, new_revision, "manual_cash_booking", value.booking_id, "create", None, {
+        "account_id": value.account_id, "effective_date": day, "amount": value.amount.text, "currency": value.currency,
+        "purpose": purpose, "counterparty": counterparty,
+    })
+    return event_id
+
+
 def record_manual_cash_booking(store, value: ManualCashBookingInput) -> ManualCashBooking:
     if not isinstance(value, ManualCashBookingInput):
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbuchung hat den falschen Vertragstyp")
-    event_id, position_id, day = _event_id(value.booking_id), _position_id(value.booking_id), value.effective_date.isoformat()
-    purpose, counterparty = _optional(value.purpose), _optional(value.counterparty)
     with store.transaction() as connection:
         revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
         if revision != value.expected_data_revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Geldbuchung neu prüfen")
-        if connection.execute("SELECT 1 FROM events WHERE event_id=?", (event_id,)).fetchone() is not None:
-            raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE, "Diese Geldbuchung ist bereits gespeichert")
-        account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (value.account_id,)).fetchone()
-        if account is None:
-            raise ApplicationError(ErrorCode.NOT_FOUND, "Konto nicht gefunden")
-        if account["kind"] != "cash":
-            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Geldbuchungen nur auf Geldkonten")
-        if account["currency"] != value.currency:
-            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Währung muss die Kontowährung sein")
-        connection.execute(
-            "INSERT INTO events(event_id,kind,booking_date,value_date,original_text,completeness,revision,counterparty,"
-            "counterparty_key,purpose) VALUES(?,?,?,?,?,?,1,?,?,?)",
-            (event_id, "CASH_BOOKING", day, day, "Manuelle Geldbuchung ohne Beleg" + (f": {purpose}" if purpose else ""),
-             "complete", counterparty, store._counterparty_key(counterparty), purpose))
-        connection.execute(
-            "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,"
-            "effective_date) VALUES(?,?,?,?,?,NULL,NULL,?)",
-            (position_id, event_id, value.account_id, value.currency, value.amount.text, day))
-        connection.execute(
-            "INSERT INTO import_contributions(contribution_id,source_kind,target_type,event_id,field_name,action,created_at,"
-            "value_text) VALUES(?, 'manual','event',?,'event','create',?,?)",
-            (uuid4().hex, event_id, datetime.now().astimezone().isoformat(), "CASH_BOOKING"))
         new_revision = store._bump_metadata_revision(connection, refresh_index_revision=False)
+        event_id = insert_booking(store, connection, value, new_revision)
         store._refresh_balance_index_assets(
             connection, {(value.account_id, f"CURRENCY:{value.currency}", value.currency, None)}, new_revision)
-        store._record_manual_change(connection, new_revision, "manual_cash_booking", value.booking_id, "create", None, {
-            "account_id": value.account_id, "effective_date": day, "amount": value.amount.text, "currency": value.currency,
-            "purpose": purpose, "counterparty": counterparty,
-        })
         row = connection.execute(_SELECT + " AND e.event_id=?", (len(EVENT_PREFIX), EVENT_PREFIX, event_id)).fetchone()
         return _booking(row, new_revision)
 
@@ -108,25 +114,31 @@ _BLOCKING = (
 )
 
 
+def delete_booking(store, connection, booking_id: str, new_revision: int):
+    """Entfernt eine manuelle Geldbuchung in der laufenden Transaktion und liefert ihre bisherige Zeile."""
+    event_id = _event_id(booking_id)
+    row = connection.execute(_SELECT + " AND e.event_id=?", (len(EVENT_PREFIX), EVENT_PREFIX, event_id)).fetchone()
+    if row is None:
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Manuelle Geldbuchung nicht gefunden")
+    for sql, count, message in _BLOCKING:
+        if connection.execute(sql, (event_id,) * count).fetchone() is not None:
+            raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, message)
+    before = {"account_id": row["account_id"], "effective_date": row["effective_date"], "amount": row["amount_decimal"],
+              "currency": row["currency"], "purpose": row["purpose"], "counterparty": row["counterparty"]}
+    for table in ("event_documents", "event_components", "import_contributions", "positions", "events"):
+        connection.execute(f"DELETE FROM {table} WHERE event_id=?", (event_id,))
+    store._record_manual_change(connection, new_revision, "manual_cash_booking", booking_id, "delete", before, None)
+    return row
+
+
 def delete_manual_cash_booking(store, booking_id: str, expected_data_revision: int) -> int:
     """Nimmt eine manuelle Geldbuchung revisionssicher zurück."""
-    event_id = _event_id(booking_id)
     with store.transaction() as connection:
         revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
         if revision != expected_data_revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Rücknahme neu prüfen")
-        row = connection.execute(_SELECT + " AND e.event_id=?", (len(EVENT_PREFIX), EVENT_PREFIX, event_id)).fetchone()
-        if row is None:
-            raise ApplicationError(ErrorCode.NOT_FOUND, "Manuelle Geldbuchung nicht gefunden")
-        for sql, count, message in _BLOCKING:
-            if connection.execute(sql, (event_id,) * count).fetchone() is not None:
-                raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, message)
-        before = {"account_id": row["account_id"], "effective_date": row["effective_date"], "amount": row["amount_decimal"],
-                  "currency": row["currency"], "purpose": row["purpose"], "counterparty": row["counterparty"]}
-        for table in ("event_documents", "event_components", "import_contributions", "positions", "events"):
-            connection.execute(f"DELETE FROM {table} WHERE event_id=?", (event_id,))
         new_revision = store._bump_metadata_revision(connection, refresh_index_revision=False)
+        row = delete_booking(store, connection, booking_id, new_revision)
         store._refresh_balance_index_assets(
             connection, {(row["account_id"], f"CURRENCY:{row['currency']}", row["currency"], None)}, new_revision)
-        store._record_manual_change(connection, new_revision, "manual_cash_booking", booking_id, "delete", before, None)
         return new_revision

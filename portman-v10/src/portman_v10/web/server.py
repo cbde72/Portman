@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
+from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import (
     ApplicationError, BackgroundService, BackgroundSettingsInput, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     ResolveUnknownQuantities, RollbackSelection, Search, TransactionPage, UnknownQuantityEntry,
@@ -6592,6 +6593,10 @@ def create_app(
     register_server_sync(app, server_sync, sync_receiver, chrome=lambda: {
         "nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
         "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+    from portman_v10.web.card_settlement import register_card_settlement
+    register_card_settlement(app, workflow, euro=plain_euro,
+                             chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+                                             "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
     from portman_v10.web.household import register_household
     register_household(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal,
                        chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
@@ -7428,6 +7433,7 @@ def create_app(
         context = {"account": row, "bookings": None, "next_cursor": None, "notice": None, "error": None,
                    "is_continuation": cursor is not None, "branch": branch, "commit": commit, "profile": profile,
                    "action_error": action_error, "kind": account.kind, "account_currency": account.currency,
+                   "card_settlement": bool(card_numbers(account)) and hasattr(workflow, "get_card_settlement"),
                    "opening": values, "opened": {
                        "date": opened.effective_date.isoformat(),
                        "value": f"{opened.amount.text} {opened.currency}" if opened.amount else f"{opened.quantity.text} Stück",

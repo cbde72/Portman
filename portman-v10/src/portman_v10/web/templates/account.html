@@ -32,6 +32,7 @@
     <dt>Status</dt><dd>{{ status_badge("active" if account.active else "inactive", "aktiv" if account.active else "deaktiviert") }} · Revision {{ account.revision }}</dd>
   </dl>
   <p>{% if account.editable %}<a href="{{ url_for('edit_account', account_id=account.account_id) }}">Konto bearbeiten</a> · {% endif %}<a href="{{ url_for('accounts_page') }}">Zur Kontenliste</a></p>
+  {% if card_settlement %}<p><a id="card-settlement-link" href="{{ url_for('neu_card_settlement_page', account_id=account.account_id) }}">Kreditkarte ausgleichen</a> – Zahlungen vom Girokonto den Kartenabrechnungen zuordnen.</p>{% endif %}
   {% if action_error %}<p id="action-error" class="error" role="alert">{{ action_error }}</p>{% endif %}
   {% if deactivated %}<p class="notice" role="status">Konto deaktiviert. Es bleibt mit allen Buchungen lesbar und durchsuchbar.</p>{% endif %}
   {% if opened %}<p class="notice" role="status">Eröffnungsbestand gespeichert: {{ opened.date }} · {{ opened.value }}{% if opened.cost %} · {{ opened.cost }}{% endif %}</p>{% endif %}

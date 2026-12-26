@@ -165,9 +165,10 @@ def _keyword_match(text: str) -> tuple[str, str] | None:
     return None
 
 
-def is_card_payment(text: str, institution: str) -> bool:
+def is_card_payment(text: str, institution: str, numbers: tuple[str, ...] = ()) -> bool:
+    """numbers: vollständige Kartennummern; die ausgebende Bank nennt im Einzug oft nur sie."""
     value = re.sub(r"\s+", "", text).casefold()
-    return any(mark in value for mark in CARD_MARKS.get(institution, ()))
+    return any(mark in value for mark in (*CARD_MARKS.get(institution, ()), *numbers))
 
 
 # Monate ------------------------------------------------------------------------------------------------------------

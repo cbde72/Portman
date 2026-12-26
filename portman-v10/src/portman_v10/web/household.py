@@ -9,6 +9,7 @@ from datetime import date
 from flask import abort, flash, redirect, render_template, request, url_for
 
 from portman_v10.application import household as core
+from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import ApplicationError, AssignCashFlowCategory, CashFlowCategoryInput, CashFlowClassificationInput
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.web import neu as neu_view
@@ -92,8 +93,16 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
                 "more": max(len(entries) - ENTRY_LIMIT, 0),
                 "entries": [{"id": entry.event_id, "day": f"{entry.day:%d.%m.%Y}", "payee": entry.payee, "text": " ".join(entry.text.split())[:140],
                              "amount": cell(entry.amount, True), "url": url_for("transaction_detail", event_id=entry.event_id)} for entry in entries[:ENTRY_LIMIT]],
+                "settle": card_proposals(),
                 "cards": [{"name": card.name, "payments": card.payments - card.covered, "last": f"{card.last_payment:%d.%m.%Y}", "entries": card.entries,
                            "selected": card.selected} for card in book.cards if card.payments > card.covered]}
+
+    def card_proposals() -> list:
+        """Kartenkonten mit Zahlungen, die sich ausgleichen lassen (V10-413)."""
+        plans = [workflow.get_card_settlement(item.account_id) for item in all_pages(workflow.list_accounts)
+                 if item.active and item.subtype == "credit_card" and card_numbers(item)]
+        return [{"name": plan.account_name, "count": len(plan.proposals), "url": url_for("neu_card_settlement_page", account_id=plan.account_id)}
+                for plan in plans if plan.proposals]
 
     def transfer_pairs(book) -> list:
         """Paare gleicher Höhe auf verschiedenen eigenen Konten, noch nicht als Umbuchung bestätigt."""

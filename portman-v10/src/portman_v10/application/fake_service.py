@@ -2223,6 +2223,15 @@ class FakeService(OfflineOnlineService):
         self.household_settings = value
         return value
 
+    def get_card_settlement(self, account_id):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Kreditkartenausgleich ist in der Testanwendung nicht verfügbar.")
+
+    def settle_card(self, account_id, payment_event_ids, expected_data_revision):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Kreditkartenausgleich ist in der Testanwendung nicht verfügbar.")
+
+    def unsettle_card(self, account_id, payment_event_id, expected_data_revision):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Kreditkartenausgleich ist in der Testanwendung nicht verfügbar.")
+
     def get_household_book(self):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Das Haushaltsbuch ist in der Testanwendung nicht verfügbar.")
 
