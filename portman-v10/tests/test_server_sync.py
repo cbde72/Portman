@@ -295,6 +295,53 @@ class ServerSyncTests(unittest.TestCase):
         self.assertIn("nicht", self.wait(client, "fehler").text)
         self.assertEqual(len(list(self.server.parent.glob("profil-fehlerhaft-*"))), 1)
 
+    def _received(self):
+        self.start()
+        client, job = self.compared()
+        client.transfer(job.id, False)
+        self.until(lambda: self.restarts)
+        self.stop()
+
+    def _main(self, free):
+        started = []
+
+        class FakeTray:
+            restart_requested = False
+
+            def __init__(self, data_dir, *_args, **_options):
+                started.append(read_state(data_dir)["phase"])
+
+            def start(self):
+                pass
+
+            def run_headless(self):
+                pass
+
+        with patch.dict(tray.os.environ, {"PORTMAN_V10_EMPFANG": "1"}), patch.object(tray, "port_is_free", free), \
+                patch.object(tray, "PORT_WAIT_SECONDS", 0.5), patch.object(tray, "PortmanTray", FakeTray), \
+                patch.object(tray, "_configure_logging"), patch.object(tray, "_confirm_sync", lambda data_dir, _port: confirm(data_dir)), \
+                patch.object(tray.sys, "stderr"):
+            return tray.main(["--profil", str(self.server), "--port", "18769", "--ohne-symbol", "--kein-browser"]), started
+
+    def test_busy_port_after_restart_does_not_reject_the_new_data(self):
+        """Befund 26.12.2026: Der eigene Port galt nach dem Neustart noch als belegt, der nächste Start nahm die Daten zurück."""
+        self._received()
+        self.assertEqual(self._main(lambda _port: False), (2, []))
+        self.assertEqual((read_state(self.server)["phase"], self.count(self.server)), ("bereit", 1))
+        answers = iter((False, False))
+        self.assertEqual(self._main(lambda _port: next(answers, True)), (0, ["eingesetzt"]))
+        self.assertEqual((read_state(self.server)["phase"], self.count(self.server)), ("bestaetigt", 2))
+        self.assertEqual(list(self.server.parent.glob("profil-fehlerhaft-*")), [])
+
+    def test_port_check_ignores_closed_connections_only_on_linux(self):
+        for name, expected in (("posix", 1), ("nt", 0)):
+            with patch.object(tray, "os", SimpleNamespace(name=name)), patch.object(tray.socket, "socket") as probe:
+                self.assertTrue(tray.port_is_free(18770))
+                options = probe.return_value.__enter__.return_value.setsockopt
+                self.assertEqual(options.call_count, expected)
+                if expected:
+                    options.assert_called_with(tray.socket.SOL_SOCKET, tray.socket.SO_REUSEADDR, 1)
+
     def test_interrupted_swap_is_completed(self):
         new = work_folder(self.server) / "neu"
         copytree(self.pc, new)

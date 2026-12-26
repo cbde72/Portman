@@ -30,6 +30,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 HOST = "127.0.0.1"
 ERROR_ALREADY_EXISTS = 183
 RESTART_WAIT_SECONDS = 20.0
+PORT_WAIT_SECONDS = 90.0      # Server-Abgleich: so lange darf der Port nach dem Neustart noch belegt sein
 EXIT_RESTART = 75
 OUTCOME_TEXT = {"ok": "ok", "fehler": "Fehler", "nicht_eingerichtet": "nicht eingerichtet", "uebersprungen": "übersprungen"}
 TASK_TEXT = {"kurse": "Kurse", "ordner": "Belegordner", "online": "Online-Abgleich", "rechnen": "Ansichten vorberechnen", "historie": "Historische Ansichten"}
@@ -127,6 +128,10 @@ class SingleInstance:
 
 def port_is_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name == "posix":
+            # Wie waitress: Unter Linux bleiben beendete Verbindungen noch eine Minute stehen (TIME_WAIT); der Port ist
+            # trotzdem frei. Unter Windows hieße diese Option, einen belegten Port mitzubenutzen.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((HOST, port))
         except OSError:
@@ -396,6 +401,13 @@ def main(argv: list[str] | None = None) -> int:
     receive, applied = receives_sync(args), None
     if receive:
         from portman_v10.infrastructure.server_sync_receiver import apply_pending
+        # Erst einsetzen, wenn der Start gelingen kann: Ein belegter Port sagt nichts über die neuen Daten.
+        port_deadline = time.monotonic() + PORT_WAIT_SECONDS
+        while not port_is_free(args.port):
+            if time.monotonic() >= port_deadline:
+                print(f"Port {args.port} ist belegt; Portman startet nicht, die Daten bleiben unverändert", file=sys.stderr)
+                return 2
+            time.sleep(0.5)
         applied = apply_pending(data_dir)   # vor dem ersten Öffnen einer Datei des Profils
     data_dir.mkdir(parents=True, exist_ok=True)
     configure_course_api_environment()
