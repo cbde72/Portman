@@ -30,7 +30,7 @@
       <input type="hidden" name="expected_data_revision" value="{{ revision }}">
       <input type="hidden" name="as_of" value="{{ as_of.isoformat() }}">
       <input type="hidden" name="depot" value="{{ selected_depot }}">
-      <button type="submit" class="button" onclick="return confirm('Abgeleitete Depotbestände aus den gespeicherten Daten neu berechnen?');">Neu berechnen</button>
+      <button type="submit" class="button" data-confirm-button="Abgeleitete Depotbestände aus den gespeicherten Daten neu berechnen?">Neu berechnen</button>
     </form>
   </div>
 </section>

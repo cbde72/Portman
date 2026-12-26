@@ -114,7 +114,8 @@ Eine Freigabe bindet man in der VM direkt nach `/var/lib/portman/belege` ein.
 
 | Aufgabe | Befehl auf dem Proxmox-Host |
 |---|---|
-| Neue Portman-Version holen (sichert vorher die Datenbank) | `pct exec <Nr> -- portman-aktualisieren` |
+| Neue Portman-Version holen (sichert vorher die Datenbank; kehrt bei einem Fehler zum alten Stand zurück) | `pct exec <Nr> -- portman-aktualisieren` |
+| Einmalig nach V10-410: neues Aktualisierungsskript übernehmen (im Container, nach `portman-aktualisieren`) | `install -m 755 /opt/portman/repo/portman-v10/scripts/lxc/aktualisieren.sh /usr/local/sbin/portman-aktualisieren` |
 | Nach geänderter IP-Adresse | `pct exec <Nr> -- portman-adresse` |
 | Neues Kennwort | `pct exec <Nr> -- portman-adresse --neues-kennwort` |
 | Protokoll ansehen | `pct exec <Nr> -- journalctl -u portman -n 50` |

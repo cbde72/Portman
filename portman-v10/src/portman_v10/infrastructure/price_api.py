@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from http.client import HTTPException
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -66,7 +67,7 @@ class SecurityPriceApi:
         except (OSError, URLError, TimeoutError):
             self.unreachable = True
             return None
-        except ValueError:
+        except (ValueError, HTTPException):  # unlesbare oder abgebrochene Antwort: nur diese Abfrage entfällt
             return None
 
     def refresh_online(self, today: date | None = None) -> dict[str, ApiClose]:
@@ -79,7 +80,7 @@ class SecurityPriceApi:
         try:
             with self._opener(request, timeout=150.0) as response:
                 payload = json.loads(response.read().decode("utf-8"), parse_float=Decimal, parse_int=Decimal)
-        except (OSError, URLError, ValueError):
+        except (OSError, URLError, ValueError, HTTPException):
             return {}
         quotes = {}
         for isin, row in (payload.get("data") or {}).items():

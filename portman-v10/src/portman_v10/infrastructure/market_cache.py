@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 from urllib.parse import urlencode
+from http.client import HTTPException
 from urllib.request import urlopen
 
 
@@ -174,7 +175,7 @@ class MarketDataCache:
                 db.execute("INSERT OR IGNORE INTO coverage VALUES(?,?,?,?,?)",
                            (kind, instrument, provider, fetch_start.isoformat(), end.isoformat()))
                 count = len(prepared)
-            except (OSError, ValueError, InvalidOperation, KeyError, TypeError) as failure:
+            except (OSError, HTTPException, ValueError, InvalidOperation, KeyError, TypeError) as failure:
                 error = str(failure)
             db.execute("INSERT OR REPLACE INTO refreshes VALUES(?,?,?,?,?,?)", (kind, instrument, provider, checked, error, self.api_url))
         return {"instrument": instrument, "provider": provider, "updated": count, "error": error, "checked_at": checked}

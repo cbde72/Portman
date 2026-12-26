@@ -14,6 +14,7 @@ from time import monotonic, sleep
 from typing import Callable, Literal
 from urllib.error import URLError
 from urllib.parse import urlencode
+from http.client import HTTPException
 from urllib.request import Request, urlopen
 
 
@@ -88,7 +89,7 @@ class EcbReferenceRateCache:
                 self._pause(1.0 * attempt)
             try:
                 found = self._fetch_latest(quote, on_or_before)
-            except (OSError, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
+            except (OSError, HTTPException, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
                 continue
             failed = False
             break
@@ -168,7 +169,7 @@ class EcbReferenceRateCache:
                 if not by_day:
                     return None
                 result[currency] = by_day
-        except (OSError, URLError, TimeoutError, ValueError, TypeError, AttributeError, InvalidOperation):
+        except (OSError, HTTPException, URLError, TimeoutError, ValueError, TypeError, AttributeError, InvalidOperation):
             return None
         return result
 
@@ -189,7 +190,7 @@ class EcbReferenceRateCache:
         if missing:
             try:
                 fetched = self._fetch_euro_rates(rate_date, missing)
-            except (OSError, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
+            except (OSError, HTTPException, URLError, TimeoutError, ValueError, InvalidOperation, csv.Error):
                 fetched = None
             expiry = now + min(self._cache_seconds, 60.0) if fetched is None else now + self._cache_seconds
             with self._lock:

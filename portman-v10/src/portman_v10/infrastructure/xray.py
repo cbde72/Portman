@@ -9,6 +9,7 @@ from collections import OrderedDict
 from threading import Lock
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from http.client import HTTPException
 from urllib.request import Request, urlopen
 
 from portman_v10.domain.rational import RationalAmount
@@ -302,7 +303,7 @@ def _enrich_countries(rows, funds, base, call, fetch_text=_read_text):
                     code = country_code(record.get("Country") or record.get("country"))
                     if code:
                         fallback.setdefault(isin, code)
-        except (OSError, UnicodeError, csv.Error):
+        except (OSError, HTTPException, UnicodeError, csv.Error):
             continue
 
     for row in rows:

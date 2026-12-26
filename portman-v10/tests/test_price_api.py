@@ -1,6 +1,7 @@
 """Kurs-API-Adapter (Nutzerentscheidung 8. Dezember 2026, „Kurse abrufen“): Schlusskurse exakt aus dem JSON-Text."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from http.client import IncompleteRead
 import io
 import json
 import unittest
@@ -63,6 +64,20 @@ class SecurityPriceApiTests(unittest.TestCase):
         for symbol in ("EMPTY", "BAD", "OFFLINE"):
             self.assertIsNone(api.latest_close(symbol, date(2026, 12, 8), today=date(2026, 12, 9)), symbol)
         self.assertIsNone(SecurityPriceApi("", opener=opener_for({}, calls)).latest_close("X", date(2026, 12, 8)))
+
+    def test_broken_answer_skips_only_this_security(self):
+        class Broken(io.BytesIO):
+            def read(self, *_args):
+                raise IncompleteRead(b"{", 100)
+
+        good = opener_for({"GUT": {"status": "ok", "currency": "EUR", "symbol": "GUT", "provider": "yahoo",
+                                   "data": [{"date": "2026-12-08", "close": 12.5}]}}, [])
+        api = SecurityPriceApi("http://kurs-api.test/api/v1", opener=lambda request, timeout:
+                               Broken() if "KAPUTT" in request.full_url else good(request, timeout))
+        self.assertIsNone(api.latest_close("KAPUTT", date(2026, 12, 8), today=date(2026, 12, 9)))
+        self.assertFalse(api.unreachable)  # der Kursverlauf läuft mit dem nächsten Wertpapier weiter
+        self.assertEqual(api.latest_close("GUT", date(2026, 12, 8), today=date(2026, 12, 9)).price, Decimal("12.5"))
+        self.assertEqual(SecurityPriceApi("http://kurs-api.test/api/v1", opener=lambda *_a, **_k: Broken()).refresh_online(), {})
 
     def test_crypto_symbol_needs_unique_crypto_hit(self):
         api = SecurityPriceApi("http://kurs-api.test/api/v1", opener=opener_for({

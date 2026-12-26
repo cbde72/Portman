@@ -14,6 +14,48 @@ from shutil import which
 from tempfile import TemporaryDirectory
 
 LXC = Path(__file__).resolve().parents[1] / "scripts" / "lxc"
+# Baut Repository, Datenbank und Dienst als Dateien nach und führt aktualisieren.sh mit umgelenkten Pfaden aus.
+UPDATE_PROBE = r"""
+set -eu
+FALL=$1; W=$PWD; export FALL W
+mkdir -p stub daten/profil programm/uv/bin programm/venv/bin sbin lib quelle/portman-v10/scripts/lxc
+git init -q -b main quelle
+g() { git -C quelle -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false "$@"; }
+for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
+echo alt > quelle/stand; g add -A; g commit -qm alt
+git -c core.autocrlf=false clone -q "$W/quelle" programm/repo
+echo neu > quelle/stand; g add -A; g commit -qm neu
+echo vorher > daten/profil/v10.sqlite
+cat > stub/runuser <<'X'
+#!/bin/bash
+while [ "$1" != env ]; do shift; done
+shift; shift; exec "$@"
+X
+cat > stub/systemctl <<'X'
+#!/bin/bash
+echo "$1" >> "$W/dienst.log"
+if [ "$1" = start ] && [ "$(cat "$W/programm/repo/stand")" = neu ]; then echo umgestellt > "$W/daten/profil/v10.sqlite"; fi
+exit 0
+X
+cat > stub/curl <<'X'
+#!/bin/bash
+[ "$FALL" != start ] || [ "$(cat "$W/programm/repo/stand")" = alt ]
+X
+printf '#!/bin/bash\nexit 0\n' > stub/sleep
+cat > programm/uv/bin/uv <<'X'
+#!/bin/bash
+[ "$FALL" != pakete ] || [ "$(cat "$W/programm/repo/stand")" = alt ]
+X
+cat > programm/venv/bin/python <<'X'
+#!/bin/bash
+cp "$3" "$4"
+X
+chmod +x stub/* programm/uv/bin/uv programm/venv/bin/python
+tr -d '\r' < "SKRIPT" | sed "s#/opt/portman#$W/programm#g; s#/var/lib/portman#$W/daten#g; s#/usr/local/sbin#$W/sbin#g; s#/usr/local/lib/portman#$W/lib#g" > lauf.sh
+code=0; PATH="$W/stub:$PATH" bash lauf.sh || code=$?
+cat programm/repo/stand > stand
+exit $code
+"""
 spec = importlib.util.spec_from_file_location("lxc_paket", LXC / "paket.py")
 paket = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(paket)
@@ -108,6 +150,26 @@ class SetupScriptTests(unittest.TestCase):
         for script in sorted(LXC.glob("*.sh")):
             result = subprocess.run(["bash", "-n"], input=script.read_bytes().replace(b"\r\n", b"\n"), capture_output=True)
             self.assertEqual(result.returncode, 0, (script.name, result.stderr))
+
+    @unittest.skipUnless(which("bash") and which("git"), "bash oder git fehlt")
+    def test_failed_update_returns_to_the_previous_version(self):
+        """Der Ablauf von aktualisieren.sh mit nachgestellten Diensten: gelungen, Pakete fehlerhaft, Start fehlerhaft."""
+        for fall in ("gut", "pakete", "start"):
+            with self.subTest(fall), TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                (root / "probe.sh").write_text(UPDATE_PROBE.replace("SKRIPT", (LXC / "aktualisieren.sh").as_posix()), encoding="utf-8", newline="\n")
+                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                log = (root / "dienst.log").read_text(encoding="utf-8").split()
+                self.assertEqual(log[-1], "start", (result.stdout, result.stderr))
+                database = (root / "daten" / "profil" / "v10.sqlite").read_text(encoding="utf-8").strip()
+                self.assertEqual((root / "stand").read_text(encoding="utf-8").strip(), "neu" if fall == "gut" else "alt", result.stderr)
+                self.assertEqual(result.returncode, 0 if fall == "gut" else 1, (result.stdout, result.stderr))
+                self.assertEqual(database, "umgestellt" if fall == "gut" else "vorher")
+                failed = list((root / "daten").glob("v10-fehlversuch-*/v10.sqlite"))
+                self.assertEqual([path.read_text(encoding="utf-8").strip() for path in failed], ["umgestellt"] if fall == "start" else [])
+                self.assertEqual((root / "sbin" / "portman-aktualisieren").exists(), fall == "gut")
+                if fall != "gut":
+                    self.assertIn("Portman läuft wieder", result.stderr)
 
 
 if __name__ == "__main__":

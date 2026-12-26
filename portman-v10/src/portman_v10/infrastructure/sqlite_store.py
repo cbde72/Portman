@@ -12137,6 +12137,9 @@ class SQLiteStore:
                 "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP) STRICT"
             )
             applied = {row["version"]: (row["name"], row["checksum"]) for row in connection.execute("SELECT version, name, checksum FROM schema_migrations")}
+            if applied and max(applied) > len(migrations):
+                raise RuntimeError(f"Die Datenbank stammt aus einer neueren Portman-Version (Schema {max(applied)}, dieses Programm kennt "
+                                   f"{len(migrations)}). Bitte zuerst das Programm aktualisieren; die Daten wurden nicht verändert.")
             for expected, path in enumerate(migrations, start=1):
                 version = int(path.name[:4])
                 if version != expected:

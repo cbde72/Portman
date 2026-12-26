@@ -743,6 +743,25 @@ class SQLiteStoreTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_database_of_a_newer_program_is_refused_unchanged(self):
+        older = Path(self.temporary.name) / "older-migrations"
+        older.mkdir()
+        for migration in sorted(self.store.migrations_dir.glob("[0-9][0-9][0-9][0-9]_*.sql"))[:-1]:
+            shutil.copyfile(migration, older / migration.name)
+        path = Path(self.temporary.name) / "newer.sqlite"
+        SQLiteStore(path).migrate()
+
+        def versions():
+            connection = SQLiteStore(path).connect()
+            try:
+                return [tuple(row) for row in connection.execute("SELECT * FROM schema_migrations ORDER BY version")]
+            finally:
+                connection.close()
+        before = versions()
+        with self.assertRaisesRegex(RuntimeError, "neueren Portman-Version"):
+            SQLiteStore(path, older).migrate()
+        self.assertEqual(versions(), before)
+
     def test_migration_failure_rolls_back_ddl_and_migration_record(self):
         migration_dir = Path(self.temporary.name) / "broken-migrations"
         migration_dir.mkdir()

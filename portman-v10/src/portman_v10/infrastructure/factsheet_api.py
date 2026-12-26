@@ -6,6 +6,7 @@ import os
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
+from http.client import HTTPException
 from urllib.request import urlopen
 
 
@@ -27,7 +28,7 @@ def load_factsheet(isin: str) -> dict:
             result["http_status"] = error.code
             if error.code != 404:
                 raise RuntimeError(f"Factsheet-API antwortet mit HTTP {error.code}") from error
-        except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        except (URLError, OSError, HTTPException, json.JSONDecodeError, UnicodeDecodeError) as error:
             raise RuntimeError(f"Factsheet-API nicht erreichbar oder ungültige Antwort: {error}") from error
     ter = result["ter_text"]
     if ter:

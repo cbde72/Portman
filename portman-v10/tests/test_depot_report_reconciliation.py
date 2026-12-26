@@ -295,6 +295,8 @@ class DepotReportReconciliationTests(unittest.TestCase):
         deviations = client.get("/neu/abgleich", base_url="http://127.0.0.1:8765",
                                 query_string={**query, "status": "abweichung"}).get_data(as_text=True)
         self.assertIn('data-sort-value="Abweichung"', deviations)
+        self.assertIn('data-confirm-button="Abgeleitete Depotbestände', deviations)
+        self.assertNotIn("onclick=", deviations)  # die Inhaltsrichtlinie blockiert Skripte in Attributen
         self.assertNotIn('data-sort-value="Abgeglichen"', deviations)
         self.assertNotIn('data-sort-value="Offen"', deviations)
 

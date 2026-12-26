@@ -8,6 +8,7 @@ import json
 import os
 import threading
 import time
+from http.client import HTTPException
 from urllib.request import urlopen
 
 _TTL_SECONDS = 3600
@@ -42,7 +43,7 @@ def fetch_outlook(opener=urlopen, timeout: float = 5.0) -> tuple[str | None, dic
         securities = {str(item.get("isin") or "").upper(): list(item.get("dividends") or ())
                       for item in payload.get("securities") or () if isinstance(item, dict) and item.get("status") == "ok"}
         result = (payload.get("updated_at"), {isin: rows for isin, rows in securities.items() if isin})
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, HTTPException, ValueError, AttributeError, TypeError):
         result = (None, {})
     with _LOCK:
         _CACHE[url] = (time.monotonic(), result)
