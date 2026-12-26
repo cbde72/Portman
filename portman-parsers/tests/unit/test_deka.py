@@ -439,3 +439,16 @@ def test_stock_line_before_next_subdepot_header_belongs_to_previous_subdepot_0_6
     quantities = [position.quantity.value for position in result.depot_snapshots[0].positions]
     assert quantities == [Decimal("10.000"), Decimal("5.000")]
     assert not [issue for issue in result.issues if issue.code == "DEKA_QUANTITY_UNVERIFIED"]
+
+
+def test_accumulation_row_without_shares_is_information_0_71_0():
+    """0.71.0: „Thesaurierung / Kauf aus Ertrag“ mit 0,000 Anteilen ändert keinen Bestand; mit Anteilen bleibt sie gemeldet."""
+    original = document()
+    codes = {}
+    for shares, amount in (("0,000", "0,01"), ("2,500", "50,00")):
+        turnover = original.pages[1].text + f"Thesaurierung / Kauf aus Ertrag {amount} 20,000000 +{shares} 26.01.2026 29.12.2025\n"
+        source = PdfDocument("deka-t", "d" * 64, (original.pages[0], PdfPage(2, turnover)), "Deka.pdf")
+        registry = default_registry()
+        result = registry.parse(source, registry.select(source))
+        codes[shares] = [(issue.code, issue.severity.value) for issue in result.issues]
+    assert codes == {"0,000": [("DEKA_TURNOVER_WITHOUT_SHARES", "INFO")], "2,500": [("DEKA_TURNOVER_UNSUPPORTED", "WARNING")]}

@@ -1,4 +1,4 @@
-"""Renault Bank direkt: Tagesgeld-/Festgeld-Kontoauszüge (Layouts A und B) und Festgeld-Zinsmitteilung (4.66)."""
+"""Renault Bank direkt: Tagesgeld-/Festgeld-Kontoauszüge (Layouts A, B und C) und Festgeld-Zinsmitteilung (4.66)."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -50,6 +50,23 @@ B_PREVIEW_TAX = re.compile(rf"^\s*>\s*(?P<kind>Kapitalertragsteuer|Solidaritäts
 B_DETAIL_SKIP = re.compile(r"^\s*(?:>|Abschluss vom|für Konto|Rechnung Nr\.|USt\.)")
 B_DETAIL_END = re.compile(r"^\s*(?:neuer Kontostand|alter Kontostand|Allgemeiner Hinweis)")
 TAX_BASIS = re.compile(rf"EUR\s+(?P<amount>{AMOUNT})\s*-?\s*(?:Habenzins|KapSt)\b")
+
+# Layout C (0.71.0, belegt 2014): „SALDO ALT/NEU“ ohne Datum, „Wert:“ vor dem Vorgang, IBAN ohne Doppelpunkt. Der Auszug
+# über die Festgeldanlage enthält auf der Folgeseite die Vereinbarung (Laufzeit, Zinssatz).
+C_TITLE = re.compile(r"(?m)^\s*K O N T O A U S Z U G\s*$")
+C_IBAN = re.compile(r"(?m)^\s*IBAN\s+(?P<value>DE\d{2}(?: \d{4}){4} \d{2})\s*$")
+C_BIC = re.compile(r"(?m)^\s*BIC\s+(?P<value>[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\s*$")
+C_ACCOUNT_NO = re.compile(r"(?m)^\s*Kontonummer\s+(?P<value>\d{3}(?: ?\d{3}){2,3})\s*$")
+C_STATEMENT_NO = re.compile(r"(?m)^\s*Auszug\s+(?P<value>\d{1,3})\s*$")
+C_CREATED = re.compile(r"(?m)^\s*Datum\s+(?P<value>\d{2}\.\d{2}\.\d{2})\s*$")
+C_OLD = re.compile(rf"SALDO\s+ALT\s+EUR\s+(?P<amount>{AMOUNT})(?P<sign>[+-])")
+C_NEW = re.compile(rf"SALDO\s+NEU\s+EUR\s+(?P<amount>{AMOUNT})(?P<sign>[+-])")
+C_ROW = re.compile(rf"^\s*(?P<booked>{DAY})\s+(?:Wert:\s*(?P<value>{DAY})\s+)?(?P<body>\S.*?)\s+"
+                   rf"(?P<amount>{AMOUNT})(?P<sign>[+-])\s*$")
+C_DETAIL_END = re.compile(r"^\s*(?:SALDO\s+(?:ALT|NEU)|_{5})")
+C_FIXED_TERM = re.compile(r"(?m)^\s*FESTGELD\s*$")
+C_TERM = re.compile(rf"Laufzeit:\s*\d+\s+Tage\s+vom\s+(?P<start>{DATE})\s+bis\s+(?P<end>{DATE})")
+C_RATE = re.compile(r"Zinssatz:\s*(?P<rate>\d+,\d+)\s*%")
 
 # Zinsmitteilung Festgeld: Information zur Auszugsbuchung, keine eigene Bewegung.
 Z_TITLE = re.compile(r"Zinsmitteilung\s+Festgeld\s+(?P<value>\d+)")
@@ -103,7 +120,7 @@ def _kind(body: str) -> str | None:
         return "TAX"
     if re.search(r"zins|abschluss", lower):
         return "INTEREST"
-    if re.search(r"überweisung|gutschrift|umbuchung|neuanlage|spar/fest/termingeld|fälligkeit|dauerauftrag|lastschrift", lower):
+    if re.search(r"überweisung|gutschrift|umbuchung|neuanlage|anlagebetrag|spar/fest/termingeld|fälligkeit|dauerauftrag|lastschrift", lower):
         return "TRANSFER"
     return None
 
@@ -131,6 +148,9 @@ class RenaultPlugin:
                 B_TITLE.search(text) and "Bu-Tag" in text and B_NEW.search(text)):
             return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug",
                               "Renault Kontoauszug", Decimal("0.95"), "Auszugstitel und Kontostandsrahmen erkannt"),)
+        if C_TITLE.search(text) and C_IBAN.search(text) and C_CREATED.search(text) and C_OLD.search(text) and C_NEW.search(text):
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "kontoauszug",
+                              "Renault Kontoauszug", Decimal("0.95"), "Auszug mit SALDO ALT und SALDO NEU erkannt"),)
         return ()
 
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
@@ -156,7 +176,8 @@ class RenaultPlugin:
                     return page.number, match
             return None, None
 
-        iban_page, iban_match = find(IBAN)
+        layout_c = detection.handler_id == "kontoauszug" and self._is_layout_c(document.text)
+        iban_page, iban_match = find(C_IBAN if layout_c else IBAN)
         if not iban_match:
             raise RenaultParseError("IBAN nicht erkannt")
         iban = re.sub(r"\s+", "", iban_match["value"])
@@ -165,9 +186,13 @@ class RenaultPlugin:
             return self._interest_notice(document, detection, ev, find, evidence, iban, iban_page, iban_match, account_id)
         return self._statement(document, detection, ev, find, evidence, iban, iban_page, iban_match, account_id)
 
+    @staticmethod
+    def _is_layout_c(text):
+        return bool(C_TITLE.search(text) and C_OLD.search(text) and not A_TITLE.search(text) and not B_NEW.search(text))
+
     def _account(self, document, ev, find, iban, iban_page, iban_match, account_id, account_type, attributes,
                  account_number=None):
-        bic_page, bic = find(BIC)
+        bic_page, bic = find(C_BIC if self._is_layout_c(document.text) else BIC)
         return Account(
             account_id, bank_name=_field(BANK, iban_page, ev("bank_name", iban_page, BANK)),
             account_type=_field(account_type, iban_page, ev("account_type", iban_page, account_type.value)),
@@ -180,7 +205,9 @@ class RenaultPlugin:
     def _statement(self, document, detection, ev, find, evidence, iban, iban_page, iban_match, account_id):
         text = document.text
         layout_a = bool(A_TITLE.search(text))
-        old_re, new_re, row_re = (A_OLD, A_NEW, A_ROW) if layout_a else (B_OLD, B_NEW, B_ROW)
+        layout_c = self._is_layout_c(text)
+        old_re, new_re, row_re = ((C_OLD, C_NEW, C_ROW) if layout_c else (A_OLD, A_NEW, A_ROW) if layout_a
+                                  else (B_OLD, B_NEW, B_ROW))
         lines = [(page.number, number, line) for page in document.pages
                  for number, line in enumerate(page.text.splitlines(), 1)]
         issues: list[Issue] = []
@@ -200,7 +227,8 @@ class RenaultPlugin:
                 if amount is None:
                     return None
                 value = _money(amount) * (-1 if sign in {"-", "S"} else 1)
-                return index, _date(match["date"]) if match["date"] else None, value, page, ev(field, page, excerpt, line=number)
+                day = _date(match["date"]) if "date" in pattern.groupindex and match["date"] else None
+                return index, day, value, page, ev(field, page, excerpt, line=number)
             return None
 
         opening, closing = balance(old_re, "opening_balance"), balance(new_re, "closing_balance")
@@ -210,15 +238,31 @@ class RenaultPlugin:
         end, closing_date, closing_value, closing_page, closing_ev = closing
 
         attributes = {}
-        title_page, title = find(A_TITLE if layout_a else B_STATEMENT_NO)
+        closing_day_page, closing_day_ev = closing_page, closing_ev
+        if layout_c:  # Layout C druckt die Salden ohne Datum; der Endsaldo gilt zum Auszugsdatum.
+            closing_day_page, printed_day = find(C_CREATED)
+            closing_date = _date(f"{printed_day['value'][:6]}20{printed_day['value'][6:]}")
+            closing_day_ev = ev("closing_date", closing_day_page, printed_day.group(0).strip())
+        title_page, title = find(C_STATEMENT_NO if layout_c else A_TITLE if layout_a else B_STATEMENT_NO)
         if title:
             attributes["statement_number"] = _field(title["value"], title_page, ev("statement_number", title_page, title.group(0).strip()))
-        created_page, created = find(A_CREATED if layout_a else B_CREATED)
+        created_page, created = find(C_CREATED if layout_c else A_CREATED if layout_a else B_CREATED)
         if created:
             attributes["statement_date"] = _field(created["value"], created_page, ev("statement_date", created_page, created.group(0).strip()))
-        product_page, product = (None, None) if layout_a else find(B_PRODUCT)
-        account_type = AccountType.FESTGELD if product and product["value"] == "Festgeld" else AccountType.TAGESGELD
-        number_page, number = find(A_ACCOUNT_NO) if layout_a else (None, None)
+        product_page, product = (None, None) if layout_a or layout_c else find(B_PRODUCT)
+        fixed_term = bool(product and product["value"] == "Festgeld") or (layout_c and bool(C_FIXED_TERM.search(text)))
+        account_type = AccountType.FESTGELD if fixed_term else AccountType.TAGESGELD
+        if layout_c and fixed_term:
+            term_page, term = find(C_TERM)
+            if term:
+                term_ev = ev("term", term_page, term.group(0))
+                attributes["term_start"] = _field(_date(term["start"]), term_page, term_ev)
+                attributes["term_end"] = _field(_date(term["end"]), term_page, term_ev)
+            rate_page, rate = find(C_RATE)
+            if rate:
+                attributes["interest_rate_percent"] = _field(Decimal(rate["rate"].replace(",", ".")), rate_page,
+                                                             ev("interest_rate", rate_page, rate.group(0)))
+        number_page, number = find(C_ACCOUNT_NO if layout_c else A_ACCOUNT_NO) if layout_a or layout_c else (None, None)
         account_number = (_field(number["value"].replace(" ", ""), number_page,
                                  ev("account_number", number_page, number.group(0))) if number else None)
         account = self._account(document, ev, find, iban, iban_page, iban_match, account_id, account_type,
@@ -234,7 +278,7 @@ class RenaultPlugin:
                 current = {**match.groupdict(), "page": page, "line": number, "raw": line.strip(), "details": []}
                 rows.append(current)
                 continue
-            if not layout_a:
+            if not (layout_a or layout_c):
                 detail = B_INTEREST_DETAIL.match(line)
                 if detail:
                     interest_details.append((current, _money(detail["amount"]) * (1 if detail["sign"] == "H" else -1)))
@@ -245,9 +289,9 @@ class RenaultPlugin:
                     continue
             if current is None or not line.strip():
                 continue
-            if (A_DETAIL_END if layout_a else B_DETAIL_END).match(line):
+            if (C_DETAIL_END if layout_c else A_DETAIL_END if layout_a else B_DETAIL_END).match(line):
                 current = None
-            elif layout_a or not B_DETAIL_SKIP.match(line):
+            elif layout_a or layout_c or not B_DETAIL_SKIP.match(line):
                 current["details"].append(" ".join(line.split()))
 
         events, total = [], Decimal("0")
@@ -347,7 +391,7 @@ class RenaultPlugin:
                            _field(opening_value, opening_page, opening_ev),
                            _field("EUR", opening_page, opening_ev), FieldValue.manual("opening")),
             AccountBalance(stable_id("balance", account_id, "closing", closing_date), account_id,
-                           _field(closing_date, closing_page, closing_ev), _field(closing_value, closing_page, closing_ev),
+                           _field(closing_date, closing_day_page, closing_day_ev), _field(closing_value, closing_page, closing_ev),
                            _field("EUR", closing_page, closing_ev), FieldValue.manual("closing")),
         )
         return ParsedDocument(stable_id("result", document.document_id, self.metadata.version),

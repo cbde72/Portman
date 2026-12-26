@@ -118,7 +118,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("depotuebersicht", "ING Depotübersicht (CSV)", True),
         HandlerMetadata("bestandsveraenderung", "ING Bestandsveränderung (Übertrag, Umtausch, Wertpapier Eingang/Ausgang)", True),
     )),
-    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.7", (
+    PluginMetadata("user.deka-quartalsbericht", "Deka", "1.8", (
         HandlerMetadata("depottagesauszug_information", "Deka Depot-Tagesauszug", True, "PARTIAL"),
         HandlerMetadata("marktinformation", "Deka Marktinformation", True),
         HandlerMetadata("kundeninformation", "Deka Kundeninformation", True),
@@ -144,7 +144,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("vorabpauschale", "FNZ Vorabpauschale je Depotposition", True),
         HandlerMetadata("steuerbescheinigung", "FNZ Jahressteuerbescheinigung", True),
     )),
-    PluginMetadata("renault.kontoauszug", "Renault", "2.5", (
+    PluginMetadata("renault.kontoauszug", "Renault", "2.6", (
         HandlerMetadata("umsatzuebersicht", "Renault Umsatzübersicht", True, "PARTIAL"),
         HandlerMetadata("kontoauszug", "Renault Kontoauszug", True),
         HandlerMetadata("zinsmitteilung", "Renault Zinsmitteilung", True),
@@ -157,7 +157,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
     # 0.68.0: Miles & More Kreditkarte (Deutsche Bank) – monatliche Umsatzabrechnung des Kartenkontos.
-    PluginMetadata("miles-and-more.kreditkarte", "Miles & More", "1.0", (
+    PluginMetadata("miles-and-more.kreditkarte", "Miles & More", "1.1", (
         HandlerMetadata("umsatzabrechnung", "Miles & More Kreditkarten-Umsatzabrechnung", True),
     )),
     PluginMetadata("user.bank-of-scotland-kontoauszug", "Bank of Scotland", "1.3", (

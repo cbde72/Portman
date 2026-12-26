@@ -5,6 +5,17 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.71.0
+
+Drei Ergänzungen aus der Prüfung nicht erkannter Belege:
+
+- `miles-and-more.kreditkarte`: frühere Umsatzabrechnung der Deutschen Kreditbank AG (Lufthansa Card, belegt 2014 bis 2016),
+  gleicher Handler `umsatzabrechnung`. Nummernfolge und Gesamtsumme werden geprüft; Einzahlungskonto und vollständige
+  Kartennummer erscheinen nicht im Ergebnis.
+- `renault.kontoauszug`: Auszug von 2014 („SALDO ALT/NEU“) samt Laufzeit und Zinssatz der Festgeldvereinbarung.
+- `user.deka-quartalsbericht`: Umsatzzeilen mit 0,000 Anteilen melden `DEKA_TURNOVER_WITHOUT_SHARES` (`INFO`) statt
+  `DEKA_TURNOVER_UNSUPPORTED`; Zeilen mit Anteilen bleiben gemeldet.
+
 ## Version 0.70.2
 
 FNZ-Ausschüttung in Fremdwährung ohne Steuertabelle: Als belegter Kurs (`ExchangeRate`, `rate_type` `DEPOT_VALUATION`,

@@ -251,3 +251,58 @@ def test_default_registry_selects_renault_statement():
 def test_handlers_are_marked_implemented(handler):
     handlers = {item.handler_id: item for item in RenaultPlugin.metadata.handlers}
     assert handlers[handler].readiness == "IMPLEMENTED"
+
+
+# 0.71.0: Layout C (2014) – „SALDO ALT/NEU“ ohne Datum, Festgeldvereinbarung auf der Folgeseite.
+LAYOUT_C_HEAD = f"""RENAULT
+Bank direkt
+Renault Bank direkt − ein Geschäftsbereich der RCI Banque S.A.
+BIC RCIDDE3NPAY
+IBAN {IBAN}
+"""
+LAYOUT_C = LAYOUT_C_HEAD + """K O N T O A U S Z U G
+Erika Musterfrau
+Kontonummer 123 456 789
+Auszug 1
+Blatt 1
+Datum 06.01.14
+BU-TAG VORGANG SALDO ALT EUR 0,00+
+_______________________________________
+06.01. Wert: 08.01. Anlagebetrag 1.000,00+
+Erika Musterfrau
+AUTOM. BUCHUNG KONTOANLAGE
+IBAN DE00999999999999999999 BIC: MUSTDEFFXXX
+_______________________________________
+SALDO NEU EUR 1.000,00+
+"""
+LAYOUT_C_TERMS = LAYOUT_C_HEAD + """M I T T E I L U N G
+Datum 06.01.14
+V E R T R A G S V E R E I N B A R U N G T E R M I N G E L D
+FESTGELD
+Laufzeit: 1826 Tage vom 08.01.2014 bis 08.01.2019 EUR 1.000,00
+Zinssatz: 2,5000 % Zinsbetrag: EUR 25,00
+"""
+
+
+def test_layout_c_fixed_term_statement_books_the_deposit():
+    detection = default_registry().select(document(LAYOUT_C, LAYOUT_C_TERMS))
+    assert (detection.plugin_id, detection.handler_id) == ("renault.kontoauszug", "kontoauszug")
+    result = parse(LAYOUT_C, LAYOUT_C_TERMS)
+    assert not result.issues
+    event, = result.events
+    movement, = event.cash_movements
+    assert (event.kind, event.event_date, movement.amount, movement.value_date) == (
+        "TRANSFER", date(2014, 1, 6), Decimal("1000.00"), date(2014, 1, 8))
+    account, = result.accounts
+    assert account.account_type.value is AccountType.FESTGELD
+    assert (account.iban.value, account.bic.value) == (IBAN.replace(" ", ""), "RCIDDE3NPAY")
+    assert (account.attributes["term_start"].value, account.attributes["term_end"].value) == (date(2014, 1, 8), date(2019, 1, 8))
+    assert account.attributes["interest_rate_percent"].value == Decimal("2.5000")
+    opening, closing = result.account_balances
+    assert opening.as_of.value is MissingValue.UNKNOWN and opening.amount.value == Decimal("0.00")
+    assert (closing.as_of.value, closing.amount.value) == (date(2014, 1, 6), Decimal("1000.00"))
+
+
+def test_layout_c_reports_balance_mismatch():
+    result = parse(LAYOUT_C.replace("SALDO NEU EUR 1.000,00+", "SALDO NEU EUR 1.100,00+"), LAYOUT_C_TERMS)
+    assert [issue.code for issue in result.issues] == ["BALANCE_MISMATCH"]

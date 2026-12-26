@@ -198,3 +198,101 @@ def test_fee_without_foreign_currency_booking_keeps_date_unknown():
     assert _codes(result) == ["MILESMORE_BOOKING_DATE_MISSING"]
     undated = result.events[0]
     assert undated.event_date is None and undated.cash_movements[0].amount == Decimal("-50.00")
+
+
+# 0.71.0: Umsatzabrechnung der Deutschen Kreditbank AG (Lufthansa Card).
+DKB_HEAD = """Die Lufthansa Miles & More Credit Card ist ein Kooperationsprodukt der Deutsche Kreditbank AG und der Deutsche Lufthansa AG.
+Umsatzabrechnung
+Erika Musterfrau
+Einzahl.-Konto: Bankleitzahl 000 000 00
+IBAN: DE00 0000 0000 0000 0000 00
+Seite: {page} / 2
+Lufthansa Card: 555555 xxxxxx 4444
+IBAN: DE00000000000000000000Abrechnungs-Nr.: 12345678 vom 28.04.2015
+Verfügungsrahmen: 5.000 EUR (inkl. Zusatz)
+Pos. Kauf-Datum Umsatzbeschreibung Währung Netto Brutto EUR
+Buch.Datum Kurs(zum Euro)
+"""
+DKB_PAGE_1 = DKB_HEAD.format(page=1) + """1 31.03.15 Saldovortrag EUR 1.000,00 H 1.000,00 H
+2 01.04.15 Ihre Einzahlung vom 01.04.2015 EUR 200,00 H 200,00 H
+3 29.04.15 Guthabenzinsen EUR 0,50 H 0,50 H
+4 29.04.15 Kapitalertragsteuer EUR 0,12 S 0,12 S
+5 29.03.15 Musterversand SE EUR 100,00 S 100,00 Sa
+30.03.15 Internet
+6 14.04.15 Musterversand SE EUR 40,00 H 40,00 Ha
+15.04.15 Internet
+---------------------------------------------
+Zwischensumme Seite 1: EUR 1.140,38 H 1.140,38 H
+"""
+DKB_PAGE_2 = DKB_HEAD.format(page=2) + """Übertrag aller Positionen bis Seite 1: EUR 1.140,38 H 1.140,38 H
+7 16.04.15 Jahresgebühr Miles & More Credit Card EUR 100,00 S 100,00 S
+17.04.15 05/2015-04/2016
+8 20.04.15 Rechnungsnummer 1 Kundennummer 2 EUR 300,00 S 300,00 Sa
+21.04.15 Beispielreisen UG
+De00000000000000000000
+9 20.04.15 Entgelt Ueberweisung EUR 10,00 S 10,00 S
+21.04.15 Beispielreisen UG
+---------------------------------------------
+Gesamtsumme Abrechnung EUR 730,38 H 730,38 H
+Abrechnungsbetrag EUR 730,38 H
+=============================================
+Diese Abrechnung enthält alle Umsätze im Abrechnungszeitraum vom 29.03.2015 bis 28.04.2015.
+"""
+
+
+def test_dkb_statement_books_every_numbered_row():
+    registry = default_registry()
+    detection = registry.select(_document(DKB_PAGE_1, DKB_PAGE_2))
+    assert (detection.plugin_id, detection.handler_id) == ("miles-and-more.kreditkarte", "umsatzabrechnung")
+    result = _parse(DKB_PAGE_1, DKB_PAGE_2)
+    assert _codes(result) == []
+    assert [(event.kind, event.event_date, event.cash_movements[0].amount, event.purpose) for event in result.events] == [
+        ("TRANSFER", date(2015, 4, 1), Decimal("200.00"), "Ihre Einzahlung vom 01.04.2015"),
+        ("INTEREST_CREDIT", date(2015, 4, 29), Decimal("0.50"), "Guthabenzinsen"),
+        ("TAX_DEBIT", date(2015, 4, 29), Decimal("-0.12"), "Kapitalertragsteuer"),
+        ("CASH_BOOKING", date(2015, 3, 30), Decimal("-100.00"), "Musterversand SE Internet"),
+        ("CASH_BOOKING", date(2015, 4, 15), Decimal("40.00"), "Musterversand SE Internet"),
+        ("FEE_DEBIT", date(2015, 4, 17), Decimal("-100.00"), "Jahresgebühr Miles & More Credit Card 05/2015-04/2016"),
+        ("CASH_BOOKING", date(2015, 4, 21), Decimal("-300.00"),
+         "Rechnungsnummer 1 Kundennummer 2 Beispielreisen UG De00000000000000000000"),
+        ("FEE_DEBIT", date(2015, 4, 21), Decimal("-10.00"), "Entgelt Ueberweisung Beispielreisen UG"),
+    ]
+    account, = result.accounts
+    assert account.account_type.value == AccountType.CREDIT_CARD
+    assert (account.bank_name.value, account.account_number.value) == ("Deutsche Kreditbank AG", "XXXX XXXX XXXX 4444")
+    assert account.attributes["monthly_limit"].value == Decimal("5000.00")
+    assert account.attributes["settlement_amount"].value == Decimal("730.38")
+    # Vortrag gilt ab Beginn des Zeitraums, der Endsaldo enthält die Zinsen des Folgetags.
+    assert [(item.as_of.value, item.amount.value) for item in result.account_balances] == [
+        (date(2015, 3, 29), Decimal("1000.00")), (date(2015, 4, 29), Decimal("730.38"))]
+    assert result.account_sections[0].card_last_four.value == "4444"
+    assert "DE00 0000" not in repr(result) and "555555" not in repr(result)
+
+
+def test_dkb_statement_without_carry_forward_starts_at_zero():
+    page = DKB_PAGE_1.replace("1 31.03.15 Saldovortrag EUR 1.000,00 H 1.000,00 H",
+                              "1 31.03.15 Ihre Einzahlung vom 31.03.2015 EUR 1.000,00 H 1.000,00 H")
+    result = _parse(page, DKB_PAGE_2)
+    assert _codes(result) == [] and len(result.events) == 9
+    closing, = result.account_balances
+    assert closing.amount.value == Decimal("730.38")
+
+
+def test_dkb_statement_reports_unread_row_and_wrong_total():
+    unread = DKB_PAGE_1.replace("5 29.03.15 Musterversand SE EUR 100,00 S 100,00 Sa", "5 29.03.15 Musterversand SE 100,00")
+    assert _codes(_parse(unread, DKB_PAGE_2)) == ["BALANCE_MISMATCH", "MILESMORE_POSITIONS_INCOMPLETE"]
+    total = DKB_PAGE_2.replace("Gesamtsumme Abrechnung EUR 730,38 H 730,38 H", "Gesamtsumme Abrechnung EUR 730,40 H 730,40 H")
+    assert _codes(_parse(DKB_PAGE_1, total)) == ["BALANCE_MISMATCH", "BALANCE_MISMATCH"]
+
+
+def test_dkb_foreign_currency_row_books_gross_amount_and_warns():
+    page = DKB_PAGE_1.replace("5 29.03.15 Musterversand SE EUR 100,00 S 100,00 Sa", "5 29.03.15 Musterversand SE USD 110,00 S 100,00 Sa")
+    result = _parse(page, DKB_PAGE_2)
+    assert _codes(result) == ["MILESMORE_NET_GROSS_DIFFERENCE"]
+    assert result.events[3].cash_movements[0].amount == Decimal("-100.00")
+
+
+def test_dkb_contradictory_cards_leave_account_unknown():
+    result = _parse(DKB_PAGE_1, DKB_PAGE_2.replace("xxxxxx 4444", "xxxxxx 5555"))
+    assert _codes(result) == ["MILESMORE_CARD_NUMBER_UNRECOGNIZED"]
+    assert result.accounts[0].account_number.value is MissingValue.UNKNOWN

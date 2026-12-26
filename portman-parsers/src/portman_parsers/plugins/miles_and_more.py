@@ -8,6 +8,9 @@ vereinbarten Zahlungstermin vom Referenzkonto eingezogen und erscheint nicht ern
 
 Das Kartenkonto wird nur über die maskierte Kartennummer (letzte vier Ziffern) gekennzeichnet; die vollständige Nummer
 erscheint in keinem Ergebnisfeld und in keiner Fundstelle. Abweichungen werden gemeldet, nicht korrigiert.
+
+0.71.0 (26.12.2026): zusätzlich die frühere Umsatzabrechnung der Deutschen Kreditbank AG (Lufthansa Card, belegt 2014 bis
+2016). Sie nummeriert die Umsätze und druckt Beträge mit H (Gutschrift) bzw. S (Belastung), siehe ``_DkbStatement``.
 """
 
 from datetime import date
@@ -48,6 +51,23 @@ LIMIT = re.compile(r"Der\s+monatliche\s+Verfügungsrahmen\s+Ihrer\s+.+?\s+beträ
 # Entgelt ohne eigene Datumsspalten, das zum unmittelbar vorstehenden Fremdwährungsumsatz gehört.
 FX_FEE = re.compile(r"^AUSLANDSEINSATZENTGELT$")
 MASK = "XXXX XXXX XXXX "
+
+# 0.71.0: Umsatzabrechnung der Deutschen Kreditbank AG.
+DKB_MONEY = r"\d{1,3}(?:\.\d{3})*,\d{2}"
+DKB_ISSUER = re.compile(r"Lufthansa\s+(?P<product>Miles\s*&\s*More\s+Credit\s+Card)\s+ist\s+ein\s+Kooperationsprodukt\s+der\s+"
+                        r"(?P<bank>Deutsche\s+Kreditbank\s+AG)")
+DKB_CARD = re.compile(r"Lufthansa\s+Card:\s*\d{6}\s*[xX*]{4,8}\s*(?P<last_four>\d{4})(?!\d)")
+DKB_NUMBER = re.compile(rf"Abrechnungs-Nr\.:\s*\d+\s+vom\s+(?P<date>{DATE})")
+DKB_PERIOD = re.compile(rf"Abrechnungszeitraum\s+vom\s+(?P<start>{DATE})\s+bis\s+(?P<end>{DATE})")
+DKB_LIMIT = re.compile(r"Verfügungsrahmen:\s*(?P<amount>\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*EUR")
+DKB_TABLE = re.compile(r"^Buch\.\s?Datum\b")
+DKB_ROW_START = re.compile(r"^\d{1,3}\s+\d{2}\.\d{2}\.\d{2}\s")
+DKB_ROW = re.compile(rf"^(?P<position>\d{{1,3}})\s+(?P<day>\d{{2}}\.\d{{2}}\.\d{{2}})\s+(?P<text>\S.*?)\s+(?P<currency>[A-Z]{{3}})\s+"
+                     rf"(?P<net>{DKB_MONEY})\s+(?P<net_sign>[HS])\s+(?P<gross>{DKB_MONEY})\s+(?P<sign>[HS])a?$")
+DKB_BOOKED = re.compile(r"^(?P<day>\d{2}\.\d{2}\.\d{2})(?:\s+(?P<text>\S.*))?$")
+DKB_TOTAL = re.compile(rf"^Gesamtsumme\s+Abrechnung\s+EUR\s+{DKB_MONEY}\s+[HS]\s+(?P<amount>{DKB_MONEY})\s+(?P<sign>[HS])$")
+DKB_SETTLEMENT = re.compile(rf"^Abrechnungsbetrag\s+EUR\s+(?P<amount>{DKB_MONEY})\s+(?P<sign>[HS])$")
+DKB_FRAME = re.compile(r"^(?:-{5,}|={5,}|Übertrag\s+aller\s+Positionen\b|Zwischensumme\b)")
 # Unternehmensangaben laufen höchstens über wenige Zeilen; danach ist es Seitenfuß oder Hinweistext.
 MAX_CONTINUATION_LINES = 3
 
@@ -92,11 +112,11 @@ def _field(value, page: int, evidence_id: str):
 
 def _classify(text: str, amount: Decimal) -> tuple[str, CashMovementType]:
     upper = text.upper()
-    if upper.startswith("ÜBERWEISUNG"):
+    if upper.startswith(("ÜBERWEISUNG", "IHRE EINZAHLUNG")):
         return "TRANSFER", CashMovementType.TRANSFER
-    if "KARTENPREIS" in upper or "ENTGELT" in upper:
+    if "KARTENPREIS" in upper or "ENTGELT" in upper or upper.startswith("JAHRESGEBÜHR"):
         return ("FEE_REFUND", CashMovementType.FEE_REFUND) if amount > 0 else ("FEE_DEBIT", CashMovementType.FEE_DEBIT)
-    if upper.startswith("ZINSGUTSCHRIFT") or upper.startswith("ZINSBELASTUNG") or upper.startswith("SOLLZINSEN"):
+    if upper.startswith(("ZINSGUTSCHRIFT", "ZINSBELASTUNG", "SOLLZINSEN", "GUTHABENZINSEN")):
         return ("INTEREST_CREDIT", CashMovementType.INTEREST_CREDIT) if amount > 0 else \
                ("INTEREST_DEBIT", CashMovementType.INTEREST_DEBIT)
     if upper.startswith(("KAPITALERTRAGSTEUER", "SOLIDARITÄTSZUSCHLAG", "KIRCHENSTEUER")):
@@ -109,6 +129,10 @@ class MilesAndMorePlugin:
 
     def detect(self, document: PdfDocument) -> tuple[Detection, ...]:
         text = document.text
+        if DKB_ISSUER.search(text) and TITLE.search(text) and DKB_CARD.search(text) and DKB_NUMBER.search(text):
+            return (Detection(self.metadata.plugin_id, self.metadata.version, "umsatzabrechnung",
+                              "Miles & More Kreditkarten-Umsatzabrechnung (Deutsche Kreditbank AG)", Decimal("0.97"),
+                              "Lufthansa Miles & More Credit Card der DKB, Umsatzabrechnung und Kartennummer erkannt"),)
         if not (PRODUCT.search(text) and TITLE.search(text) and HEAD_LABELS.search(text)):
             return ()
         return (Detection(self.metadata.plugin_id, self.metadata.version, "umsatzabrechnung",
@@ -118,7 +142,8 @@ class MilesAndMorePlugin:
     def parse(self, document: PdfDocument, detection: Detection) -> ParsedDocument:
         if detection.handler_id != "umsatzabrechnung":
             raise ValueError("unsupported Miles & More handler")
-        return _Statement(self, document, detection).parse()
+        statement = _DkbStatement if DKB_ISSUER.search(document.text) and DKB_CARD.search(document.text) else _Statement
+        return statement(self, document, detection).parse()
 
 
 class _Statement:
@@ -392,3 +417,171 @@ class _Statement:
                                     evidence_ids=(row_ev,)))
         return replace(event, cash_movements=(*event.cash_movements, cash), fee_events=fees,
                        evidence_ids=(*event.evidence_ids, row_ev))
+
+
+def _dkb_signed(amount: str, sign: str) -> Decimal:
+    return _money(amount) if sign == "H" else -_money(amount)
+
+
+def _long_year(value: str) -> str:
+    """TT.MM.JJ → TT.MM.JJJJ; die Karte gab es nur in diesem Jahrhundert."""
+    return f"{value[:6]}20{value[6:]}"
+
+
+class _DkbStatement(_Statement):
+    """Umsatzabrechnung der Deutschen Kreditbank AG (0.71.0).
+
+    Je Umsatz eine nummerierte Zeile mit Kaufdatum, Text, Währung, Netto und Brutto in EUR; darunter Buchungsdatum und Ort.
+    Einzahlungen, Zinsen und Steuern haben nur ein Datum. Eine lückenlose Nummernfolge und die Gesamtsumme belegen, dass
+    kein Umsatz fehlt. Einzahlungskonto und Verfügungskonto werden nicht übernommen."""
+
+    def _find(self, pattern):
+        for page in self.document.pages:
+            for line_no, line in enumerate(page.text.splitlines(), 1):
+                match = pattern.search(line)
+                if match:
+                    return page.number, line_no, match
+        return None
+
+    def parse(self):
+        document = self.document
+        issuer_page, issuer_line, issuer = self._find(DKB_ISSUER)
+        number_page, number_line, number = self._find(DKB_NUMBER)
+        days = {match["date"] for page in document.pages for match in DKB_NUMBER.finditer(page.text)}
+        statement_day = _date(number["date"])
+        if len(days) != 1 or statement_day is None:
+            raise ValueError("Miles & More (DKB): Abrechnungsdatum fehlt oder ist widersprüchlich")
+        day_ev = self.ev(number_page, "statement_date", number[0], number_line)
+        cards = {match["last_four"] for page in document.pages for match in DKB_CARD.finditer(page.text)}
+        masked = MASK + next(iter(cards)) if len(cards) == 1 else None
+        card_page, card_line, _card = self._find(DKB_CARD)
+        card_ev = self.ev(card_page, "account_identity", f"Lufthansa Card {masked}", card_line) if masked else None
+        if masked is None:
+            self.issue("MILESMORE_CARD_NUMBER_UNRECOGNIZED",
+                       "Miles & More: Kreditkartennummer ist widersprüchlich; Kartenkonto bleibt unbekannt.", day_ev,
+                       IssueNature.MISSING_INFORMATION)
+        account_id = stable_id("account", "miles-and-more-card-dkb", masked) if masked else \
+            stable_id("account", "miles-and-more-card-unidentified", document.document_id)
+        product_ev = self.ev(issuer_page, "account_type", issuer["product"], issuer_line)
+        issuer_ev = self.ev(issuer_page, "bank_name", issuer["bank"], issuer_line)
+        currency_ev = self.ev(1, "currency", "Brutto EUR")
+        attributes = {"statement_date": _field(statement_day, number_page, day_ev)}
+        limit = self._find(DKB_LIMIT)
+        if limit:
+            amount = limit[2]["amount"]
+            attributes["monthly_limit"] = _field(_money(amount if "," in amount else amount + ",00"), limit[0],
+                                                 self.ev(limit[0], "monthly_limit", limit[2][0], limit[1]))
+
+        rows, carry, total = self._table()
+        if total is None:
+            raise ValueError("Miles & More (DKB): Gesamtsumme fehlt")
+        balances = []
+        if carry is not None:
+            # Der Saldovortrag trägt einen Tag nach den ersten Umsätzen; er gilt ab Beginn des Abrechnungszeitraums.
+            carry_ev = self.ev(carry["page"], "opening_balance", carry["line"], carry["line_no"])
+            opening_day, opening_page, opening_day_ev = _date(carry["booked"]), carry["page"], carry_ev
+            period = self._find(DKB_PERIOD)
+            start = _date(period[2]["start"]) if period else None
+            if start and opening_day and start < opening_day:
+                opening_day, opening_page = start, period[0]
+                opening_day_ev = self.ev(period[0], "statement_period", period[2][0], period[1])
+            balances.append(AccountBalance(
+                stable_id("balance", account_id, "opening", statement_day), account_id,
+                _field(opening_day, opening_page, opening_day_ev) if opening_day else FieldValue.unknown(),
+                _field(carry["amount"], carry["page"], carry_ev), _field("EUR", 1, currency_ev), FieldValue.manual("opening")))
+
+        events = self._events(rows, account_id, card_ev)
+        for index, (row, event) in enumerate(zip(rows, events, strict=True)):
+            if row["currency_printed"] != "EUR" or row["net"] != row["amount"]:
+                self.issue("MILESMORE_NET_GROSS_DIFFERENCE",
+                           "Miles & More: Netto und Brutto weichen ab (Fremdwährung oder Entgelt); gebucht ist der Bruttobetrag in "
+                           "EUR, die Aufteilung bleibt unbekannt.", event.evidence_ids[0], IssueNature.MISSING_INFORMATION,
+                           key=f"net-{index}", severity=IssueSeverity.WARNING, event_id=event.event_id)
+
+        closing_amount = total["amount"]
+        closing_ev = self.ev(total["page"], "closing_balance", total["line"], total["line_no"])
+        # Guthabenzinsen und Steuern sind auf den Tag nach dem Abrechnungsdatum gebucht, aber in der Summe enthalten.
+        closing_day, closing_day_page, closing_day_ev = statement_day, number_page, day_ev
+        last = max((event for event in events if event.event_date), key=lambda event: event.event_date, default=None)
+        if last is not None and last.event_date > closing_day:
+            closing_day, closing_day_ev = last.event_date, last.evidence_ids[0]
+            closing_day_page = self._page(closing_day_ev)
+        balances.append(AccountBalance(
+            stable_id("balance", account_id, "closing", statement_day), account_id,
+            _field(closing_day, closing_day_page, closing_day_ev), _field(closing_amount, total["page"], closing_ev),
+            _field("EUR", 1, currency_ev), FieldValue.manual("closing")))
+
+        opening_amount = carry["amount"] if carry is not None else Decimal("0")
+        if opening_amount + sum((row["amount"] for row in rows), Decimal("0")) != closing_amount:
+            self.issue("BALANCE_MISMATCH",
+                       "Miles & More: Saldovortrag plus Umsätze entspricht nicht der ausgewiesenen Gesamtsumme.", closing_ev,
+                       IssueNature.MATHEMATICAL_INCONSISTENCY)
+        positions = sorted(row["position"] for row in (*rows, *((carry,) if carry else ())))
+        if positions != list(range(1, len(positions) + 1)):
+            self.issue("MILESMORE_POSITIONS_INCOMPLETE",
+                       "Miles & More: Die Nummern der Umsätze sind nicht lückenlos; mindestens ein Umsatz wurde nicht gelesen.",
+                       closing_ev, IssueNature.MISSING_INFORMATION)
+        settlement = self._find(DKB_SETTLEMENT)
+        if settlement:
+            settled = _dkb_signed(settlement[2]["amount"], settlement[2]["sign"])
+            settlement_ev = self.ev(settlement[0], "settlement", settlement[2][0], settlement[1])
+            attributes["settlement_amount"] = _field(abs(settled), settlement[0], settlement_ev)
+            if settled != closing_amount:
+                self.issue("BALANCE_MISMATCH", "Miles & More: Abrechnungsbetrag und Gesamtsumme stimmen nicht überein.",
+                           settlement_ev, IssueNature.MATHEMATICAL_INCONSISTENCY, key="settlement")
+
+        account = Account(
+            account_id, bank_name=_field(" ".join(issuer["bank"].split()), issuer_page, issuer_ev),
+            account_name=_field("Lufthansa " + " ".join(issuer["product"].split()), issuer_page, product_ev),
+            account_type=_field(AccountType.CREDIT_CARD, issuer_page, product_ev),
+            account_number=_field(masked, card_page, card_ev) if masked else FieldValue.unknown(),
+            currency=_field("EUR", 1, currency_ev), attributes=attributes,
+            functions=(FieldValue.manual(AccountFunction.PAYMENT),))
+        return ParsedDocument(stable_id("result", document.document_id, self.version), document.document_id,
+                              self.detection.plugin_id, self.version, self.detection.handler_id,
+                              events=tuple(events), evidence=tuple(self.evidence), issues=tuple(self.issues),
+                              accounts=(account,), account_balances=tuple(balances))
+
+    def _table(self):
+        """Nummerierte Umsätze aller Seiten in der Form, die ``_events`` erwartet, dazu Saldovortrag und Gesamtsumme."""
+        rows, carry, total = [], None, None
+        for page in self.document.pages:
+            in_table, current = False, None
+            for line_no, raw in enumerate(page.text.splitlines(), 1):
+                line = raw.strip()
+                if not in_table:
+                    in_table = bool(DKB_TABLE.match(line))
+                    continue
+                if not line:
+                    continue
+                if (match := DKB_TOTAL.match(line)):
+                    total = {"amount": _dkb_signed(match["amount"], match["sign"]), "page": page.number, "line": line,
+                             "line_no": line_no}
+                    break
+                if DKB_FRAME.match(line):
+                    current = None
+                    continue
+                if (match := DKB_ROW.match(line)):
+                    day = _long_year(match["day"])
+                    row = {"position": int(match["position"]), "page": page.number, "line": line, "line_no": line_no,
+                           "amount": _dkb_signed(match["gross"], match["sign"]), "net": _dkb_signed(match["net"], match["net_sign"]),
+                           "currency_printed": match["currency"], "rate": None, "fx": None, "currency": None,
+                           "text": match["text"], "booked": day, "receipt": day, "lines": [(line_no, line)]}
+                    if match["text"].casefold() == "saldovortrag":
+                        carry, current = row, None
+                    else:
+                        rows.append(row)
+                        current = row
+                    continue
+                if DKB_ROW_START.match(line):  # Umsatz in unbekannter Form: Nummernfolge und Summe melden ihn.
+                    current = None
+                    continue
+                if current is None or len(current["lines"]) > MAX_CONTINUATION_LINES:
+                    continue
+                if len(current["lines"]) == 1 and (match := DKB_BOOKED.match(line)):
+                    current["booked"], line_text = _long_year(match["day"]), match["text"] or ""
+                else:
+                    line_text = line
+                current["text"] = f"{current['text']} {line_text}".strip()
+                current["lines"].append((line_no, line))
+        return rows, carry, total

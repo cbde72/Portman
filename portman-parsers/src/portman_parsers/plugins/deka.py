@@ -42,6 +42,10 @@ PURCHASE = re.compile(
     r"^\s*(?:Kauf|Lastschrifteinzug)\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+\+([0-9.]+,\d+)"
     r"\s+(" + DATE + r")\s+(" + DATE + r")\s*$"
 )
+# 0.71.0: „Thesaurierung / Kauf aus Ertrag“ (Januar 2018) mit Centbetrag und 0,000 Anteilen verändert den Bestand nicht.
+WITHOUT_SHARES = re.compile(
+    r"^\s*\S.*?\s+(" + AMOUNT + r")\s+([0-9.]+,\d+)\s+\+(0,0+)\s+(" + DATE + r")\s+(" + DATE + r")\s*$"
+)
 
 
 def _purchase_consistent(match) -> bool:
@@ -251,6 +255,14 @@ class DekaQuartalsberichtPlugin:
                                 security_movements=(SecurityMovement(stable_id("security", buy_id), buy_id, isin, shares, (eid,),
                                                                      depot_id=depot_id),),
                                 evidence_ids=(eid,), security_isin=isin, security_identity_evidence_ids=(eid,)))
+                        continue
+                    empty = WITHOUT_SHARES.match(line.group(1)) if not dist else None
+                    if empty and _purchase_consistent(empty):
+                        _, eid = ev("turnover_without_shares", line.group(1), source_page)
+                        issues.append(Issue(stable_id("issue", document.document_id, isin, sub, line.group(1)),
+                                            "DEKA_TURNOVER_WITHOUT_SHARES", IssueSeverity.INFO,
+                                            "Umsatzzeile ohne Anteilzugang (0,000 Anteile): Der Bestand bleibt unverändert, "
+                                            "es fehlt keine Buchung.", evidence_id=eid))
                         continue
                     if not dist:
                         issues.append(Issue(stable_id("issue", document.document_id, isin, sub, line.group(1)),

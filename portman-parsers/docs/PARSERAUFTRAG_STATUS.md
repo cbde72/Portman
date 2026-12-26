@@ -1,5 +1,16 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.71.0 (26. Dezember 2026) – ältere Kreditkarten- und Festgeldauszüge
+
+- Miles & More (Plugin 1.1): Abrechnung der Deutschen Kreditbank AG. H = Gutschrift, S = Belastung; Buchungsdatum aus der
+  zweiten Zeile, Zinsen/Steuern/Einzahlungen mit ihrem einzigen Datum. Der Saldovortrag gilt ab Beginn des
+  Abrechnungszeitraums, der Endsaldo ab dem letzten enthaltenen Buchungstag. Neue Hinweise `MILESMORE_POSITIONS_INCOMPLETE`
+  und `MILESMORE_NET_GROSS_DIFFERENCE`. Fremdwährungszeilen sind nicht belegt: gebucht wird der Bruttobetrag mit Hinweis.
+- Renault (Plugin 2.6): Layout C mit Salden ohne Datum; der Endsaldo gilt zum Auszugsdatum, der Anfangssaldo ohne Datum.
+- Deka (Plugin 1.8): „Thesaurierung / Kauf aus Ertrag“ mit 0,000 Anteilen als Information.
+- Vergleich über 3.113 Belege: nur die fünf betroffenen Ergebnisse geändert. Unverändert offen: ein comdirect-Finanzreport
+  mit einer Visa-Gutschrift, die im gedruckten Saldo nicht enthalten ist (Sperre richtig), und zwei Verkaufsprospekte.
+
 ## 0.70.2 (19. Dezember 2026) – FNZ: Devisenkurs einer Ausschüttung ohne Steuertabelle
 
 - Nutzerentscheidung „Kurs vom Beleg“: Ohne Steuertabelle druckt FNZ keinen Ausschüttungskurs. Dann liefert der Parser den
