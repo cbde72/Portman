@@ -25,7 +25,7 @@ DATABASE = "v10.sqlite"
 FOLDERS_IN_CONTAINER = ["/var/lib/portman/belege"]
 # Bleibt auf dem PC: Sicherungen, Protokolle und alte Kopien.
 SKIPPED_FOLDERS = {"backups", "hintergrund"}
-SETUP_FILES = ("container-erstellen.sh", "installieren.sh", "adresse-setzen.sh", "daten-einspielen.sh", "aktualisieren.sh", "requirements.txt", "paket.py")
+SETUP_FILES = ("container-erstellen.sh", "installieren.sh", "adresse-setzen.sh", "daten-einspielen.sh", "aktualisieren.sh", "aufraeumen.sh", "requirements.txt", "paket.py")
 
 
 def file_hash(path: Path) -> str:

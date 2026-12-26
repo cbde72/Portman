@@ -6,8 +6,26 @@ REPO=/opt/portman/repo
 PROFIL=/var/lib/portman/profil
 cd /   # der Benutzer portman darf /root nicht lesen
 als_portman() { runuser -u portman -- env HOME=/var/lib/portman "$@"; }
+# Kurze Aussetzer der Namensauflösung oder des Internets überbrücken: versuche <Anzahl> <Befehl …>, dazwischen 10 Sekunden.
+versuche() {
+  local anzahl=$1 nummer; shift
+  for nummer in $(seq 1 "$anzahl"); do
+    if "$@"; then return 0; fi
+    [ "$nummer" -lt "$anzahl" ] || return 1
+    echo "Netzwerk oder Gegenstelle antwortet nicht, neuer Versuch in 10 Sekunden ($nummer von $((anzahl - 1)))." >&2
+    sleep 10
+  done
+}
+# Die Befehle unter /usr/local/sbin sind Kopien: mit dem Programm erneuern.
+erneuere_befehle() {
+  local paar
+  for paar in aktualisieren.sh:portman-aktualisieren daten-einspielen.sh:portman-daten adresse-setzen.sh:portman-adresse aufraeumen.sh:portman-aufraeumen; do
+    install -m 755 "$REPO/portman-v10/scripts/lxc/${paar%%:*}" "/usr/local/sbin/${paar##*:}" || echo "Hinweis: ${paar##*:} wurde nicht erneuert." >&2
+  done
+  install -m 644 "$REPO/portman-v10/scripts/lxc/paket.py" "$REPO/portman-v10/scripts/lxc/requirements.txt" /usr/local/lib/portman/ || echo "Hinweis: Hilfsdateien wurden nicht erneuert." >&2
+}
 installiere_pakete() {
-  als_portman /opt/portman/uv/bin/uv pip install -q --python /opt/portman/venv/bin/python -r "$REPO/portman-v10/scripts/lxc/requirements.txt" || return 1
+  versuche 3 als_portman /opt/portman/uv/bin/uv pip install -q --python /opt/portman/venv/bin/python -r "$REPO/portman-v10/scripts/lxc/requirements.txt" || return 1
   als_portman /opt/portman/uv/bin/uv pip install -q --python /opt/portman/venv/bin/python --no-deps -e "$REPO/portman-parsers" -e "$REPO/portman-v10" || return 1
 }
 antwortet() {
@@ -17,10 +35,13 @@ antwortet() {
   done
   return 1
 }
-als_portman git -C "$REPO" fetch -q origin main
+if ! versuche 7 als_portman git -C "$REPO" fetch -q origin main; then
+  echo "ABGEBROCHEN: GitHub ist nicht erreichbar. Es wurde nichts geändert, Portman läuft unverändert weiter." >&2
+  exit 1
+fi
 ALT=$(als_portman git -C "$REPO" rev-parse --short HEAD)
 NEU=$(als_portman git -C "$REPO" rev-parse --short origin/main)
-if [ "$ALT" = "$NEU" ]; then echo "Portman ist aktuell ($ALT)."; exit 0; fi
+if [ "$ALT" = "$NEU" ]; then erneuere_befehle; echo "Portman ist aktuell ($ALT)."; exit 0; fi
 STEMPEL=$(date +%Y%m%d-%H%M%S)
 SICHERUNG=/var/lib/portman/v10-vor-$NEU-$STEMPEL.sqlite
 NEU_GESTARTET=""
@@ -54,9 +75,5 @@ NEU_GESTARTET=ja
 systemctl start portman
 antwortet
 trap - EXIT INT TERM HUP
-# Die Befehle unter /usr/local/sbin sind Kopien: mit dem Programm erneuern.
-for paar in aktualisieren.sh:portman-aktualisieren daten-einspielen.sh:portman-daten adresse-setzen.sh:portman-adresse; do
-  install -m 755 "$REPO/portman-v10/scripts/lxc/${paar%%:*}" "/usr/local/sbin/${paar##*:}" || echo "Hinweis: ${paar##*:} wurde nicht erneuert." >&2
-done
-install -m 644 "$REPO/portman-v10/scripts/lxc/paket.py" "$REPO/portman-v10/scripts/lxc/requirements.txt" /usr/local/lib/portman/ || echo "Hinweis: Hilfsdateien wurden nicht erneuert." >&2
+erneuere_befehle
 echo "Aktualisiert: $ALT -> $NEU. Datenbank von vorher: $SICHERUNG"

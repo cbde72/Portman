@@ -27,6 +27,7 @@ als_portman /opt/portman/uv/bin/pip install -q uv
 install -m 755 "$SETUP/adresse-setzen.sh" /usr/local/sbin/portman-adresse
 install -m 755 "$SETUP/daten-einspielen.sh" /usr/local/sbin/portman-daten
 install -m 755 "$SETUP/aktualisieren.sh" /usr/local/sbin/portman-aktualisieren
+install -m 755 "$SETUP/aufraeumen.sh" /usr/local/sbin/portman-aufraeumen
 install -d /usr/local/lib/portman
 install -m 644 "$SETUP/paket.py" "$SETUP/requirements.txt" /usr/local/lib/portman/
 als_portman /opt/portman/uv/bin/uv pip install -q --python /opt/portman/venv/bin/python -r /usr/local/lib/portman/requirements.txt

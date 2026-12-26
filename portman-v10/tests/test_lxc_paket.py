@@ -21,7 +21,7 @@ FALL=$1; W=$PWD; export FALL W
 mkdir -p stub daten/profil programm/uv/bin programm/venv/bin sbin lib quelle/portman-v10/scripts/lxc
 git init -q -b main quelle
 g() { git -C quelle -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false "$@"; }
-for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
+for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh aufraeumen.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
 echo alt > quelle/stand; g add -A; g commit -qm alt
 git -c core.autocrlf=false clone -q "$W/quelle" programm/repo
 echo neu > quelle/stand; g add -A; g commit -qm neu
@@ -29,7 +29,12 @@ echo vorher > daten/profil/v10.sqlite
 cat > stub/runuser <<'X'
 #!/bin/bash
 while [ "$1" != env ]; do shift; done
-shift; shift; exec "$@"
+shift; shift
+if [ "$4" = fetch ] && [ "$FALL" != gut ]; then   # netz: zwei Aussetzer, dann klappt es; offline: nie
+  echo x >> "$W/abrufe"
+  if [ "$FALL" = offline ] || { [ "$FALL" = netz ] && [ "$(wc -l < "$W/abrufe")" -le 2 ]; }; then echo "Could not resolve host" >&2; exit 128; fi
+fi
+exec "$@"
 X
 cat > stub/systemctl <<'X'
 #!/bin/bash
@@ -53,8 +58,18 @@ X
 chmod +x stub/* programm/uv/bin/uv programm/venv/bin/python
 tr -d '\r' < "SKRIPT" | sed "s#/opt/portman#$W/programm#g; s#/var/lib/portman#$W/daten#g; s#/usr/local/sbin#$W/sbin#g; s#/usr/local/lib/portman#$W/lib#g" > lauf.sh
 code=0; PATH="$W/stub:$PATH" bash lauf.sh || code=$?
+if [ "$FALL" = netz ]; then rm sbin/*; PATH="$W/stub:$PATH" bash lauf.sh; fi   # schon aktuell: Befehle trotzdem erneuern
 cat programm/repo/stand > stand
 exit $code
+"""
+# Profil, Stände und Sicherungen als kleine Dateien; aufraeumen.sh läuft mit umgelenkten Pfaden.
+CLEAN_PROBE = r"""
+set -eu
+W=$PWD; export GESUND=$1; shift
+mkdir -p stub
+printf '#!/bin/bash\n[ "$GESUND" = ja ]\n' > stub/curl; chmod +x stub/curl
+tr -d '\r' < "SKRIPT" | sed "s#/var/lib/portman#$W/daten#g" > lauf.sh
+PATH="$W/stub:$PATH" bash lauf.sh "$@" < /dev/null
 """
 spec = importlib.util.spec_from_file_location("lxc_paket", LXC / "paket.py")
 paket = importlib.util.module_from_spec(spec)
@@ -170,6 +185,54 @@ class SetupScriptTests(unittest.TestCase):
                 self.assertEqual((root / "sbin" / "portman-aktualisieren").exists(), fall == "gut")
                 if fall != "gut":
                     self.assertIn("Portman läuft wieder", result.stderr)
+
+
+    @unittest.skipUnless(which("bash") and which("git"), "bash oder git fehlt")
+    def test_update_survives_a_short_network_failure(self):
+        for fall in ("netz", "offline"):
+            with self.subTest(fall), TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                (root / "probe.sh").write_text(UPDATE_PROBE.replace("SKRIPT", (LXC / "aktualisieren.sh").as_posix()), encoding="utf-8", newline="\n")
+                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                self.assertEqual(result.returncode, 0 if fall == "netz" else 1, (result.stdout, result.stderr))
+                self.assertEqual((root / "stand").read_text(encoding="utf-8").strip(), "neu" if fall == "netz" else "alt")
+                if fall == "netz":
+                    self.assertIn("Portman ist aktuell", result.stdout)
+                    self.assertTrue((root / "sbin" / "portman-aufraeumen").exists())
+                else:
+                    self.assertIn("Es wurde nichts geändert", result.stderr)
+                    self.assertFalse((root / "dienst.log").exists(), "Portman darf nicht angehalten werden")
+
+    @unittest.skipUnless(which("bash"), "bash fehlt")
+    def test_cleanup_removes_only_old_copies(self):
+        keep = {"profil", "abgleich", "belege", "profil-bis-20260103-000000", "profil-bis-eigene", "v10-vor-aaa-20260105-000000.sqlite", "neu-frisch"}
+        old = {"profil-bis-20260101-000000", "profil-bis-20260102-000000", "profil-fehlerhaft-20260104-000000", "v10-fehlversuch-abc-20260104-000000",
+               "v10-vor-fff-20260101-000000.sqlite"}
+
+        def run(phase="bestaetigt", healthy="ja", *arguments):
+            with TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                for name in keep | old:
+                    path = root / "daten" / name
+                    if name.endswith(".sqlite"):
+                        path.write_bytes(b"x")
+                    else:
+                        path.mkdir(parents=True)
+                        (path / "inhalt").write_bytes(b"x")
+                (root / "daten" / "abgleich" / "stand.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
+                (root / "probe.sh").write_text(CLEAN_PROBE.replace("SKRIPT", (LXC / "aufraeumen.sh").as_posix()), encoding="utf-8", newline="\n")
+                result = subprocess.run(["bash", "probe.sh", healthy, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                return result, {path.name for path in (root / "daten").iterdir()}
+
+        result, left = run("bestaetigt", "ja", "--ja")
+        self.assertEqual((result.returncode, left), (0, keep), (result.stdout, result.stderr))
+        result, left = run()                          # ohne Konsole und ohne --ja nur anzeigen
+        self.assertEqual((result.returncode, left), (0, keep | old), result.stderr)
+        for name in old:
+            self.assertIn(name, result.stdout.split("Kann weg:")[1])
+        for phase, healthy in (("eingesetzt", "ja"), ("bereit", "ja"), ("bestaetigt", "nein")):
+            result, left = run(phase, healthy, "--ja")
+            self.assertEqual((result.returncode, left), (3, keep | old), (phase, healthy, result.stderr))
 
 
 if __name__ == "__main__":

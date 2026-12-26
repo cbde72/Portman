@@ -116,10 +116,15 @@ Eine Freigabe bindet man in der VM direkt nach `/var/lib/portman/belege` ein.
 |---|---|
 | Neue Portman-Version holen (sichert vorher die Datenbank; kehrt bei einem Fehler zum alten Stand zurück) | `pct exec <Nr> -- portman-aktualisieren` |
 | Einmalig nach V10-410: neues Aktualisierungsskript übernehmen (im Container, nach `portman-aktualisieren`) | `install -m 755 /opt/portman/repo/portman-v10/scripts/lxc/aktualisieren.sh /usr/local/sbin/portman-aktualisieren` |
+| Alte Kopien von Profil und Datenbank anzeigen und nach Rückfrage löschen | `pct exec <Nr> -- portman-aufraeumen` |
 | Nach geänderter IP-Adresse | `pct exec <Nr> -- portman-adresse` |
 | Neues Kennwort | `pct exec <Nr> -- portman-adresse --neues-kennwort` |
 | Protokoll ansehen | `pct exec <Nr> -- journalctl -u portman -n 50` |
 | Installation nach einem Abbruch fortsetzen | `pct exec <Nr> -- bash /root/portman-setup/installieren.sh` |
+
+`portman-aktualisieren` überbrückt kurze Netzaussetzer: Es versucht rund eine Minute lang erneut, GitHub zu erreichen. Klappt es nicht, bleibt alles unverändert und Portman läuft weiter. Bei jedem Lauf erneuert es auch die Befehle selbst, auch wenn Portman schon aktuell ist.
+
+`portman-aufraeumen` löscht ältere Stände (`profil-bis-…`), nicht gestartete Übertragungen (`profil-fehlerhaft-…`), ältere Datenbanksicherungen (`v10-vor-…`) und Reste von Fehlversuchen in `/var/lib/portman`. Das laufende Profil, der letzte frühere Stand und die letzte Sicherung bleiben immer. Das Löschen ist endgültig. Antwortet Portman nicht oder ist ein Abgleich noch nicht abgeschlossen, löscht es nichts. Ohne Konsole zeigt es nur an, mit `--ja` löscht es ohne Rückfrage.
 
 Neue Versionen kommen aus dem Zweig `main` auf GitHub. Nicht übernommene Änderungen vom PC sind dort nicht enthalten.
 

@@ -19,7 +19,7 @@ NAME=${NAME:-portman}
 fehler() { echo "FEHLER: $*" >&2; exit 1; }
 command -v pct >/dev/null || fehler "Dieses Skript läuft nur auf dem Proxmox-Host."
 [ "$(id -u)" = 0 ] || fehler "Bitte als root ausführen."
-for datei in portman-profil.tar.gz portman-profil.tar.gz.sha256 installieren.sh adresse-setzen.sh daten-einspielen.sh aktualisieren.sh requirements.txt paket.py; do
+for datei in portman-profil.tar.gz portman-profil.tar.gz.sha256 installieren.sh adresse-setzen.sh daten-einspielen.sh aktualisieren.sh aufraeumen.sh requirements.txt paket.py; do
   [ -f "$datei" ] || fehler "$datei fehlt neben diesem Skript."
 done
 sha256sum -c --quiet portman-profil.tar.gz.sha256 || fehler "Das Datenpaket ist unvollständig übertragen. Bitte erneut kopieren."
@@ -61,7 +61,7 @@ done
 
 echo "== Dateien übertragen"
 pct exec "$ID" -- mkdir -p /root/portman-setup
-for datei in portman-profil.tar.gz portman-profil.tar.gz.sha256 installieren.sh adresse-setzen.sh daten-einspielen.sh aktualisieren.sh requirements.txt paket.py; do
+for datei in portman-profil.tar.gz portman-profil.tar.gz.sha256 installieren.sh adresse-setzen.sh daten-einspielen.sh aktualisieren.sh aufraeumen.sh requirements.txt paket.py; do
   pct push "$ID" "$datei" "/root/portman-setup/$datei"
 done
 
