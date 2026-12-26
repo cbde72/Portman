@@ -49,6 +49,27 @@ AbrechnungsdatumMiles & More ServicekartennummerFilial-/KundennummerKreditkarten
 Kartenausgebende Bank: Deutsche Bank AG
 """
 
+DKB_STATEMENT = """Die Lufthansa Miles & More Credit Card ist ein Kooperationsprodukt der Deutsche Kreditbank AG und der
+Deutsche Lufthansa AG.
+Umsatzabrechnung
+Lufthansa Card: 555555 xxxxxx 4444
+Abrechnungs-Nr.: 12345678 vom 28.04.2015
+Verfügungsrahmen: 5.000 EUR (inkl. Zusatz)
+Pos. Kauf-Datum Umsatzbeschreibung Währung Netto Brutto EUR
+Buch.Datum Kurs(zum Euro)
+1 31.03.15 Saldovortrag EUR 1.000,00 H 1.000,00 H
+2 01.04.15 Ihre Einzahlung vom 01.04.2015 EUR 200,00 H 200,00 H
+3 29.04.15 Guthabenzinsen EUR 0,50 H 0,50 H
+4 29.04.15 Kapitalertragsteuer EUR 0,12 S 0,12 S
+5 29.03.15 Musterversand SE EUR 100,00 S 100,00 Sa
+30.03.15 Internet
+6 14.04.15 Musterladen EUR 60,00 S 60,00 Sa
+15.04.15 Musterstadt
+Gesamtsumme Abrechnung EUR 1.040,38 H 1.040,38 H
+Abrechnungsbetrag EUR 1.040,38 H
+Diese Abrechnung enthält alle Umsätze im Abrechnungszeitraum vom 29.03.2015 bis 28.04.2015.
+"""
+
 
 @patch("portman_v10.infrastructure.document_storage.os.link",
        side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
@@ -118,6 +139,22 @@ class MilesAndMoreImportTests(unittest.TestCase):
         # Gleicher Beleg erneut: nur verknüpfen, nicht doppelt buchen.
         job, preview, review = self._import("miles-and-more-2026-03-kopie.pdf", STATEMENT + "\n ")
         self.assertEqual({state.automatic_action for state in review.items}, {"link"})
+
+    def test_former_dkb_statement_books_on_its_own_card_account(self, _link):
+        """Parser 0.71.0: frühere Abrechnung der Deutschen Kreditbank AG; Vortrag als Anfangsbestand, Steuer am Zinsertrag."""
+        card = self._card()
+        _job, preview, review = self._import("abrechnung-2015-04.pdf", DKB_STATEMENT)
+        self.assertEqual((preview.documents[0].plugin_id, preview.documents[0].handler_id),
+                         ("miles-and-more.kreditkarte", "umsatzabrechnung"))
+        self.assertTrue(review.commit_ready, [(state.candidate_id, state.allowed_actions) for state in review.items])
+        self.assertEqual(sorted(movement.amount.text for item in preview.items for movement in item.movements),
+                         ["-0.12", "-100", "-60", "0.5", "200"])
+        report = self.workflow.commit_import(CommitImport(preview.import_id, preview.revision, "dkb-1"))
+        self.assertEqual(len(report.created_event_ids), 5)
+        self.assertEqual(self._balance(card.account_id), Decimal("1040.38"))
+        interest = next(item for item in preview.items if item.purpose == "Guthabenzinsen")
+        self.assertEqual([(component.kind, component.amount.text) for component in interest.components
+                          if component.category == "tax"], [("CAPITAL_GAINS_TAX", "0.12")])
 
     def test_card_of_other_context_is_not_matched(self, _link):
         self._card(context="comdirect")
