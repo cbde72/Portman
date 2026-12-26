@@ -1,6 +1,5 @@
 """Ergänzt öffentliche Unternehmensländer für fehlende Country-of-Risk-Angaben."""
 import argparse
-import io
 import json
 import re
 import time

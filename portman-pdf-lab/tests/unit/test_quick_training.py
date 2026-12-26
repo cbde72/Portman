@@ -62,7 +62,8 @@ def test_complete_quick_training_stays_in_field_analysis_and_separates_release(t
         assert annotation["original_text"] == "Handelsplatz: XETRA"
         assert window.quick_candidate_id and window.quick_training.step == 3
         # A reference/annotation does not invent a successful parser value.
-        window.refresh_field_analysis(); assert window.field_analysis.row_for_path(venue.path).status.value != "ERKANNT"
+        window.refresh_field_analysis(); after = window.field_analysis.row_for_path(venue.path)
+        assert (after.status, after.value) == (venue.status, venue.value)
 
         window._quick_test_rule(); assert window.quick_training.step == 4
         window._quick_approve_rule(); assert window.quick_version_id and window.quick_training.step == 5

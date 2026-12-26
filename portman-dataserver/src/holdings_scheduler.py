@@ -65,6 +65,18 @@ def write_new(path: Path, content: bytes) -> bool:
     return True
 
 
+def write_index(index: dict[str, Any]) -> None:
+    """Ersetzt das Verzeichnis in einem Schritt: Der Webserver liest es gleichzeitig."""
+    INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = INDEX_FILE.with_suffix(".json.part")
+    temporary.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(INDEX_FILE)
+
+
+def _listed(index: dict[str, Any], isin: str, as_of: str) -> bool:
+    return any(row.get("as_of") == as_of for row in index.get(isin, {}).get("snapshots", ()))
+
+
 def ishares_rows(payload: dict[str, Any]) -> tuple[str, list[str], list[dict[str, Any]]]:
     try:
         container = payload["componentsByNameMap"]["holdings"]["containersByNameMap"]["all"]
@@ -98,7 +110,7 @@ def save_ishares(isin: str, product_id: str, index: dict[str, Any]) -> tuple[boo
     json_file = f"{isin}-{as_of}.json"
     csv_file = f"{isin}-{as_of}.csv"
     snapshot = folder / json_file
-    if snapshot.exists():
+    if snapshot.exists() and _listed(index, isin, as_of):
         return False, as_of
     csv_buffer = io.StringIO(newline="")
     writer = csv.DictWriter(csv_buffer, fieldnames=columns, extrasaction="ignore")
@@ -175,7 +187,7 @@ def save_rebalix(isin: str, index: dict[str, Any]) -> tuple[bool, str]:
         raise ValueError("Rebalix-Datei enthält kein Standdatum im Dateinamen")
     filename = f"{isin}-{as_of}.xlsx"
     target = HOLDINGS_DIR / isin / filename
-    if target.exists():
+    if target.exists() and _listed(index, isin, as_of):
         return False, as_of
     _, sheet_rows = xlsx_to_rows(body)
     write_new(target, body)
@@ -220,11 +232,10 @@ def run_once() -> dict[str, int]:
             item["last_error"] = f"{type(error).__name__}: {error}"[:300]
             item["last_attempt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             LOG.warning("%s: Positionsliste nicht verfügbar: %s", isin, item["last_error"])
-        INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
-        INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_index(index)
         time.sleep(0.5)
     index["as_of"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_index(index)
     result = {"updated": updated, "already_current": current, "failed": failed}
     LOG.info("ETF-Positionsabruf beendet: %d neu, %d bereits aktuell, %d fehlgeschlagen.", updated, current, failed)
     return result

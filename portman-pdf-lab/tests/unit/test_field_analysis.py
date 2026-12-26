@@ -155,11 +155,11 @@ def test_annotation_and_candidate_never_change_parser_recognition(tmp_path):
 
     absent = repository.create_annotation(
         document_id, "user.comdirect-ertraege", "wertpapierkauf", 1, "",
-        "events[0].trades[0].security_name", None, "MISSING", "MISSING",
+        "events[0].trades[0].trade_date", None, "MISSING", "MISSING",
         "APPROVED", "tester")
     rows = build_field_analysis_rows(
         report, catalog, repository.annotations_for_document(document_id))
-    missing = row_for(rows, "events[0].trades[0].security_name")
+    missing = row_for(rows, "events[0].trades[0].trade_date")
     assert missing.annotation_id == absent
     assert missing.status == RecognitionStatus.MISSING
     assert missing.status_text == "Nachweislich nicht im PDF vorhanden"

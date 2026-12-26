@@ -320,7 +320,6 @@ class PdfPageCanvas(QWidget):
         if key != self._hovered_key:
             self._hovered_key = key
             if groups:
-                first = groups[0]
                 lines = []
                 for marking in groups:
                     if lines:

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import re
+import statistics
 import zipfile
 from functools import lru_cache
 from datetime import date, datetime, time as datetime_time, timedelta
@@ -74,6 +75,28 @@ def _correct_yahoo_item(isin: str, provider: str, item: dict[str, Any]) -> dict[
     if isinstance(item.get("series"), dict):
         corrected["series"] = {key: _correct_yahoo_price_units(isin, provider, rows) if isinstance(rows, list) else rows for key, rows in item["series"].items()}
     return corrected
+
+
+def _rebase_adjusted(quotes: dict[str, dict[str, Any]], reference: list[dict[str, Any]]) -> None:
+    """Passt bereinigte Kurse der Grundhistorie an spätere Ausschüttungen und Splits an; Schlusskurse bleiben unverändert.
+
+    ``reference``: heutige bereinigte Kurse der letzten Tage der Grundhistorie. Der Median schützt vor einem einzelnen
+    abweichenden Tag. Wiederholtes Anwenden ändert nichts, weil gegen den schon umgerechneten Stand verglichen wird."""
+    factors = []
+    for row in reference:
+        old = (quotes.get(row.get("date")) or {}).get("adjusted_close")
+        new = row.get("adjusted_close")
+        if isinstance(old, (int, float)) and isinstance(new, (int, float)) and old > 0 and new > 0:
+            factors.append(new / old)
+    if not factors:
+        return
+    factor = statistics.median(factors)
+    if abs(factor - 1) < 1e-5:   # nur Rundung
+        return
+    until = max(row["date"] for row in reference if row.get("date"))
+    for day, row in quotes.items():
+        if day and day <= until and row.get("adjusted_close") is not None:
+            row["adjusted_close"] *= factor
 
 
 @lru_cache(maxsize=32768)
@@ -431,6 +454,9 @@ class DataStore:
                 previous = existing.get(row.get("date"))
                 if previous is None or (previous.get("source") == "yahoo_previous_close" and row.get("source") != "yahoo_previous_close"):
                     existing[row.get("date")] = row
+                elif row.get("adjusted_close") is not None and previous.get("adjusted_close") is not None:
+                    previous["adjusted_close"] = row["adjusted_close"]
+            _rebase_adjusted(existing, update.get("reference") or [])
             item["quotes"] = sorted(existing.values(), key=lambda row: row.get("date", ""))
         self.yahoo_daily_mtime = self._mtime(YAHOO_DAILY_UPDATES_FILE)
 
@@ -1987,9 +2013,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     else:
                         quotes = (item.get("series") or {}).get(interval, [])
                 else:
-                    quotes = item.get("quotes", [])
-                    if interval not in {"daily", "hourly"}:
-                        quotes = _correct_yahoo_price_units(isin, provider, quotes)
+                    quotes = _correct_yahoo_price_units(isin, provider, item.get("quotes", []))
+                    if interval != "daily":
                         quotes = _aggregate_quotes(quotes, interval)
                 self._json(
                     200,

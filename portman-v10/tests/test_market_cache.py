@@ -84,6 +84,53 @@ class MarketCacheTests(unittest.TestCase):
                          [(Decimal(5), "2026-12-01"), (Decimal(5), "2026-12-01"), (None, None)])
         self.assertEqual(self.cache.valid_day_counts(("US0378331005",), self.start, self.end), {"US0378331005": 2})
 
+    def test_changed_adjustment_reloads_the_whole_series_once(self):
+        """V10-414: Nach Ausschüttung oder Split passen alte bereinigte Kurse nicht mehr zu den neuen."""
+        days = ("2026-10-01", "2026-11-02", "2026-12-07", "2026-12-08")
+        self.rows = [{"date": day, "close": "10", "adjusted_close": "10"} for day in days]
+        start = date(2026, 10, 1)
+
+        def refresh():
+            self.calls.clear()
+            self.assertIsNone(self.cache.refresh("US0378331005", start, self.end, today=self.today)["error"])
+            return {parse_qs(urlparse(call).query)["from"][0] for call in self.calls}
+        opener = self.cache.opener
+
+        def from_day(url, timeout):   # die Testschnittstelle kennt sonst keinen Zeitraum
+            rows, first = self.rows, parse_qs(urlparse(url).query)["from"][0]
+            self.rows = [row for row in rows if row["date"] >= first]
+            try:
+                return opener(url, timeout)
+            finally:
+                self.rows = rows
+        self.cache.opener = from_day
+        self.assertEqual(refresh(), {"2026-10-01"})
+        self.assertEqual(refresh(), {"2026-12-02"})
+        for row in self.rows:
+            row["adjusted_close"] = "9.8"
+        self.assertEqual(refresh(), {"2026-12-02", "2026-10-01"})
+        rows = self.cache.read("US0378331005", start, self.end)
+        self.assertEqual({row["value"] for row in rows}, {Decimal("9.8")})
+        self.assertEqual({row["value"] for row in self.cache.read("US0378331005", start, self.end, basis="close")}, {Decimal(10)})
+        self.assertEqual(refresh(), {"2026-12-02"})
+
+    def test_counted_days_equal_the_converted_series(self):
+        """V10-414: gezählt wird ohne Umrechnung; Lücken, alte Wechselkurse und Pence müssen dieselben Tage ergeben."""
+        days = [f"2026-11-{day:02d}" for day in (2, 3, 9, 10, 11, 17, 18, 25, 26)]
+        self.rows = [{"date": day, "close": "10", "adjusted_close": "10"} for day in days]
+        start = date(2026, 11, 1)
+        for currency, fx in (("USD", "USD"), ("GBp", "GBP"), ("EUR", None)):
+            with self.subTest(currency), TemporaryDirectory() as folder:
+                cache = MarketDataCache(Path(folder) / "cache.sqlite", "http://example.test", opener=self.open)
+                self.currency = currency
+                self.fx = [{"date": day, "currency": fx, "rate": "2"} for day in ("2026-10-26", "2026-11-03", "2026-11-18")]
+                cache.refresh("US0378331005", start, self.end, today=self.today)
+                if fx:
+                    cache.refresh(fx, date(2026, 10, 20), self.end, kind="fx", today=self.today)
+                expected = sum(row["value"] is not None for row in cache.eur_series("US0378331005", start, self.end))
+                self.assertEqual(expected, 9 if fx is None else 6)
+                self.assertEqual(cache.valid_day_counts(["US0378331005"], start, self.end), {"US0378331005": expected})
+
     def test_pence_and_missing_fx_are_explicit(self):
         self.currency = "GBp"
         self.refresh()

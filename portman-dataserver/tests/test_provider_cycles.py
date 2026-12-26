@@ -114,6 +114,36 @@ class CycleTests(unittest.TestCase):
         self.assertEqual([quote["close"] for quote in row["quotes"]], [2.0])
         self.assertTrue(row["gaps_checked"])
 
+    def test_sifting_continues_a_complete_history_with_overlap(self):
+        yesterday = TODAY - timedelta(days=1)
+        record = {"isin": "XX0000000000", "symbol": "S0", "status": "ok", "history_complete": True, "gaps_checked": True, "live_quote": {},
+                  "checked_through": yesterday.isoformat(), "quotes": [{"date": yesterday.isoformat(), "close": 1.0}]}
+        self.catalog.write_text(json.dumps({"securities": [{"isin": record["isin"], "name": "Papier", "symbol": "S0"}]}), encoding="utf-8")
+        (self.data / sifting_scheduler.OUTPUT.name).write_text(json.dumps({"securities": [record]}), encoding="utf-8")
+        with patch.object(sifting_scheduler, "get_json", return_value={"data": [], "meta": {}}) as request:
+            sifting_scheduler.run_cycle()
+        params = next(call.args[2] for call in request.call_args_list if call.args[0].startswith("hist/"))
+        self.assertEqual(params["start"], (yesterday - timedelta(days=sifting_scheduler.OVERLAP_DAYS)).isoformat())
+        self.assertLess(params["start"], params["end"])
+
+    def test_late_dividends_are_found_by_overlap(self):
+        yesterday = TODAY - timedelta(days=1)
+        checked = {name: yesterday.isoformat() for name in ("quotes", "eod", "dividends", "splits")}
+        record = {"isin": "XX0000000000", "symbol": "S0.US", "status": "ok", "quotes": [], "gaps_checked": True, "checked_through": checked,
+                  "corporate_actions": {"dividends": [], "splits": []}, "symbol_match": {"symbol": "S0.US"}}
+        self.catalog.write_text(json.dumps({"securities": [{"isin": record["isin"], "name": "Papier", "symbol": "S0"}]}), encoding="utf-8")
+        for module in (leeway_scheduler, eodhd_scheduler):
+            (self.data / module.OUTPUT.name).write_text(json.dumps({"securities": [record]}), encoding="utf-8")
+        with patch.object(leeway_scheduler, "get_json", return_value=[]) as leeway:
+            leeway_scheduler.run_cycle()
+        starts = {call.args[2]["from"] for call in leeway.call_args_list if call.args[0].startswith(("dividends/", "splits/"))}
+        self.assertEqual(starts, {(yesterday - timedelta(days=leeway_scheduler.OVERLAP_DAYS)).isoformat()})
+        with patch.object(eodhd_scheduler, "request_json", side_effect=lambda path, *_a, **_k: {} if path == "user" else []) as eodhd, \
+                patch.dict(eodhd_scheduler.REFRESH_DAYS, {name: 1 for name in eodhd_scheduler.REFRESH_DAYS}):
+            eodhd_scheduler.run_cycle()
+        starts = {call.args[1]["from"] for call in eodhd.call_args_list if call.args[0].startswith(("div/", "splits/"))}
+        self.assertEqual(starts, {(yesterday - timedelta(days=eodhd_scheduler.OVERLAP_DAYS)).isoformat()})
+
     def test_leeway_stays_within_day_limit(self):
         def answer(path, api_key, params=None):
             api_budget.reserve("leeway")

@@ -330,6 +330,7 @@ def test_training_database_is_optional_and_read_only(tmp_path):
     assert rows[0]["training[0].reference_value"] == "100"
 
 
+@pytest.mark.skipif(not CATALOG.exists(), reason="Der gelieferte Feldkatalog liegt nicht im Repository.")
 def test_field_catalog_and_data_folder_are_not_modified(tmp_path):
     root = tmp_path / "root"
     root.mkdir()

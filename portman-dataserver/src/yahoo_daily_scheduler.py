@@ -79,15 +79,27 @@ def main() -> None:
         isin, symbol = base_item["isin"], base_item["symbol"]
         overlay = old_by_isin.get(isin, {"isin": isin, "symbol": symbol, "quotes": [], "events": {}})
         known = {row if isinstance(row, str) else row.get("date") for row in base_item.get("quotes", [])}
+        base_days = {day for day in known if day and day < today.isoformat()}
+        base_latest = max(base_days, default=None)
         known.update(row.get("date") for row in overlay.get("quotes", []))
         latest = max((d for d in known if d), default=(today - timedelta(days=14)).isoformat())
         # Überlappung fängt verspätet veröffentlichte/ korrigierte Tageswerte ab;
         # bereits gespeicherte Tage werden dabei nie überschrieben.
-        start = (datetime.strptime(latest, "%Y-%m-%d").date() - timedelta(days=7)).isoformat()
+        # Der Abruf beginnt am Ende der Grundhistorie: Nach einer Ausschüttung oder einem Split ändern sich dort die
+        # bereinigten Kurse; der Server rechnet die ältere Historie damit um (reference).
+        start = (datetime.strptime(min(latest, base_latest or latest), "%Y-%m-%d").date() - timedelta(days=7)).isoformat()
         try:
             fetched = fetch(symbol, start)
             provisional = {row["date"] for row in overlay.get("quotes", []) if row.get("source") == "yahoo_previous_close"}
             additions = [row for row in fetched if row["date"] not in known or row["date"] in provisional]
+            adjusted = {row["date"]: row["adjusted_close"] for row in fetched if row["adjusted_close"] is not None}
+            for row in overlay.get("quotes", []):
+                if row.get("adjusted_close") is not None and row.get("date") in adjusted:
+                    row["adjusted_close"] = adjusted[row["date"]]
+            reference = [{"date": day, "adjusted_close": value} for day, value in sorted(adjusted.items()) if day in base_days]
+            if reference:
+                overlay["reference"] = reference
+                old_by_isin[isin] = overlay
             if additions:
                 by_date = {row["date"]: row for row in overlay.get("quotes", [])}
                 by_date.update((row["date"], row) for row in additions)

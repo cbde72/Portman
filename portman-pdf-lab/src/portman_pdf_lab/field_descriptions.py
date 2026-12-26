@@ -8,8 +8,6 @@ import os
 import tempfile
 import warnings
 from pathlib import Path
-import re
-from typing import Any
 
 from .field_catalog import FieldCatalog, FieldDefinition, normalize_field_path
 

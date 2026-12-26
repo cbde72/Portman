@@ -42,9 +42,11 @@ def _fetch_history(symbol: str) -> dict[str, Any]:
     closes = quote.get("close") or []
     adjusted = ((indicators.get("adjclose") or [{}])[0]).get("adjclose") or []
     rows = []
+    today = datetime.now(UTC).date().isoformat()
     for index, timestamp in enumerate(timestamps):
         close = closes[index] if index < len(closes) else None
-        if close is None:
+        # Der laufende Handelstag ist vorläufig und würde später nicht mehr ersetzt.
+        if close is None or datetime.fromtimestamp(timestamp, UTC).date().isoformat() >= today:
             continue
         rows.append({
             "date": datetime.fromtimestamp(timestamp, UTC).date().isoformat(),
@@ -76,7 +78,9 @@ def _save_index(index_id: str, entry: dict[str, Any]) -> None:
             previous = {}
         old_rows = {row.get("date"): row for row in previous.get("quotes", []) if row.get("date")}
         for row in entry.get("quotes", []):
-            if row.get("date"):
+            if row.get("date") in old_rows and row.get("adjusted_close") is not None:
+                old_rows[row["date"]]["adjusted_close"] = row["adjusted_close"]
+            elif row.get("date"):
                 old_rows.setdefault(row["date"], row)
         entry["quotes"] = [old_rows[key] for key in sorted(old_rows)]
         new_events = entry.get("events", {})

@@ -55,7 +55,7 @@
     {% for row in rows %}
       <details class="section-fold tax-subject-fold" id="tax-fold-{{ row.subject.tax_subject_id }}">
         <summary><h2>{{ row.subject.bank_owner_context }} <small>{{ row.subject.owner_label }} · Freistellung {{ row.summary.used }}{% if row.summary.used != "Unbekannt" %} EUR{% endif %} verbraucht · {{ row.summary.completeness }}{% if row.subject.no_church_tax %} · keine KiSt{% endif %}</small></h2></summary>
-        {% with tax = row.tax %}{% include "_tax_year.html" %}{% endwith %}
+        {% with tax = row.tax, tax_suffix = "-" ~ loop.index %}{% include "_tax_year.html" %}{% endwith %}
       </details>
     {% endfor %}
     <details class="section-fold" id="tax-fold-all">

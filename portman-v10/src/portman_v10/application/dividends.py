@@ -144,7 +144,8 @@ def announced_scales(entries, isin_of, outlook, forecast_year: int, tolerance_da
             return None
 
     result = {}
-    used: set[tuple[str, date]] = set()
+    # Ankündigung → bisherige Zahlung: Mehrere Depots mit demselben Wertpapier teilen sich dieselbe Ankündigung.
+    used: dict[tuple[str, date], date] = {}
     for entry in sorted(entries, key=lambda item: item.date):
         isin = isin_of.get(entry.instrument_id) if entry.instrument_id is not None else None
         rows = [(row, parsed(row)) for row in outlook.get(isin, ()) if not row.get("special")] if isin else []
@@ -157,11 +158,11 @@ def announced_scales(entries, isin_of, outlook, forecast_year: int, tolerance_da
         target = date(prior_day.year + 1, prior_day.month, min(prior_day.day, 28))
         coming = [(abs((day - target).days), day, amount) for row, (day, amount) in rows
                   if day.year == forecast_year and not row.get("forecast") and row.get("currency") == prior.get("currency")
-                  and abs((day - target).days) <= tolerance_days + 10 and (isin, day) not in used]
+                  and abs((day - target).days) <= tolerance_days + 10 and used.get((isin, day), prior_day) == prior_day]
         if not coming:
             continue
         _, day, amount = min(coming, key=lambda item: item[0])
-        used.add((isin, day))
+        used[(isin, day)] = prior_day
         result[entry.event_id] = (amount / prior_amount, day.month)
     return result
 

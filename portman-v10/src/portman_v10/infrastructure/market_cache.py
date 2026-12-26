@@ -138,6 +138,11 @@ class MarketDataCache:
                 params = {"from": fetch_start.isoformat(), "to": end.isoformat()}
                 params.update({"isin": instrument, "provider": provider, "interval": "daily"} if kind == "price" else {"currency": instrument})
                 payload, rows = self._pages(endpoint, params)
+                first = self._rebased_from(db, instrument, provider, rows) if kind == "price" else None
+                if first is not None and min(first, start) < fetch_start:
+                    # Ausschüttung oder Split: Die ganze gespeicherte Reihe gilt nur noch in der neuen Bereinigung.
+                    fetch_start = min(first, start)
+                    payload, rows = self._pages(endpoint, params | {"from": fetch_start.isoformat()})
                 currency = payload.get("currency") if kind == "price" else instrument
                 if not isinstance(currency, str) or not re.fullmatch(r"[A-Za-z]{3}", currency):
                     raise ValueError("Kurswährung fehlt")
@@ -179,6 +184,19 @@ class MarketDataCache:
                 error = str(failure)
             db.execute("INSERT OR REPLACE INTO refreshes VALUES(?,?,?,?,?,?)", (kind, instrument, provider, checked, error, self.api_url))
         return {"instrument": instrument, "provider": provider, "updated": count, "error": error, "checked_at": checked}
+
+    @staticmethod
+    def _rebased_from(db, instrument, provider, rows):
+        """Erster gespeicherter Tag, wenn sich bereinigte Kurse schon gespeicherter Tage geändert haben, sonst None."""
+        for row in rows:
+            if not isinstance(row, dict) or row.get("adjusted_close") is None or not isinstance(row.get("date"), str):
+                continue
+            old = db.execute("SELECT value FROM observations WHERE kind='price' AND instrument=? AND provider=? AND basis='adjusted' AND day=?",
+                             (instrument, provider, row["date"])).fetchone()
+            if old is not None and abs(Decimal(str(row["adjusted_close"])) - Decimal(old[0])) > Decimal(old[0]) * Decimal("0.00001"):
+                return date.fromisoformat(db.execute("SELECT MIN(day) FROM observations WHERE kind='price' AND instrument=? AND provider=?",
+                                                     (instrument, provider)).fetchone()[0])
+        return None
 
     def read(self, instrument, start, end, *, provider="yahoo", basis="adjusted", currency=None, kind="price", _db=None):
         """Rein lokal, ohne HTTP. Dezimalwerte bleiben exakt; keine automatische Quellenwahl."""
@@ -231,9 +249,30 @@ class MarketDataCache:
         with self.connection() as db:
             db.execute("BEGIN")
             rates = {}
-            return {symbol: sum(row["value"] is not None
-                                for row in self.eur_series(symbol, start, end, provider=provider, _db=db, _rates=rates))
-                    for symbol in dict.fromkeys(instruments)}
+            return {symbol: self._valid_days(db, symbol, start, end, provider, rates) for symbol in dict.fromkeys(instruments)}
+
+    def _valid_days(self, db, symbol, start, end, provider, rates):
+        """Zählt dieselben Tage wie ``eur_series``, ohne jeden Kurs einzulesen und umzurechnen."""
+        rows = db.execute("SELECT day,currency FROM observations WHERE kind='price' AND instrument=? AND provider=? AND basis='adjusted' "
+                          "AND day BETWEEN ? AND ? ORDER BY day", (self.identifier(symbol), provider, start.isoformat(), end.isoformat())).fetchall()
+        currencies = {row["currency"] for row in rows}
+        if len(currencies) > 1:
+            raise ValueError("Mehrere Währungen im Cache")
+        if not rows or currencies == {"EUR"}:
+            return len(rows)
+        currency = currencies.pop()
+        currency = "GBP" if currency in {"GBp", "GBX"} else currency
+        if currency not in rates:
+            found = self.read(currency, start - timedelta(days=7), end, provider="ecb", basis="per_eur", kind="fx", _db=db)
+            # Je Kurstag der letzte Tag, für den er noch gilt (höchstens sieben Tage alt).
+            rates[currency] = [(rate["day"], (date.fromisoformat(rate["day"]) + timedelta(days=7)).isoformat()) for rate in found]
+        known = rates[currency]
+        position, count = -1, 0
+        for row in rows:
+            while position + 1 < len(known) and known[position + 1][0] <= row["day"]:
+                position += 1
+            count += position >= 0 and row["day"] <= known[position][1]
+        return count
 
     def first_days(self, instruments, *, provider="yahoo"):
         """Erster gespeicherter bereinigter Kurstag je Reihe; None ohne Kurse."""

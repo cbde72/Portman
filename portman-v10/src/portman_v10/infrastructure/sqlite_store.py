@@ -668,6 +668,7 @@ class SQLiteStore:
         self.migrations_dir = Path(migrations_dir) if migrations_dir else Path(str(files("portman_v10.infrastructure.migrations")))
         # Je Thread: Datenbankkopie für Ergänzungsprobeläufe innerhalb eines Prüfdurchlaufs (complement_preview_session).
         self._complement_snapshot = threading.local()
+        self._search_totals: dict[tuple, tuple] = {}  # Buchungssuche: Anzahl und Summen je Datenstand und Filter
         local_actor = getpass.getuser().strip() or None
         local_device = socket.gethostname().strip() or None
         self.actor_id = actor_id.strip() if actor_id and actor_id.strip() else local_actor
@@ -9436,16 +9437,26 @@ class SQLiteStore:
                 if query.currency:
                     params.append(query.currency)
                 params.extend(amount_params)
-            total_count = connection.execute(
-                "SELECT COUNT(*) FROM events e WHERE " + " AND ".join(clauses), tuple(params),
-            ).fetchone()[0]
-            total_rows = connection.execute(
-                "SELECT p.currency,portman_sum_decimal(p.amount_decimal) AS amount FROM events e "
-                "JOIN positions p ON p.event_id=e.event_id AND p.instrument_id IS NULL "
-                "AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL WHERE " + " AND ".join(clauses) +
-                " GROUP BY p.currency ORDER BY p.currency", tuple(params),
-            ).fetchall()
-            amount_totals = tuple((row["currency"], ExactValue(row["amount"])) for row in total_rows if row["amount"] is not None)
+            # 26.12.2026: Anzahl und Summen gelten für alle Seiten derselben Suche; je Datenstand nur einmal rechnen
+            # (Export über alle Seiten: vorher je Seite die vollständige Summe). Nicht in fremden Transaktionen.
+            totals_key = (revision, tuple(clauses), tuple(params))
+            totals = self._search_totals.get(totals_key) if owns_connection else None
+            if totals is None:
+                total_count = connection.execute(
+                    "SELECT COUNT(*) FROM events e WHERE " + " AND ".join(clauses), tuple(params),
+                ).fetchone()[0]
+                total_rows = connection.execute(
+                    "SELECT p.currency,portman_sum_decimal(p.amount_decimal) AS amount FROM events e "
+                    "JOIN positions p ON p.event_id=e.event_id AND p.instrument_id IS NULL "
+                    "AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL WHERE " + " AND ".join(clauses) +
+                    " GROUP BY p.currency ORDER BY p.currency", tuple(params),
+                ).fetchall()
+                totals = (total_count, tuple((row["currency"], ExactValue(row["amount"]))
+                                             for row in total_rows if row["amount"] is not None))
+                if owns_connection:
+                    self._search_totals = {**{key: value for key, value in list(self._search_totals.items())[-15:]
+                                              if key[0] == revision}, totals_key: totals}
+            total_count, amount_totals = totals
             rows = connection.execute(
                 "SELECT e.event_id,e.booking_date,e.kind,e.completeness,e.original_text,e.bank_reference,e.counterparty,e.purpose,e.counterparty_evidence_ids_json,e.purpose_evidence_ids_json "
                 "FROM events e WHERE " + " AND ".join(clauses) +

@@ -10,11 +10,20 @@ def _shift_months(value: date, months: int, anchor_day: int) -> date:
     index = value.year * 12 + value.month - 1 + months
     year, month = divmod(index, 12)
     month += 1
+    if not date.min.year <= year <= date.max.year:
+        raise OverflowError("Jahr außerhalb des Kalenders")
     return date(year, month, min(anchor_day, monthrange(year, month)[1]))
 
 
 def shift(value: date, step: str, direction: int, anchor_day: int | None = None) -> date:
-    anchor = anchor_day or value.day
+    """Stichtag verschieben; am Rand des Kalenders (Jahr 1 bzw. 9999) bleibt der Stichtag stehen."""
+    try:
+        return _shift(value, step, direction, anchor_day or value.day)
+    except OverflowError:
+        return value
+
+
+def _shift(value: date, step: str, direction: int, anchor: int) -> date:
     if step == "day":
         return value + timedelta(days=direction)
     if step == "week":

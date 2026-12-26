@@ -137,7 +137,7 @@ def run_cycle() -> dict[str, int]:
                     item["status"] = "ok" if item["quotes"] else "no_quotes"
             elif step == "dividends":
                 checked = item.get("checked_through", {}).get("dividends")
-                start = (date.fromisoformat(checked) + timedelta(days=1)).isoformat() if checked else "1999-01-01"
+                start = (date.fromisoformat(checked) - timedelta(days=OVERLAP_DAYS)).isoformat() if checked else "1999-01-01"
                 rows = get_json(f"dividends/{urllib.parse.quote(symbol, safe='.')}", api_key, {"from": start, "to": today.isoformat()})
                 calls += 1
                 if isinstance(rows, list):
@@ -145,7 +145,7 @@ def run_cycle() -> dict[str, int]:
                     item["checked_through"]["dividends"] = today.isoformat()
             elif step == "splits":
                 checked = item.get("checked_through", {}).get("splits")
-                start = (date.fromisoformat(checked) + timedelta(days=1)).isoformat() if checked else "1999-01-01"
+                start = (date.fromisoformat(checked) - timedelta(days=OVERLAP_DAYS)).isoformat() if checked else "1999-01-01"
                 rows = get_json(f"splits/{urllib.parse.quote(symbol, safe='.')}", api_key, {"from": start, "to": today.isoformat()})
                 calls += 1
                 if isinstance(rows, list):

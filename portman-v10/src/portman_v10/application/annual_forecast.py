@@ -7,6 +7,7 @@ from datetime import date, timedelta
 
 from portman_v10.application.advance_tax import expected_tax_without_church_tax, taxable_after_partial_exemption
 from portman_v10.application.dividends import basis_period
+from portman_v10.application.portfolio_check import KNOWN_CLASSES
 from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
@@ -144,8 +145,8 @@ def build_annual_forecast(service, as_of: date, requested_depot: str = "") -> An
             continue
         instrument = masters.get(line.instrument_id)
         quota = ZERO
-        if instrument is None:
-            quota = None
+        if instrument is None or (instrument.asset_type not in KNOWN_CLASSES and instrument.asset_type not in {"fonds", "etf"}):
+            quota = None  # auch „security“ aus Depotberichten: Es kann ein Fonds sein.
         elif instrument.asset_type in {"ETF", "fund", "fonds", "etf"}:
             characteristic = service.get_fund_characteristic(line.instrument_id, as_of)
             quota = RationalAmount.from_decimal(characteristic.partial_exemption_rate.text) if characteristic else None

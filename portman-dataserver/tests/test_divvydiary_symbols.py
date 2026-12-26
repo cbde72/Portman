@@ -51,6 +51,23 @@ class DivvyDiarySymbolsTests(unittest.TestCase):
                 self.assertEqual("ok", stored["securities"][0]["status"])
                 self.assertEqual([], scheduler.load(["XS0000000009"])["securities"])
 
+    def test_unreadable_page_keeps_known_dividends(self):
+        with TemporaryDirectory() as folder:
+            data = Path(folder)
+            catalog = data / "catalog.json"
+            catalog.write_text(json.dumps({"securities": [{"isin": "XS0000000001"}, {"isin": "XS0000000002"}]}), encoding="utf-8")
+            with patch.object(scheduler, "CATALOG", catalog), patch.object(scheduler, "OUTPUT", data / "out.json"), \
+                    patch.object(scheduler, "DATA_DIR", data), patch.object(scheduler.time, "sleep"), patch("builtins.print"):
+                with patch.object(scheduler, "_fetch", return_value=page()):
+                    scheduler.run()
+                before = scheduler.load(["XS0000000001"])["securities"][0]
+                with patch.object(scheduler, "_fetch", return_value="<html>neuer Aufbau</html>"):
+                    self.assertEqual(1, scheduler.run())
+                known, unknown = scheduler.load()["securities"]
+        self.assertEqual((before["dividends"], "ok"), (known["dividends"], known["status"]))
+        self.assertEqual("Seitenzustand fehlt", known["error"])
+        self.assertEqual("not_found", unknown["status"])
+
 
 if __name__ == "__main__":
     unittest.main()

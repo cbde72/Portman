@@ -401,7 +401,7 @@ def run_cycle() -> dict[str, int]:
             checked_through = dict(entry.get("checked_through") or {})
             last_checked = checked_through.get(dataset)
             from_date = (
-                (date.fromisoformat(last_checked) + timedelta(days=-OVERLAP_DAYS if dataset == "eod" else 1)).isoformat()
+                (date.fromisoformat(last_checked) + timedelta(days=-OVERLAP_DAYS if dataset in {"eod", "dividends", "splits"} else 1)).isoformat()
                 if last_checked and (dataset != "eod" or entry.get("gaps_checked"))
                 else (today - timedelta(days=370)).isoformat()
             )

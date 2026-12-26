@@ -13,8 +13,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-    QMenu, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit, QToolButton,
-    QVBoxLayout, QWidget,
+    QMenu, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 from portman_pdf_lab.field_descriptions import resolve_description
 

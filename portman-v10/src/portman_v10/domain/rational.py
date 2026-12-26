@@ -77,6 +77,9 @@ class RationalAmount:
     def __lt__(self, other: "RationalAmount") -> bool:
         return self.numerator * other.denominator < other.numerator * self.denominator
 
+    def __le__(self, other: "RationalAmount") -> bool:
+        return self.numerator * other.denominator <= other.numerator * self.denominator
+
     def is_exact_at_scale(self, scale: int) -> bool:
         """True wenn die Zahl ohne Rundung auf die gewünschte Stellenzahl passt."""
         if scale < 0:
@@ -87,11 +90,11 @@ class RationalAmount:
         """Rundet nur für die Darstellung auf scale Stellen, kaufmännisch half-up."""
         if scale < 0:
             raise ValueError("Anzeigeskala darf nicht negativ sein")
-        sign = "-" if self.numerator < 0 else ""
         scaled_numerator = abs(self.numerator) * 10**scale
         rounded, remainder = divmod(scaled_numerator, self.denominator)
         if remainder * 2 >= self.denominator:
             rounded += 1
+        sign = "-" if self.numerator < 0 and rounded else ""  # kein „-0,00“ für gerundete Kleinstbeträge
         digits = str(rounded)
         if not scale:
             return sign + digits

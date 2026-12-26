@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import time
 import zlib
 from dataclasses import asdict
 from datetime import datetime
@@ -46,7 +47,14 @@ def write_state(data_dir: Path, **values) -> None:
     folder = work_folder(data_dir)
     temporary = folder / f"{STATE}.tmp"
     temporary.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, folder / STATE)
+    for attempt in range(20):
+        try:
+            os.replace(temporary, folder / STATE)
+            return
+        except PermissionError:   # Windows: Die Datei wird gerade gelesen
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def _stamp() -> str:

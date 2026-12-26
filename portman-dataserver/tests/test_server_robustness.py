@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import depot_securities
+import holdings_scheduler
 import market_cap_scheduler
 import server
 import yahoo_live_quotes
@@ -104,6 +105,47 @@ class LoopTests(unittest.TestCase):
                 patch.object(yahoo_live_quotes.time, "sleep"):
             result = yahoo_live_quotes.refresh({SHARE: {"symbol": "X", "currency": "EUR"}}, Path(folder) / "live.json")
         self.assertEqual(len(result["errors"]), 1)
+
+
+class HoldingsIndexTests(unittest.TestCase):
+    def test_lost_index_is_rebuilt_from_existing_files(self):
+        payload = {"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
+            "asOfDate": {"value": 20261201}, "issueName": {"value": ["Firma"]}, "holdingPercent": {"value": [100]}}}}}}}
+        with TemporaryDirectory() as folder:
+            data = Path(folder)
+            with patch.object(holdings_scheduler, "HOLDINGS_DIR", data / "etf_holdings"), patch.object(holdings_scheduler, "INDEX_FILE", data / "etf_holdings.json"), \
+                    patch.object(holdings_scheduler, "KNOWN_ETF_ISINS", {FUND}), patch.object(holdings_scheduler, "ISHARES_PRODUCT_IDS", {FUND: "1"}), \
+                    patch.object(holdings_scheduler, "fetch", return_value=(json.dumps(payload).encode(), {})), patch.object(holdings_scheduler.time, "sleep"):
+                self.assertEqual(holdings_scheduler.run_once()["updated"], 1)
+                self.assertEqual(holdings_scheduler.run_once()["already_current"], 1)
+                (data / "etf_holdings.json").write_text('{"data": {', encoding="utf-8")
+                holdings_scheduler.run_once()
+                holdings_scheduler.run_once()
+            index = json.loads((data / "etf_holdings.json").read_text(encoding="utf-8"))
+            self.assertEqual([row["as_of"] for row in index["data"][FUND]["snapshots"]], ["2026-12-01"])
+            self.assertEqual(list(data.glob("*.part")), [])
+
+
+class PriceTests(unittest.TestCase):
+    def test_daily_chart_uses_the_same_unit_correction_as_the_api(self):
+        item = {"isin": SHARE, "name": "Firma", "quotes": [{"date": "2013-12-30", "close": 1.0}, {"date": "2014-01-02", "close": 101.0}]}
+        with TemporaryDirectory() as folder, patch.object(server, "DATA_DIR", Path(folder)), \
+                patch.object(server, "YAHOO_PRICE_UNIT_FIXES", {SHARE: ("2014-01-01", 100)}):
+            http = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(SimpleNamespace(get=lambda: {"yahoo": {SHARE: item}})))
+            threading.Thread(target=http.serve_forever, daemon=True).start()
+            try:
+                closes = {}
+                for path in ("/api/prices", "/api/v1/prices"):
+                    connection = HTTPConnection("127.0.0.1", http.server_address[1], timeout=10)
+                    connection.request("GET", f"{path}?isin={SHARE}&provider=yahoo")
+                    payload = json.loads(connection.getresponse().read())
+                    connection.close()
+                    rows = payload.get("quotes") or payload.get("data")
+                    closes[path] = [row[1] if isinstance(row, list) else row["close"] for row in rows]
+            finally:
+                http.shutdown()
+                http.server_close()
+        self.assertEqual(closes, {"/api/prices": [100.0, 101.0], "/api/v1/prices": [100.0, 101.0]})
 
 
 class DepotTests(unittest.TestCase):

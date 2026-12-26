@@ -124,9 +124,14 @@ def run() -> int:
                 securities[isin] = {**previous.get(isin, {"isin": isin}), "status": "error", "error": f"HTTP {error.code}"}
                 failed += 1
             continue
-        except PageError:
-            securities[isin] = {"isin": isin, "status": "not_found", "fetched_at": fetched_at}
-            missing += 1
+        except PageError as error:
+            if previous.get(isin, {}).get("dividends"):
+                # War schon einmal lesbar: eher eine geänderte Seite als ein verschwundenes Wertpapier.
+                securities[isin] = {**previous[isin], "error": str(error)}
+                failed += 1
+            else:
+                securities[isin] = {"isin": isin, "status": "not_found", "fetched_at": fetched_at}
+                missing += 1
             continue
         except (OSError, ValueError) as error:
             securities[isin] = {**previous.get(isin, {"isin": isin}), "status": "error", "error": type(error).__name__}

@@ -1600,10 +1600,14 @@ def create_app(
                 "execute_rollback_route": "Rücknahme",
                 "neu_background_settings_save": "Hintergrund",
                 "neu_background_run": "Hintergrund",
-            }.get(request.endpoint, "Upload")
+                "upload_import": "Upload",
+                "stage_document": "Upload",
+                "folder_file_import": "Upload",
+            }.get(request.endpoint, "Eingabe")
             app.logger.warning(
-                "V10-Schreibaktion abgelehnt (%s): Origin=%r Referer=%r Host=%r Vergleich=%r/%r Token=%s",
+                "V10-Schreibaktion abgelehnt (%s, %s): Origin=%r Referer=%r Host=%r Vergleich=%r/%r Token=%s",
                 action,
+                request.endpoint,
                 origin_header,
                 referer_header,
                 request.headers.get("Host"),
@@ -1624,7 +1628,8 @@ def create_app(
                 "Importpflege": "Verwerfen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Importlöschung": "Löschen abgelehnt: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
                 "Buchungspflege": "Übertrag nicht verknüpft: lokale Herkunft oder sitzungsgebundener CSRF-Token ungültig.",
-                "Upload": "Upload nur von der geöffneten lokalen V10-Seite erlaubt.",
+                "Upload": "Upload nur von der geöffneten lokalen V10-Seite erlaubt. Nach einem Neustart von Portman die Seite neu laden.",
+                "Eingabe": "Nicht gespeichert: Diese Seite stammt aus einer früheren Programmsitzung. Bitte die Seite neu laden und die Eingabe wiederholen.",
             }
             abort(403, description=messages[action])
 
@@ -4299,6 +4304,8 @@ def create_app(
         try:
             date_from = date.fromisoformat(request.args["from"]) if request.args.get("from") else default_from
             date_to = date.fromisoformat(request.args["to"]) if request.args.get("to") else today
+            if date_from.year < 1900 or date_to.year > 2200:
+                raise ValueError("Zeitraum außerhalb des sinnvollen Bereichs")
         except ValueError:
             date_from, date_to, error = default_from, today, "Datum bitte im Format JJJJ-MM-TT angeben."
 
@@ -5741,8 +5748,8 @@ def create_app(
     @app.get("/neu/nachtragen/trades")
     def neu_trade_fill():
         try:
-            year = int(request.args.get("year", ""))
-        except ValueError:
+            year = date(int(request.args.get("year", "")), 1, 1).year
+        except (ValueError, OverflowError):
             abort(400, description="Jahr fehlt")
         depot = request.args.get("depot") or None
         kind, month = request.args.get("kind"), request.args.get("month", type=int)
@@ -5857,8 +5864,8 @@ def create_app(
         """Fenster „Daten nachtragen“ für Erträge ohne Abrechnung/Steuermitteilung (12. Dezember 2026): „keine Steuer
         einbehalten“ je Ertrag bestätigen oder aufheben. Regeln, Speicherung und Protokoll im Kern."""
         try:
-            year = int(request.args.get("year", ""))
-        except ValueError:
+            year = date(int(request.args.get("year", "")), 1, 1).year
+        except (ValueError, OverflowError):
             abort(400, description="Jahr fehlt")
         subject_id = request.args.get("subject") or None
         error, rows = None, []
@@ -8280,7 +8287,7 @@ def create_app(
         rows, cursor = [], None
         try:
             while True:
-                page = workflow.search_transactions(search_from_filter(filters, cursor))
+                page = workflow.search_transactions(dataclass_replace(search_from_filter(filters, cursor), limit=500))
                 for item in page.items:
                     category = category_label(item)
                     rows.append((

@@ -82,9 +82,11 @@ def _fetch_history(symbol: str) -> dict[str, Any]:
     adj_close = ((indicators.get("adjclose") or [{}])[0]).get("adjclose") or []
     meta = chart.get("meta") or {}
     rows = []
+    today = datetime.now(UTC).date().isoformat()
     for index, timestamp in enumerate(timestamps):
         close = (quote.get("close") or [None] * len(timestamps))[index]
-        if close is None:
+        # Der laufende Handelstag ist vorläufig und würde später nicht mehr ersetzt.
+        if close is None or datetime.fromtimestamp(timestamp, UTC).date().isoformat() >= today:
             continue
         rows.append(
             {

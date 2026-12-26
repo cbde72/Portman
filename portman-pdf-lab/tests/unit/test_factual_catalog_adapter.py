@@ -10,6 +10,7 @@ from portman_pdf_lab.field_descriptions import DescriptionCatalog, DescriptionEn
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "data" / "Portman_PDF_Lab_Feldkatalog_v1.0.0.yaml"
+pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="Der gelieferte Feldkatalog liegt nicht im Repository.")
 
 
 def test_factual_catalog_import_maps_full_dto_paths_and_writes_audit(tmp_path):

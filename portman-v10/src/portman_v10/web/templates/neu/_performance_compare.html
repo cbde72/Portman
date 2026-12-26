@@ -17,7 +17,7 @@
 <details class="db-compare-add" id="db-compare-add"{% if compare.open %} open{% endif %}>
   <summary aria-label="Vergleich hinzufügen" title="Vergleich hinzufügen: Index, Wertpapier oder eigenes Depot">+</summary>
   <div class="db-compare-menu" id="db-compare-menu" data-load="{{ compare.picker_url }}">
-    {% if compare.options %}{% include "neu/_performance_compare_options.html" %}{% else %}<p class="db-hint">Auswahl wird geladen … <a href="{{ compare.open_url }}">Ohne Skript öffnen</a></p>{% endif %}
+    {% if compare.options %}{% with options = compare.options %}{% include "neu/_performance_compare_options.html" %}{% endwith %}{% else %}<p class="db-hint">Auswahl wird geladen … <a href="{{ compare.open_url }}">Ohne Skript öffnen</a></p>{% endif %}
   </div>
 </details>
 {% endif %}

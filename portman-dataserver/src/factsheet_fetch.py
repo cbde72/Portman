@@ -64,8 +64,15 @@ def load_holdings(csv_path: Path) -> list[dict[str, str]]:
     if missing:
         print(f"Nicht in Exportliste gefunden: {', '.join(sorted(missing))}")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    ISIN_LIST.write_text(json.dumps(securities, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(ISIN_LIST, securities)
     return securities
+
+
+def write_json(path: Path, document: Any) -> None:
+    """Ersetzt die Datei in einem Schritt: Der Webserver liest sie gleichzeitig."""
+    temporary = path.with_suffix(".json.part")
+    temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
 
 
 def fetch(url: str) -> bytes:
@@ -184,7 +191,7 @@ def run() -> dict[str, int]:
                 index[isin] = {"name": security["name"], "status": "unavailable", "error": str(error)[:200]}
                 failed += 1
                 print(f"Factsheet nicht verfügbar: {isin}: {error}", flush=True)
-        INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(INDEX_FILE, index)
         kid_target = KID_DIR / f"{isin}.pdf"
         if kid_target.is_file() and kid_target.read_bytes()[:5] == b"%PDF-":
             kid_index[isin] = {"name": security["name"], "file": kid_target.name, "status": "downloaded", **{k: v for k, v in kid_index.get(isin, {}).items() if k == "source"}}
@@ -202,12 +209,12 @@ def run() -> dict[str, int]:
             except (OSError, urllib.error.URLError, RuntimeError) as error:
                 kid_index[isin] = {"name": security["name"], "status": "unavailable", "error": str(error)[:200]}
                 ok_kids = False
-        KID_INDEX_FILE.write_text(json.dumps(kid_index, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(KID_INDEX_FILE, kid_index)
         if not ok_kids:
             print(f"KID nicht verfügbar: {isin}: {kid_index[isin].get('error', '')}", flush=True)
         time.sleep(1)
-    INDEX_FILE.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
-    KID_INDEX_FILE.write_text(json.dumps(kid_index, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(INDEX_FILE, index)
+    write_json(KID_INDEX_FILE, kid_index)
     result = {"etfs": len(securities), "factsheets_downloaded": ok, "factsheets_failed": failed, "kids_downloaded": sum(item.get("status") == "downloaded" for item in kid_index.values())}
     print(json.dumps(result, ensure_ascii=False))
     return result

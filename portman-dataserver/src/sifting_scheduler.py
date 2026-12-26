@@ -123,7 +123,7 @@ def run_cycle() -> dict[str, int]:
             params["start"] = "1990-01-01"
             item["history_start"] = params["start"]
         else:
-            params["start"] = (date.fromisoformat(item["checked_through"]) + timedelta(days=OVERLAP_DAYS)).isoformat()
+            params["start"] = (date.fromisoformat(item["checked_through"]) - timedelta(days=OVERLAP_DAYS)).isoformat()
         try:
             if kind == "quotes":
                 payload = get_json(f"hist/stocks/{urllib.parse.quote(symbol, safe='')}/bars", api_key, params, compressed=True)

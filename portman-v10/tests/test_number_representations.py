@@ -83,6 +83,14 @@ class NumberRepresentationTests(unittest.TestCase):
             with self.subTest(lower=lower, upper=upper):
                 self.assertEqual(compare_decimal_text(lower, upper), -1)
         self.assertEqual(compare_decimal_text("1.0", "1"), 0)
+        # V10-414: Unterschiede jenseits der 28 Stellen des Decimal-Kontexts zählen ebenfalls.
+        long = "1." + "0" * 40
+        self.assertEqual(compare_decimal_text(long + "1", long + "2"), -1)
+        self.assertEqual(compare_decimal_text("-" + long + "1", "-" + long + "2"), 1)
+        self.assertEqual(compare_decimal_text("-0.0", "0"), 0)
+        for invalid in ("1e5", "NaN", "01", "1,2", "", None):
+            with self.assertRaises(ValueError):
+                compare_decimal_text(invalid, "1")
         connection = sqlite3.connect(":memory:")
         register_decimal_collation(connection)
         connection.execute(f"CREATE TABLE original(value TEXT COLLATE {DECIMAL_COLLATION})")

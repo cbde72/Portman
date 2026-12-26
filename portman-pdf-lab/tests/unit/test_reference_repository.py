@@ -2,6 +2,8 @@ import sqlite3
 
 import pytest
 
+from portman_parsers.api.results import SCHEMA_VERSION
+
 from portman_pdf_lab.reviews.models import ReviewStatus
 from portman_pdf_lab.storage import ReferenceRepository
 
@@ -92,7 +94,7 @@ def test_legacy_parser_run_is_readable_with_phase0_defaults(tmp_path):
     run = repo.save_run("doc-1", "fnz.finvesto", "depotauszug", "2.0", "1.5.0",
                         {"schema_version": "1.5.0", "events": [{"event_id": "e-1"}]}, [], 1)
     stored = repo.run(run)
-    assert stored["result"]["schema_version"] == "1.6.0"
+    assert stored["result"]["schema_version"] == SCHEMA_VERSION
     assert stored["result"]["events"][0]["bank_reference_status"] == "MISSING"
 
 
