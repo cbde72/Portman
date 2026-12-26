@@ -89,7 +89,7 @@
         {% for label in p.chart.labels %}<text x="{{ label.x }}" y="{{ p.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
         {% for hit in p.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ p.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.value.text }} · ohne Rendite {{ hit.invested.text }}</title></rect>{% endfor %}
       </svg></figure>
-    <div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Rendite im Jahr</th><th scope="col" class="num">Ziel erreicht</th></tr></thead><tbody>{% for row in p.scenarios %}<tr><td>{{ row.rate }} %</td><td class="num">{{ row.reached }}</td></tr>{% endfor %}</tbody></table></div>
+    <div class="card fee-table-wrap"><table class="fee-table" data-no-sort><thead><tr><th scope="col">Rendite im Jahr</th><th scope="col" class="num">Ziel erreicht</th></tr></thead><tbody>{% for row in p.scenarios %}<tr><td>{{ row.rate }} %</td><td class="num">{{ row.reached }}</td></tr>{% endfor %}</tbody></table></div>
     <form method="post" action="{{ url_for('neu_everyday_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="ziel-entfernen"><button class="btn">Sparziel entfernen</button></form>
     {% endif %}
     <p class="note">Rechnung mit gleichbleibender Rendite und Sparrate, vor Steuern. Tatsächliche Kurse schwanken; das Ergebnis ist keine Zusage.</p>

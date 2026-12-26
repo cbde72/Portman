@@ -20,7 +20,7 @@
     <input type="hidden" name="document_type" value="{{ filters.document_type }}"><input type="hidden" name="parser_version" value="{{ filters.parser_version }}">
     <input type="hidden" name="document_status" value="{{ filters.document_status }}"><input type="hidden" name="page" value="{{ filters.page }}">
     {% if documents %}
-    <table class="holdings" aria-label="Gespeicherte Originale">
+    <table class="holdings" aria-label="Gespeicherte Originale" data-no-sort>
       <thead><tr><th>Auswahl</th><th>Dokument</th><th>Bank / Handler</th><th>Versionen</th><th>Quelle</th></tr></thead>
       <tbody>{% for item in documents %}
         <tr>

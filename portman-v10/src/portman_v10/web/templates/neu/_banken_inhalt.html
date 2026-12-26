@@ -62,11 +62,13 @@
         <span class="bank-total">{{ totals_cell(bank.totals) }}</span>
       </summary>
       <table class="holdings bank-accounts" aria-label="Konten und Depots bei {{ bank.name }}">
+        <thead><tr><th scope="col">Konto</th><th scope="col">Art</th><th scope="col" class="r">Bestand</th></tr></thead>
         <tbody>
           {% for account in bank.accounts %}
           <tr class="row" data-id="{{ account.account_id }}">
-            <th scope="row"><a href="{{ account.url }}">{{ account.name }}</a> <span class="sub">{{ account.type }}</span></th>
-            <td class="r">{% for value in account["values"] %}<span class="bank-amount">{{ amount(value.amount) }}</span>{% else %}<span class="num unknown" title="kein Bestand am Stichtag">kein Bestand</span>{% endfor %}</td>
+            <th scope="row"><a href="{{ account.url }}">{{ account.name }}</a></th>
+            <td data-label="Art">{{ account.type }}</td>
+            <td class="r" data-label="Bestand">{% for value in account["values"] %}<span class="bank-amount">{{ amount(value.amount) }}</span>{% else %}<span class="num unknown" title="kein Bestand am Stichtag">kein Bestand</span>{% endfor %}</td>
           </tr>
           {% endfor %}
         </tbody>

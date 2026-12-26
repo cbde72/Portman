@@ -8,7 +8,7 @@
 {% macro pairs(title, items) %}<div class="card fee-table-wrap"><table class="fee-table"><caption>{{ title }}</caption>
   <tbody>{% for item in items %}<tr><th scope="row">{{ item.left }}<span class="sub">{{ item.right }}</span></th><td class="num" title="{{ item.weeks }} gemeinsame Wochen">{{ item.value }}</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
 <div class="card corr-all" tabindex="0" role="region" aria-label="Korrelationsmatrix aller Positionen">
-  <table class="corr-table" id="an-corr-all">
+  <table class="corr-table" id="an-corr-all" data-no-sort>
     <thead><tr><th scope="col">Position</th>{% for head in corr.heads %}<th scope="col" title="{{ head.name }}"><abbr title="{{ head.name }}">{{ head.number }}</abbr></th>{% endfor %}</tr></thead>
     <tbody>{% for row in corr.rows %}<tr><th scope="row" title="{{ row.name }} · {{ row.weight }} %"><span>{{ row.number }}</span> {{ row.name }}</th>{% for cell in row.cells %}<td class="{{ cell.tone }}" title="{{ row.name }} und {{ corr.heads[loop.index0].name }}: {% if cell.text == '–' %}zu wenige gemeinsame Wochen{% else %}{{ cell.text }}{% if cell.weeks %} · {{ cell.weeks }} Wochen{% endif %}{% endif %}">{{ cell.text }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ corr.heads|length + 1 }}">Kein Treffer</td></tr>{% endfor %}</tbody>
   </table>

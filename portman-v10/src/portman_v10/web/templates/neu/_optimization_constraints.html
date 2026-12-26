@@ -13,7 +13,7 @@
 </svg></div>
 <p class="opt-plot-hint">Auf schmalen Ansichten lässt sich das Diagramm seitlich verschieben.</p>
 {% if chart.references %}<ul class="opt-window-legend">{% for point in chart.references %}<li><i style="background:{{ point.color }}"></i>{{ point.label }} · {{ xlabel }}: {{ point.x_text }} · {{ ylabel }}: {{ point.y_text }}</li>{% endfor %}</ul>{% endif %}
-<details class="opt-details"><summary>Berechnete Punkte und nicht erfüllbare Vorgaben</summary><div class="opt-chart-body"><table><thead><tr><th>{{ xlabel }}</th><th>{{ ylabel }}</th><th>Zusatzwerte / Status</th></tr></thead><tbody>{% for point in chart.points %}<tr><td>{{ point.x_text }}{% if point.selected %} · gewählt{% endif %}</td><td>{{ point.y_text if point.y_text is not none else 'unbekannt' }}</td><td>{{ point.detail if point.detail is not none else point.error }}</td></tr>{% endfor %}</tbody></table></div></details>
+<details class="opt-details"><summary>Berechnete Punkte und nicht erfüllbare Vorgaben</summary><div class="opt-chart-body"><table data-no-sort><thead><tr><th>{{ xlabel }}</th><th>{{ ylabel }}</th><th>Zusatzwerte / Status</th></tr></thead><tbody>{% for point in chart.points %}<tr><td>{{ point.x_text }}{% if point.selected %} · gewählt{% endif %}</td><td>{{ point.y_text if point.y_text is not none else 'unbekannt' }}</td><td>{{ point.detail if point.detail is not none else point.error }}</td></tr>{% endfor %}</tbody></table></div></details>
 <p class="opt-explanation"><strong>Bilderklärung:</strong> {{ explanation }}</p>
 </figure>
 {% endmacro %}

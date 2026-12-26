@@ -35,7 +35,7 @@
   <section class="card">
     <h2>Dividenden je Monat <small>in EUR, {{ "netto" if net else "brutto" }}</small></h2>
     {% if rows|length > 1 %}
-    <div class="table-wrap"><table class="heat-grid" id="dividend-grid" aria-label="Dividenden je Jahr und Monat">
+    <div class="table-wrap"><table class="heat-grid" id="dividend-grid" data-no-sort aria-label="Dividenden je Jahr und Monat">
       <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for month in months %}<th scope="col">{{ month }}</th>{% endfor %}</tr></thead>
       <tbody>{% for row in rows %}
         <tr{% if row.estimated %} class="estimate" id="dividend-forecast"{% endif %}>
@@ -55,7 +55,7 @@
   {% if lines %}
   <section class="card">
     <h2>Schätzung {{ calendar.forecast.year }} je Wertpapier</h2>
-    <div class="table-wrap"><table class="heat-grid heat-lines" id="dividend-lines" data-sortable aria-label="Schätzung je Wertpapier">
+    <div class="table-wrap"><table class="heat-grid heat-lines" id="dividend-lines" aria-label="Schätzung je Wertpapier">
       <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="amount">Gezahlt (Bezugszeitraum)</th><th scope="col" class="amount">Zahlungen</th>
         <th scope="col" class="amount">Schätzung {{ calendar.forecast.year }}</th>{% for month in months %}<th scope="col">{{ month }}</th>{% endfor %}</tr></thead>
       <tbody>{% for line in lines %}

@@ -78,7 +78,7 @@ class NeuBankenPageTests(unittest.TestCase):
         self.assertNotIn("Giro A", head)  # zugeklappt: nur Bank und Gesamtbetrag
         self.assertNotIn(" open", bank_a[:bank_a.index(">")])
         body = bank_a[bank_a.index("</summary>"):]
-        self.assertRegex(body, r'<a href="/transactions\?account=[0-9a-f]+&to=2026-12-31">Giro A</a> <span class="sub">Girokonto</span>')
+        self.assertRegex(body, r'<a href="/transactions\?account=[0-9a-f]+&to=2026-12-31">Giro A</a></th>\s*<td data-label="Art">Girokonto</td>')
         self.assertRegex(body, rf'<a href="/neu/bestand\?date=2026-12-31&step=month&depot={self.depot_a.account_id}">Depot A</a>')
         self.assertIn("1.234,50\xa0€", body)
         self.assertIn("4.200,25\xa0€", body)

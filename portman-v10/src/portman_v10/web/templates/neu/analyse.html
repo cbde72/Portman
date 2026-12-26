@@ -193,7 +193,7 @@
           <th scope="col" class="num">Position<br>im Durchschnitt</th>
           <th scope="col" class="num">Kursgewinn<br>in %</th>
           <th scope="col" class="num">Dividenden<br>in %</th>
-          <th scope="col" class="num" aria-sort="descending">Gebühren&nbsp;▾<br>TER</th>
+          <th scope="col" class="num" aria-sort="descending">Gebühren<br>TER</th>
         </tr></thead>
         <tbody>
           {% for row in fees.rows %}
@@ -253,7 +253,7 @@
     {% if capital.grid %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/heatgrid.css') }}">
     <div class="card heat-panel" id="an-capital-grid">
-      <div class="table-wrap"><table class="heat-grid heat-grey" aria-label="Netto-Zufluss je Jahr und Monat">
+      <div class="table-wrap"><table class="heat-grid heat-grey" data-no-sort aria-label="Netto-Zufluss je Jahr und Monat">
         <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for cell in capital.grid[0].cells %}<th scope="col">{{ cell.month }}</th>{% endfor %}</tr></thead>
         <tbody>{% for row in capital.grid %}
           <tr><th scope="row">{{ row.year }}</th>
@@ -342,7 +342,7 @@
     </div>
     {% if returns.rows %}
     <div class="card return-table-wrap">
-      <table class="return-table" id="an-return-table">
+      <table class="return-table" id="an-return-table" data-no-sort>
         <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for header in returns.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
         <tbody>
           {% for row in returns.rows %}
@@ -584,7 +584,7 @@
       <section class="weight-section" aria-labelledby="an-tax-instruments-title">
       <div class="card fee-table-wrap">
         <table class="fee-table" id="an-tax-instruments">
-          <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern&nbsp;▾</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
+          <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
           <tbody>
             {% for row in tax.by_instrument %}
             <tr{% if row.group != "instrument" %} class="tax-group-row"{% endif %}>
@@ -682,7 +682,7 @@
           {% if statement.document %}<a href="{{ statement.document }}">Beleg öffnen</a>{% endif %}
           {% if statement.portman_only %}<span class="chip">keine Bescheinigung der Bank</span>{% endif %}
         </div>
-        <table class="table tax-banksums-table">
+        <table class="table tax-banksums-table" data-no-sort>
           <thead><tr><th>Summenzeile</th><th>Anlage KAP</th>{% if not statement.portman_only %}<th class="num">Bank</th>{% endif %}{% if statement.compared %}<th class="num">Portman</th>{% endif %}</tr></thead>
           <tbody>
           {% for row in statement.rows %}

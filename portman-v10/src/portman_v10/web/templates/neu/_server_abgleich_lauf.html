@@ -6,7 +6,7 @@
   {% elif job.phase != "bereit" %}<p role="status">{{ job.text }}{% if job.phase == "uebertragen" and job.size %} ({{ job.percent }}&nbsp;% von {{ job.size }}&nbsp;MB){% endif %}</p>
   {% if job.phase == "uebertragen" and job.size %}<progress value="{{ job.percent }}" max="100" aria-label="Übertragung"></progress>{% endif %}{% endif %}
   {% if job.rows and job.phase == "bereit" %}
-  <table class="fee-table sync-table"><thead><tr><th scope="col"></th><th scope="col">Dieser PC</th><th scope="col">Server</th></tr></thead>
+  <table class="fee-table sync-table" data-no-sort><thead><tr><th scope="col"></th><th scope="col">Dieser PC</th><th scope="col">Server</th></tr></thead>
     <tbody>{% for label, pc, server in job.rows %}<tr><th scope="row">{{ label }}</th><td>{{ pc }}</td><td>{{ server }}</td></tr>{% endfor %}</tbody></table>
   {% if not job.same_program %}<p class="muted">Die beiden Programme rechnen nicht mit demselben Code. Wenn du nicht gerade aktualisiert hast, führe auf dem Server portman-aktualisieren aus und starte Portman hier neu. Der Server berechnet die Auswertungen nach der Übertragung deshalb neu.</p>{% endif %}
   {% if not job.verified %}<p class="muted">Die Identität des Servers ist nicht geprüft, weil kein Zertifikat hinterlegt ist.</p>{% endif %}

@@ -51,7 +51,7 @@
             <dt>Zum Vortag</dt><dd>Letzter gegenüber vorletztem Kurs der Kurs-API × heutige Stückzahl, in Euro (Fremdwährung mit dem EZB-Kurs des jeweiligen Tages). Höchstens 7 Tage alt; bei Käufen dazwischen zählt der volle Bestand.</dd>
             <dt>Entwicklung</dt><dd>Prozent und Betrag beziehen sich auf die Stückzahl zum Bewertungsstichtag.</dd>
             <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
-            <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen, unbekannte Werte am Ende.</dd>
+            <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen (aufsteigend, absteigend, dann wieder wie zuvor), unbekannte Werte am Ende.</dd>
             <dt>Tasten</dt><dd>← → Stichtag · ↑ ↓ Position · Enter Details · Esc schließen · Strg K oder / Suche · Strg B Seitenleiste</dd>
           </dl>
         </div>
@@ -85,7 +85,7 @@
   <div class="work{% if detail %} has-pane{% endif %}">
     <div class="table-area" id="nb-table-area">
     {% if rows %}
-      <table class="holdings" id="nb-holdings-table" data-sortable aria-label="Positionen">
+      <table class="holdings" id="nb-holdings-table" aria-label="Positionen">
         <thead><tr>
           <th scope="col">Wertpapier</th>
           <th scope="col" class="r">Stücke</th>

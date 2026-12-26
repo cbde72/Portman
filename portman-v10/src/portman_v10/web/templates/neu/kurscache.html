@@ -29,7 +29,7 @@
       <dt>Letzter Abruf</dt><dd>{{ quality.last_refresh.checked_at if quality.last_refresh else 'Noch kein Abruf' }}</dd>
     </dl>
     {% if quality.last_refresh and quality.last_refresh.error %}<p class="alert">Letzter Abruf fehlgeschlagen: {{ quality.last_refresh.error }}. Vorhandene Daten sind weiter lokal verfügbar.</p>{% endif %}
-    <table><thead><tr><th>Prüfung</th><th>Anzahl</th></tr></thead><tbody>
+    <table data-no-sort><thead><tr><th>Prüfung</th><th>Anzahl</th></tr></thead><tbody>
       <tr><td>Fehlende bereinigte Kurse</td><td>{{ quality.missing_adjusted_days|length }}</td></tr>
       <tr><td>Fehlende Wechselkurse für EUR-Auswertung</td><td>{{ quality.missing_fx_days|length }}</td></tr>
       <tr><td>Werktage ohne Kursbeobachtung</td><td>{{ quality.unobserved_weekdays|length }}</td></tr>

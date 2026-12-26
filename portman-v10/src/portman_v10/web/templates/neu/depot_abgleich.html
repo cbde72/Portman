@@ -38,8 +38,8 @@
 <section class="panel">
   <h2>Reportpositionen</h2>
   {% if rows %}
-  <p><small>Neueste Reports zuerst; weitere Zeilen laden beim Scrollen nach. Die Sortierung per Spaltenkopf gilt für die geladenen Zeilen.{% if page > 1 %} Fortsetzung – <a href="{{ url_for('neu_depot_reconciliation_page', date=as_of.isoformat(), depot=selected_depot, status=status_filter) }}">zum Anfang</a>.{% endif %}</small></p>
-  <div class="table-wrap"><table id="reconciliation-list" class="holdings reconciliation-table" data-sortable aria-label="Abgleich der Depotreportpositionen">
+  <p><small>Neueste Reports zuerst; weitere Zeilen laden beim Scrollen nach. Die Sortierung per Spaltenkopf gilt für die geladenen Zeilen; danach geladene stehen am Ende.{% if page > 1 %} Fortsetzung – <a href="{{ url_for('neu_depot_reconciliation_page', date=as_of.isoformat(), depot=selected_depot, status=status_filter) }}">zum Anfang</a>.{% endif %}</small></p>
+  <div class="table-wrap"><table id="reconciliation-list" data-sort-loaded class="holdings reconciliation-table" aria-label="Abgleich der Depotreportpositionen">
     <thead><tr>
       <th scope="col">Report</th><th scope="col">Depot</th><th scope="col">Wertpapier</th><th scope="col">Status</th>
       <th scope="col" class="amount">Reportmenge</th><th scope="col" class="amount">Erwartet</th>

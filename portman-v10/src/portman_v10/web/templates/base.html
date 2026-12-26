@@ -139,13 +139,14 @@
 
       // Spaltensortierung per Klick auf den Tabellenkopf: nur Anzeige der bereits geladenen Zeilen.
       // Ausgenommen: seitenweise nachgeladene Listen (Sortierung gehört dort in die Datenbank), Tabellen mit eigener
-      // Sortierung, mit verbundenen Zellen oder data-no-sort. Zahlen exakt als Dezimaltext verglichen (kein Gleitkomma);
+      // Sortierung (außer data-sort-loaded: sortiert die geladenen Zeilen), mit verbundenen Zellen oder data-no-sort. Zahlen exakt als Dezimaltext verglichen (kein Gleitkomma);
       // unbekannte Werte stehen immer am Ende; gleiche Werte behalten ihre ursprüngliche Reihenfolge.
       const pagedTables = new Set([...document.querySelectorAll('a[data-more-for]')].map((link) => link.dataset.moreFor));
       const unknownTexts = new Set(['', '–', '-', 'unbekannt', 'none', 'keine angabe']);
       const sortKey = (cell) => {
         const raw = (cell.dataset.sortValue !== undefined ? cell.dataset.sortValue : cell.textContent).replace(/\s+/g, ' ').trim();
         const normalized = raw.replace(/^≈\s*/, '').replace(/[−–](?=\d)/g, '-').replace(/^\+/, '');
+        if (/^-?\d+\/\d+$/.test(normalized)) return { text: raw, number: normalized, unknown: false };
         const number = normalized.match(/^([+-]?\d+(?:\.\d+)?)(?:\s|%|$)/);
         return { text: raw, number: number ? number[1] : null, unknown: unknownTexts.has(raw.toLowerCase()) };
       };
@@ -157,14 +158,22 @@
         const width = Math.max(af.length, bf.length), ap = af.padEnd(width, '0'), bp = bf.padEnd(width, '0');
         return ap === bp ? 0 : (ap < bp ? -1 : 1);
       };
+      const fraction = (value) => {
+        const [top, bottom = '1'] = value.split('/'), [whole, digits = ''] = top.split('.');
+        return [BigInt(whole + digits), BigInt(bottom) * 10n ** BigInt(digits.length)];
+      };
       const compareDecimal = (a, b) => {
+        if (a.includes('/') || b.includes('/')) {  // exakte Brüche aus data-sort-value
+          const [an, ad] = fraction(a), [bn, bd] = fraction(b);
+          return an * bd === bn * ad ? 0 : (an * bd < bn * ad ? -1 : 1);
+        }
         const an = a.startsWith('-'), bn = b.startsWith('-');
         if (an !== bn) return an ? -1 : 1;
         const result = compareUnsigned(an ? a.slice(1) : a, bn ? b.slice(1) : b);
         return an ? -result : result;
       };
       const sortable = (table) => {
-        if (table.dataset.noSort !== undefined || pagedTables.has(table.id) || table.querySelector('thead .sort-header')) return null;
+        if (table.dataset.noSort !== undefined || (pagedTables.has(table.id) && table.dataset.sortLoaded === undefined) || table.querySelector('thead .sort-header')) return null;
         if (!table.tHead || table.tBodies.length !== 1 || table.tBodies[0].rows.length < 2) return null;
         const headerRow = table.tHead.rows[table.tHead.rows.length - 1];
         const width = headerRow.cells.length;
@@ -193,6 +202,7 @@
             const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
             headers.forEach((other) => { if (other.hasAttribute('aria-sort')) other.setAttribute('aria-sort', 'none'); });
             header.setAttribute('aria-sort', direction);
+            [...body.rows].forEach((row, index) => { row.dataset.sortIndex ??= index; });  // nachgeladene Zeilen
             const rows = [...body.rows].map((row) => ({ row, key: sortKey(row.cells[column]) }));
             const known = rows.filter((item) => !item.key.unknown);
             const numeric = known.length > 0 && known.every((item) => item.key.number !== null);

@@ -1,7 +1,7 @@
 {# Reiter Rebalancing (V10-359): Gewichtungs-Drift je Anlageklasse und Korrelationsmatrix. #}
 {% macro matrix(view, table, title) %}
 <div class="card fee-table-wrap corr-card">
-  <table class="corr-table"><caption>{{ title }}</caption>
+  <table class="corr-table" data-no-sort><caption>{{ title }}</caption>
     <thead><tr><td></td>{% for name in view.names %}<th scope="col" title="{{ name.full }}">{{ name.short }}</th>{% endfor %}</tr></thead>
     <tbody>{% for row in view[table] %}{% set line = loop.index0 %}<tr><th scope="row" title="{{ view.names[line].full }}">{{ view.names[line].short }}</th>
       {% for cell in row %}<td class="{{ cell.tone }}" title="{{ view.names[line].full }} und {{ view.names[loop.index0].full }}: {{ cell.text }}">{{ cell.text }}</td>{% endfor %}</tr>{% endfor %}</tbody>

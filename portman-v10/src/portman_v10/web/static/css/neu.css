@@ -265,11 +265,11 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .group-row th { background: var(--bg); font-size: var(--type-2); font-weight: 600; color: var(--text-2); padding: 6px 14px; }
 .group-row th span { font-weight: 400; color: var(--text-3); margin-left: 4px; }
 .holdings .r { text-align: right; }
-.holdings .sort-header { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-.holdings .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
-.holdings .sort-header::after { content: "↕"; opacity: .35; font-size: var(--type-1); }
-.holdings th[aria-sort="ascending"] .sort-header::after { content: "▲"; opacity: .8; }
-.holdings th[aria-sort="descending"] .sort-header::after { content: "▼"; opacity: .8; }
+.sort-header { all: unset; cursor: pointer; }
+.sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.sort-header::after { content: "\00a0↕"; opacity: .35; font-size: .85em; }
+th[aria-sort="ascending"] .sort-header::after { content: "\00a0▲"; opacity: .8; }
+th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .8; }
 .holdings th[aria-sort="ascending"], .holdings th[aria-sort="descending"] { color: var(--text); }
 .strong .num { font-weight: 600; }
 .sub .num { font-weight: 400; color: inherit; }
@@ -371,7 +371,7 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .bank-total { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-weight: 600; font-size: var(--type-4); }
 .bank-amount { display: block; text-align: right; }
 .bank-accounts { border-top: 1px solid var(--border); }
-.bank-accounts th { padding-left: 62px !important; font-weight: 500; }
+.bank-accounts th:first-child { padding-left: 62px !important; font-weight: 500; }
 .bank-accounts th a { color: var(--text); }
 .bank-accounts .row > * { background: var(--bg); }
 .banks-sum { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; padding: 12px 20px; background: var(--surface); border-top: 2px solid var(--border); }
@@ -441,11 +441,6 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .reconciliation-table th, .reconciliation-table td { padding: 9px 10px; border: 1px solid var(--border); text-align: center; vertical-align: middle; }
 .reconciliation-table thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); color: var(--text-2); font-weight: 650; white-space: nowrap; }
 .reconciliation-table th.amount, .reconciliation-table td.amount { text-align: center; white-space: nowrap; }
-.reconciliation-table .sort-header { all: unset; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-.reconciliation-table .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
-.reconciliation-table .sort-header::after { content: "↕"; opacity: .4; font-size: var(--type-1); }
-.reconciliation-table th[aria-sort="ascending"] .sort-header::after { content: "▲"; opacity: .85; }
-.reconciliation-table th[aria-sort="descending"] .sort-header::after { content: "▼"; opacity: .85; }
 .reconciliation-table tbody tr:hover { background: var(--surface-2); }
 .reconciliation-table details { text-align: center; white-space: normal; }
 .analysis-view > .filterbar { position: sticky; top: 0; z-index: 2; }
@@ -1443,11 +1438,6 @@ html:not(.js) .import-view .js-only { display: none; }
 .security-returns .chip { margin-top: 4px; }
 .security-returns th, .security-returns td { padding-left: 10px; padding-right: 10px; }
 .security-returns th, .security-returns td:first-child { white-space: normal; }
-.security-returns .sort-header { all: unset; cursor: pointer; }
-.security-returns .sort-header:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
-.security-returns .sort-header::after { content: " ↕"; opacity: .35; }
-.security-returns th[aria-sort="ascending"] .sort-header::after { content: " ▲"; opacity: .8; }
-.security-returns th[aria-sort="descending"] .sort-header::after { content: " ▼"; opacity: .8; }
 @media (max-width: 900px) { .sec-grid { grid-template-columns: minmax(0, 1fr); } }
 /* Handy: lesbare Größe statt Verkleinerung; das Bild rollt seitlich und beginnt am neuesten Kurs. */
 @media (max-width: 600px) { .sec-price-chart { overflow-x: auto; direction: rtl; } .sec-price-chart > * { direction: ltr; } .sec-price-chart > svg { min-width: 760px; } }
@@ -1456,3 +1446,11 @@ html:not(.js) .import-view .js-only { display: none; }
 .db-day { margin: 2px 0 8px; font-size: var(--type-2); color: var(--text-2); }
 .db-day small { display: block; color: var(--text-3); }
 .db-day .tone-positive { color: var(--pos); } .db-day .tone-negative { color: var(--neg); }
+
+/* Banken am Handy: Konto und Art links, Bestand rechts (V10-409) */
+@media (max-width: 760px) {
+  .holdings.bank-accounts tbody tr.row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+  .bank-accounts td::before { display: none !important; }
+  .bank-accounts td[data-label="Art"] { grid-area: 2 / 1; padding-left: 62px !important; color: var(--text-3); font-size: var(--type-2); }
+  .bank-accounts td[data-label="Bestand"] { grid-area: 1 / 2 / span 2; align-self: center; }
+}

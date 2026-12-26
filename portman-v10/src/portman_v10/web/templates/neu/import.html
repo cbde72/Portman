@@ -87,7 +87,7 @@
       <label>Status <select class="select" name="status">{% for key, label in history_status.items() %}<option value="{{ key }}"{% if key == data.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <button class="btn">Anzeigen</button></form>
     {% if data.rows %}
-    <div class="card fee-table-wrap"><table class="fee-table" id="import-history">
+    <div class="card fee-table-wrap"><table class="fee-table" id="import-history" data-no-sort>
       <thead><tr><th>Datum</th><th>Beleg</th><th class="num">Vorgänge</th><th></th></tr></thead>
       <tbody>{% for row in data.rows %}<tr><td>{{ row.when }}</td><td><a href="{{ row.url }}">{{ row.name }}</a>{% if row.more %}<span class="sub">und {{ row.more }} weitere</span>{% endif %}</td><td class="num">{{ row.count }}</td>
         <td class="num">{% if data.status == "committed" %}<form method="post" action="{{ url_for('preview_rollback_route') }}">{{ token() }}<input type="hidden" name="import_id" value="{{ row.import_id }}"><button class="btn" title="Zeigt zuerst, was entfernt wird">Zurücknehmen</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>

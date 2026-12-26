@@ -1,6 +1,6 @@
 // Neue Oberfläche Portman (Anwendungsrahmen, 4. Dezember 2026): nur Bedienkomfort. Ohne dieses Skript bleiben alle
 // Funktionen als normale Links und Formulare erreichbar. Keine Rechnung mit Beträgen: Sortierung vergleicht exakte
-// Dezimal- und Bruchwerte aus data-sort-value ohne Gleitkomma. Werte aus der Seite werden nur als Text eingesetzt.
+// Dezimal- und Bruchwerte aus data-sort-value oder dem angezeigten Text ohne Gleitkomma. Werte aus der Seite werden nur als Text eingesetzt.
 (() => {
   'use strict';
   const root = document.documentElement;
@@ -69,7 +69,7 @@
   };
 
   // Spaltensortierung: exakter Dezimalvergleich, Gruppen (Aktien vor ETF/Sonstigen) bleiben, unbekannt am Ende.
-  // Die gewählte Sortierung gilt beim Blättern weiter (Sitzungsspeicher).
+  // Die gewählte Sortierung gilt beim Blättern je Tabelle weiter (Sitzungsspeicher).
   const isDecimal = (value) => /^[+-]?\d+(\.\d+)?$/.test(value);
   const isRational = (value) => /^[+-]?\d+\/\d+$/.test(value);
   const asFraction = (value) => {
@@ -90,16 +90,43 @@
     const rightProduct = right.numerator * left.denominator;
     return leftProduct === rightProduct ? 0 : (leftProduct < rightProduct ? -1 : 1);
   };
-  const SORT_KEY = 'v10-neu-sort';
+  // Sortierwert einer Zelle: data-sort-value des Servers, sonst der sichtbare Hauptwert (ohne Unterzeilen und Marken) in
+  // deutscher Schreibweise. Betrag, Prozent und Datum werden zu exaktem Dezimaltext, unbekannt zu ''.
+  const MONTHS = ['januar', 'februar', 'märz', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'dezember'];
+  const SECONDARY = '.sub, .fee-meta, .pill, .chip, .visually-hidden, .fill-link, [aria-hidden="true"], [role="tooltip"], sup, small, form, details, select, button';
+  const pad = (value, length = 2) => String(value).padStart(length, '0');
+  const parseText = (raw) => {
+    const text = raw.replace(/\s+/g, ' ').trim();
+    if (['', '–', '-', '…', 'unbekannt', 'keine angabe', 'nicht belegt'].includes(text.toLowerCase())) return '';
+    let match = text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})(?!\d)(?:,? (\d{2}):(\d{2}))?/);
+    if (match) return `${match[3].length === 2 ? '20' + match[3] : match[3]}${pad(match[2])}${pad(match[1])}.${match[4] || '00'}${match[5] || '00'}`;
+    match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+    if (match) return `${match[1]}${match[2]}${match[3]}.${match[4] || '00'}${match[5] || '00'}`;
+    match = text.match(/^(?:(\d{1,2})\. )?([A-Za-zä]+)(?: (\d{4}))?$/);
+    if (match && MONTHS.includes(match[2].toLowerCase())) return `${match[3] || '0'}${pad(MONTHS.indexOf(match[2].toLowerCase()) + 1)}${pad(match[1] || 0)}`;
+    match = text.replace(/^(?:≈|ø|höchstens|mind\.|ca\.)\s*/i, '').replace(/^↓\s*/, '-').replace(/^↑\s*/, '').replace(/^[−–](?=\s?\d)/, '-')
+      .match(/^([+-]?)\s?(\d{1,3}(?:\.\d{3})+|\d+)(?:([,.])(\d+))?(?=$|[\s%€$*])/);
+    return match ? `${match[1]}${match[2].replaceAll('.', '')}${match[4] ? '.' + match[4] : ''}` : text;
+  };
+  const sortValue = (cell) => {
+    if (cell.dataset.sortValue !== undefined) return cell.dataset.sortValue.trim();
+    const input = cell.querySelector('input:not([type="hidden"]):not([type="radio"])');
+    if (input) return input.type === 'checkbox' ? (input.checked ? '1' : '0') : parseText(input.value);
+    const copy = cell.cloneNode(true);
+    $$(SECONDARY, copy).forEach((part) => part.remove());
+    if (copy.textContent.trim()) return parseText(copy.textContent);
+    return cell.querySelector('form, select, button') ? '' : parseText(cell.textContent);
+  };
+  const dataRows = (table) => [...table.tBodies[0].rows].filter((row) => row.dataset.groupHead === undefined);
   const sortTable = (table, column, direction) => {
     const body = table.tBodies[0];
     const headers = [...table.tHead.rows[0].cells];
-    headers.forEach((other) => other.setAttribute('aria-sort', 'none'));
-    headers[column].setAttribute('aria-sort', direction);
-    const rows = $$('tr.row', body).map((row) => ({ row, key: (row.cells[column].dataset.sortValue || '').trim() }));
+    headers.forEach((other) => { if (other.dataset.sortInitial) other.setAttribute('aria-sort', direction ? 'none' : other.dataset.sortInitial); });
+    if (direction) headers[column].setAttribute('aria-sort', direction);
+    const rows = dataRows(table).map((row) => ({ row, key: direction ? sortValue(row.cells[column]) : '' }));
     const known = rows.filter((item) => item.key !== '');
     const numeric = known.length > 0 && known.every((item) => isDecimal(item.key) || isRational(item.key));
-    const sign = direction === 'ascending' ? 1 : -1;
+    const sign = direction === 'descending' ? -1 : 1;
     rows.sort((left, right) => {
       const group = (left.row.dataset.group || '').localeCompare(right.row.dataset.group || '');
       if (group) return group;
@@ -109,35 +136,61 @@
       return sign * result || (left.row.dataset.sortIndex - right.row.dataset.sortIndex);
     });
     for (const item of rows) {
-      const head = body.querySelector(`tr[data-group-head][data-group="${item.row.dataset.group}"]`);
+      const head = item.row.dataset.group === undefined ? null : body.querySelector(`tr[data-group-head][data-group="${item.row.dataset.group}"]`);
       body.append(...(head && !head.dataset.placed ? [head] : []), item.row);
       if (head) head.dataset.placed = '1';
     }
     $$('tr[data-group-head]', body).forEach((head) => { delete head.dataset.placed; });
   };
+  // Alle Listen mit einfachem Kopf sind sortierbar. Ausgenommen: data-no-sort (Rechenwege, Raster, Kurvenpunkte, seitenweise Listen), verbundene
+  // Zellen, mehrere Abschnitte und weniger als zwei Zeilen. Gemerkt wird je Seite und Tabelle die Spaltenüberschrift.
+  const isSortable = (table) => {
+    if (table.dataset.noSort !== undefined || !table.tHead || table.tHead.rows.length !== 1 || table.tBodies.length !== 1) return false;
+    const headers = [...table.tHead.rows[0].cells], rows = dataRows(table);
+    return rows.length > 1 && [...headers, ...rows.flatMap((row) => [...row.cells])].every((cell) => cell.colSpan === 1 && cell.rowSpan === 1)
+      && rows.every((row) => row.cells.length === headers.length);
+  };
   const enhanceTables = (scope) => {
-    for (const table of $$('table[data-sortable]', scope)) {
-      if (table.dataset.sortReady) continue;
+    for (const table of $$('table', scope)) {
+      if (table.dataset.sortReady || !isSortable(table)) continue;
       table.dataset.sortReady = '1';
-      $$('tr.row', table.tBodies[0]).forEach((row, index) => { row.dataset.sortIndex = index; });
+      const rows = dataRows(table);
+      rows.forEach((row, index) => { row.dataset.sortIndex = index; });
       const headers = [...table.tHead.rows[0].cells];
+      const labels = headers.map((header) => {
+        const copy = header.cloneNode(true);
+        $$('[aria-hidden="true"], [role="tooltip"], .visually-hidden', copy).forEach((part) => part.remove());
+        return copy.textContent.replace(/\s+/g, ' ').trim();
+      });
+      const key = `v10-neu-sort:${location.pathname}#${table.id || table.getAttribute('aria-label') || labels.join('|')}`;
       headers.forEach((header, column) => {
+        if (!labels[column] || header.querySelector('a, button, input, select, details') || rows.every((row) => sortValue(row.cells[column]) === '')) return;
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'sort-header';
-        button.title = `Nach „${header.textContent.trim()}“ sortieren`;
-        button.append(...header.childNodes);
+        button.title = `${header.title ? header.title + ' – ' : ''}Nach „${labels[column]}“ sortieren`;
+        // Überschriften mit eigener Erklärung (Fokusziel) bleiben stehen; der Knopf kommt dahinter.
+        if (header.querySelector('[tabindex]')) button.setAttribute('aria-label', button.title);
+        else button.append(...header.childNodes);
         header.append(button);
-        header.setAttribute('aria-sort', 'none');
+        header.dataset.sortInitial = header.getAttribute('aria-sort') || 'none';
+        header.setAttribute('aria-sort', header.dataset.sortInitial);
         button.addEventListener('click', () => {
-          const direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+          // Aufsteigend → absteigend → ursprüngliche Reihenfolge
+          const active = table.dataset.sortColumn === String(column) ? header.getAttribute('aria-sort') : '';
+          const direction = active === 'ascending' ? 'descending' : active === 'descending' ? null : 'ascending';
           sortTable(table, column, direction);
-          store(sessionStorage, SORT_KEY, JSON.stringify({ column, direction }));
+          if (direction) table.dataset.sortColumn = column; else delete table.dataset.sortColumn;
+          store(sessionStorage, key, direction ? JSON.stringify({ label: labels[column], direction }) : null);
         });
       });
       try {
-        const saved = JSON.parse(store(sessionStorage, SORT_KEY) || 'null');
-        if (saved && headers[saved.column]) sortTable(table, saved.column, saved.direction === 'descending' ? 'descending' : 'ascending');
+        const saved = JSON.parse(store(sessionStorage, key) || 'null');
+        const column = saved ? labels.indexOf(saved.label) : -1;
+        if (column >= 0 && headers[column].dataset.sortInitial) {
+          sortTable(table, column, saved.direction === 'descending' ? 'descending' : 'ascending');
+          table.dataset.sortColumn = column;
+        }
       } catch (_) { /* ohne gespeicherte Sortierung: Serverreihenfolge */ }
     }
   };

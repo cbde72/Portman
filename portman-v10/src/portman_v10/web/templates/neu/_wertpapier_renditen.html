@@ -8,7 +8,7 @@
      href="{{ url_for('neu_analysis_page', tab='wertpapiere', date=as_of_input, depot=selected_depot or none, q=query or none, sold=none if include_sold else '1') }}"><span class="switch-knob" aria-hidden="true"></span>Verkaufte einblenden ({{ returns_table.sold_count }})</a>
 </div>
 {% if returns_table.rows %}
-<div class="card fee-table-wrap"><table class="fee-table security-returns" id="an-security-returns" data-sortable>
+<div class="card fee-table-wrap"><table class="fee-table security-returns" id="an-security-returns">
   <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num" title="Zeitgewichtete Rendite: misst das Wertpapier selbst, unabhängig von Zeitpunkt und Höhe deiner Käufe">TTWROR</th><th scope="col" class="num" title="TTWROR umgerechnet auf ein Jahr; erst ab einem Jahr Haltedauer">TTWROR p.&nbsp;a.</th><th scope="col" class="num" title="Interner Zinsfuß: misst dein eingesetztes Geld, also auch, wann du gekauft hast; erst ab einem Jahr Haltedauer">IZF p.&nbsp;a.</th><th scope="col" class="num">Dividenden</th><th scope="col" class="num">Gebühren, Steuern</th></tr></thead>
   <tbody>{% for row in returns_table.rows %}
     <tr class="row{% if row.sold %} is-sold{% endif %}">

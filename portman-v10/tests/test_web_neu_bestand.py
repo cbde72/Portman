@@ -160,7 +160,7 @@ class NeuBestandPageTests(unittest.TestCase):
         """Klick auf Spaltenkopf sortiert im Browser; Sortierwerte kommen exakt vom Server, unbekannt bleibt leer."""
         response, _core = self._get("/neu/bestand?date=2026-03-31")
         html = unescape(response.get_data(as_text=True))
-        self.assertIn('id="nb-holdings-table" data-sortable', html)
+        self.assertNotIn("data-no-sort", html, "Positionen sind sortierbar (neu.js)")
         self.assertIn('<script src="/static/js/neu.js" defer></script>', html)
         script = self.client.get("/static/js/neu.js", base_url=BASE_URL)
         self.assertIn("const enhanceTables", script.get_data(as_text=True))

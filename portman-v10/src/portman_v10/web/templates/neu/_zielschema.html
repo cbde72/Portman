@@ -10,7 +10,7 @@
 {% if s.open %}<p class="notice">Noch ohne Baustein: {% for name, amount in s.open %}{{ name }} ({{ amount }}){% if not loop.last %}, {% endif %}{% endfor %}. <a href="#an-scheme-assign">Zuordnen</a></p>{% endif %}
 <form method="post" action="{{ url_for('neu_scheme_targets_save') }}">{{ hidden() }}
   <p class="drift-actions"><button type="button" class="btn" id="an-scheme-all" hidden>Alle zuklappen</button></p>
-  <div class="card fee-table-wrap"><table class="fee-table scheme-table" id="an-scheme">
+  <div class="card fee-table-wrap"><table class="fee-table scheme-table" id="an-scheme" data-no-sort>
     <thead><tr><th scope="col">Baustein</th><th scope="col" class="num">Ziel in der Gruppe</th><th scope="col" class="num">Soll gesamt</th><th scope="col" class="num">Ist gesamt</th><th scope="col" class="num">Abweichung in %-Pkt.</th><th scope="col" class="num">Ist in €</th><th scope="col" class="num">Über / unter Soll</th></tr></thead>
     <tbody>{% for row in s.rows %}<tr class="scheme-level-{{ row.level }}{% if not row.leaf %} scheme-group{% endif %}" data-key="{{ row.key }}" data-parent="{{ row.parent }}">
       <th scope="row">{% if not row.leaf %}<button type="button" class="scheme-toggle" aria-expanded="true" aria-label="{{ row.label }} auf- oder zuklappen" hidden></button>{% endif %}{{ row.label }}{% if row.names %}<details><summary>{{ row.names | length }} {{ "Wertpapier" if row.names | length == 1 else "Wertpapiere" }}</summary><small>{{ row.names | join(", ") }}</small></details>{% endif %}</th>
@@ -28,7 +28,7 @@
     <label>Betrag in € <input class="drift-input" type="text" inputmode="decimal" name="neu" value="{{ s.money.text }}" autocomplete="off"></label><button type="submit" class="btn btn-primary">Verteilen</button>
   </form>
   {% if s.money.error %}<p class="alert" role="alert">{{ s.money.error }}</p>{% endif %}
-  {% if s.money.rows %}<div class="card fee-table-wrap"><table class="fee-table" id="an-scheme-money-table">
+  {% if s.money.rows %}<div class="card fee-table-wrap"><table class="fee-table" id="an-scheme-money-table" data-no-sort>
     <thead><tr><th scope="col">Baustein</th><th scope="col" class="num">Heute</th><th scope="col" class="num">Davon hierhin</th><th scope="col" class="num">Anteil danach</th><th scope="col" class="num">Soll</th></tr></thead>
     <tbody>{% for row in s.money.rows %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num"><strong>{{ row.share }}</strong></td><td class="num">{{ row.after }}</td><td class="num">{{ row.target }}</td></tr>{% endfor %}</tbody>
   </table></div>{% endif %}

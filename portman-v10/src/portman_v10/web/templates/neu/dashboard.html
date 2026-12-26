@@ -227,7 +227,7 @@
       {% if m %}
       {% macro pill(view, note=None) %}{% if view %}<span class="db-pill tone-{{ view.tone }}">{% if view.tone == 'positive' %}↑ {% elif view.tone == 'negative' %}↓ {% endif %}{{ view.text.lstrip('+-−') }}&nbsp;%</span>{% else %}<span class="db-pill" title="{{ note or 'nicht bestimmbar' }}">–</span>{% endif %}{% endmacro %}
       {% macro tip(label, text) %}<span class="db-tip" tabindex="0">{{ label }}<span class="db-tip-icon" aria-hidden="true">i</span><span class="db-tip-text" role="tooltip">{{ text }}</span></span>{% endmacro %}
-      <table class="db-returns-table">
+      <table class="db-returns-table" data-no-sort>
         <thead><tr><th scope="col" class="db-returns-since">seit {{ m.since }}</th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Rendite</span></th></tr></thead>
         <tbody>
           <tr><th scope="row">{{ tip("Portfoliowert", "Depotwert am Stichtag laut Monatsrechnung (Kurswerte aller bewerteten Positionen).") }}</th><td class="num">{{ m.end_value.text if m.end_value else '–' }}</td><td></td></tr>
@@ -244,7 +244,7 @@
       {% if dash.profit %}{% set p = dash.profit %}
       {% macro profit_row(label, text, item, strong=False) %}<tr{% if strong %} class="db-returns-sum"{% endif %}><th scope="row">{{ tip(label, text) }}</th><td class="num tone-{{ item.tone }}">{{ item.amount.text if item.amount else '–' }}{% if item.amount and not item.complete %}<sup title="Unvollständig: nicht alle Vorgänge bewertet">*</sup>{% endif %}</td><td class="pill-cell">{% if item.ratio %}{{ pill(item.ratio) }}{% endif %}</td></tr>{% endmacro %}
       <details class="db-returns-fold" id="db-profit-fold"><summary>Gewinn{% if p.since %} seit {{ p.since }}{% endif %}</summary>
-      <table class="db-returns-table db-returns-profit" id="db-returns-profit">
+      <table class="db-returns-table db-returns-profit" id="db-returns-profit" data-no-sort>
         <thead><tr><th scope="col"><span class="visually-hidden">Bestandteil</span></th><th scope="col" class="num">in EUR</th><th scope="col"><span class="visually-hidden">Quote</span></th></tr></thead>
         <tbody>
           {{ profit_row("Kursgewinn", "Nicht realisierter Kursgewinn der gehaltenen Wertpapiere; Prozent auf deren Einstand" ~ (" (Wert zu Beginn des Zeitraums oder späterer Kaufwert)." if period_start else "."), p.capital_gains) }}
