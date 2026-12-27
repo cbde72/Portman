@@ -2717,8 +2717,20 @@ def create_app(
             except (ApplicationError, sqlite3.Error, AttributeError):
                 pass
         counts["nav_booking_count"] = booking_count()
+        counts["course_server_url"] = course_server_url()
         counts["status_dates"] = status_dates                # erst die Statuszeile von /neu/ liest die Datenbank
         return counts
+
+    def course_server_url() -> str:
+        """Startseite des eingerichteten Kursservers für die Statuszeile; leer ohne brauchbare Adresse."""
+        value = os.environ.get("PORTMAN_V10_DATASERVER_URL", "").strip() or os.environ.get("PORTMAN_V10_FX_API_URL", "").strip()
+        try:
+            parsed = urlsplit(value)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or "@" in parsed.netloc:
+                return ""
+        except ValueError:
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/').removesuffix('/api/v1')}/"
 
     def status_dates() -> dict:
         """V10-396: letzter Import und letzte eigene Änderung als Text; ohne lesbaren Wert fehlt der Eintrag."""

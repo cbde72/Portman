@@ -105,6 +105,7 @@
       {% block status %}{% endblock %}
       <span class="hide-small" title="Programmstand: Branch {{ branch }}, Commit {{ commit }}">{{ commit }}</span>
       {% if not classic_mode %}<a class="classic-link" href="{{ classic_url or url_for('overview_page') }}" target="_blank" rel="noopener" title="Dieselbe Ansicht in der bisherigen Oberfläche (neuer Tab)">Alte Oberfläche</a>{% endif %}
+      {% if course_server_url %}<a class="classic-link" href="{{ course_server_url }}" target="_blank" rel="noopener" title="Startseite des Kursservers (neuer Tab, nur im Heimnetz erreichbar)">Kursserver</a>{% endif %}
       <span class="load-state" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="load-text">aktuell</span></span>
     </footer>
   </div>

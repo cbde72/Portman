@@ -2,9 +2,11 @@
 from contextlib import closing
 from datetime import UTC, datetime
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from portman_v10.application.fake_service import FakeService
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -59,6 +61,25 @@ class LastImportTests(unittest.TestCase):
                 self.assertEqual(workflow.get_last_change()[1], "Kurs")
             finally:
                 workflow.close()
+
+    def test_footer_links_the_configured_course_server(self):
+        """V10-418: Link neben „Alte Oberfläche“ aus der eingerichteten Adresse, sonst keiner."""
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        workflow = ImportWorkflow(SQLiteStore(Path(folder.name) / "v10.sqlite"), Path(folder.name))
+        self.addCleanup(workflow.close)
+        client = create_app(workflow).test_client()
+        for data_server, fx_api, expected in (("http://kurse.example:8765", "", "http://kurse.example:8765/"),
+                                              ("", "http://kurse.example:8765/api/v1", "http://kurse.example:8765/"),
+                                              ("", "", None), ("javascript:alert(1)", "", None), ("http://name:geheim@kurse.example", "", None)):
+            with self.subTest(data_server or fx_api), patch.dict(os.environ, {"PORTMAN_V10_DATASERVER_URL": data_server, "PORTMAN_V10_FX_API_URL": fx_api}):
+                text = client.get("/neu/import", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+                footer = text[text.index('class="statusbar"'):]
+                self.assertIn("Alte Oberfläche</a>", footer)
+                if expected:
+                    self.assertRegex(footer, rf'Alte Oberfläche</a>\s*<a class="classic-link" href="{expected}"[^>]*>Kursserver</a>')
+                else:
+                    self.assertNotIn(">Kursserver</a>", footer)
 
     def test_fake_service_without_imports(self):
         self.assertIsNone(FakeService().get_last_import_at())
