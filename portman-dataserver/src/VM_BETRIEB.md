@@ -93,6 +93,33 @@ Den Schlüssel nicht in das Image, Compose-Manifest oder Repository schreiben.
 - **Reihenfolge:** zuerst Portman V10 auf PC und Portman-Server aktualisieren, danach den Datenserver. Ein älteres Portman zeigt sonst bei der X-Ray-Analyse einen Fehler; ein neues Portman arbeitet auch mit dem alten Datenserver.
 - Ein unerwarteter Fehler beendet die Hintergrundabrufe nicht mehr. Ein einzelner Anbieterabruf wird nach drei Stunden abgebrochen, danach folgt der nächste Anbieter.
 
+## Aktualisieren mit einem Befehl
+
+Nach der einmaligen Einrichtung genügt auf dem Kursserver als `root`:
+
+    kursserver-aktualisieren
+
+Der Befehl holt den Stand von `main` mit einem eigenen Leseschlüssel von GitHub, baut den Container neu, startet ihn und wartet, bis der Kursserver antwortet. WinSCP und ein Kennwort für die Übertragung sind dafür nicht nötig.
+
+- Geändert werden nur Programmdateien aus dem Repository. `.env`, `data/`, `logs/` und eigene Dateien bleiben unberührt. Von Hand geänderte Programmdateien, auch `compose.yaml`, werden ersetzt.
+- Während des Bauens läuft der bisherige Container weiter. Schlägt ein Schritt fehl, setzt der Befehl das vorherige Programm wieder ein (`/opt/portman-dataserver/programm-vorher.tar.gz`).
+- Bei Netzaussetzern versucht er es rund eine Minute lang erneut. Ohne GitHub ändert sich nichts.
+- Hat sich nur Portman V10 geändert, wird nichts neu gebaut.
+
+**Einmalig einrichten** (als `root` auf dem Kursserver):
+
+    apt-get install -y git openssh-client
+    install -d -m 700 /root/.ssh
+    echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> /root/.ssh/known_hosts
+    ssh-keygen -q -t ed25519 -N '' -C portman-kursserver -f /root/.ssh/portman_github
+    cat /root/.ssh/portman_github.pub
+
+Die angezeigte Zeile bei GitHub im Repository unter „Settings → Deploy keys“ eintragen, **ohne** Schreibrecht. Die Datei `portman_github` ohne `.pub` bleibt geheim auf dem Kursserver. Danach:
+
+    git clone --filter=blob:none --sparse -c core.sshCommand="ssh -i /root/.ssh/portman_github -o IdentitiesOnly=yes" git@github.com:cbde72/Portman.git /opt/portman-dataserver/repo
+    git -C /opt/portman-dataserver/repo sparse-checkout set portman-dataserver
+    bash /opt/portman-dataserver/repo/portman-dataserver/scripts/aktualisieren.sh
+
 ## Start und Zugriff
 
     cd /opt/portman-dataserver/src
