@@ -66,7 +66,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
 
     def test_classic_navigation_has_eight_areas_and_switches_in_new_tab(self):
         for path, target in (("/", "/neu"), ("/overview", "/neu"), ("/performance", "/neu/analyse?tab=rendite"),
-                             ("/tax", "/neu/analyse?tab=steuern"), ("/depots", "/neu/banken")):
+                             ("/tax", "/neu/analyse?tab=steuern"), ("/depots", "/neu/banken"), ("/accounts", "/neu/banken")):
             with self.subTest(path=path):
                 html = self.client.get(path, base_url=BASE_URL).get_data(as_text=True)
                 nav = html[html.index('<nav class="app-nav"'):html.index("</nav>")]
@@ -81,13 +81,13 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
     def test_classic_tabs_keep_functions_and_date_across_shared_pages(self):
         for path, group, labels in (
             ("/", "Import", ("Import", "Importe", "Belege")),
-            ("/overview?date=2026-03-31&step=week", "Vermögen", ("Übersicht", "Banken", "Depots", "Bestände", "Bestandsabgleich")),
+            ("/overview?date=2026-03-31&step=week", "Vermögen", ("Übersicht", "Depots", "Bestände", "Bestandsabgleich")),
             ("/performance", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne")),
             ("/transactions", "Buchungen", ("Buchungen", "Überträge", "Offene Stückzahlen", "Kategorien")),
             ("/accounts", "Stammdaten", ("Konten &amp; Depots", "Wertpapiere")),
             ("/neu/onlineabruf?oberflaeche=klassisch", "Marktdaten", ("Onlineabruf", "Kurscache")),
             ("/neu/kurscache?oberflaeche=klassisch", "Marktdaten", ("Onlineabruf", "Kurscache")),
-            ("/neu/abgleich?oberflaeche=klassisch", "Vermögen", ("Übersicht", "Banken", "Depots", "Bestände", "Bestandsabgleich")),
+            ("/neu/abgleich?oberflaeche=klassisch", "Vermögen", ("Übersicht", "Depots", "Bestände", "Bestandsabgleich")),
         ):
             with self.subTest(path=path):
                 response = self.client.get(path, base_url=BASE_URL)
@@ -95,14 +95,12 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
                 html = response.get_data(as_text=True)
                 tabs = html[html.index(f'aria-label="Reiter {group}"'):html.index("</nav>", html.index(f'aria-label="Reiter {group}"'))]
                 self.assertEqual(tuple(re.findall(r'<a href="[^"]+"[^>]*>([^<]+)</a>', tabs)), labels)
-        html = self.client.get("/neu/banken?date=2026-03-31&step=week&oberflaeche=klassisch", base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn('class="rail classic-rail"', html)
+        html = self.client.get("/neu/abgleich?date=2026-03-31&step=week&oberflaeche=klassisch", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn('aria-label="Reiter Vermögen"', html)
         self.assertIn('href="/overview?date=2026-03-31&amp;step=week"', html)
-        self.assertIn('name="oberflaeche" value="klassisch"', html)
-        moved = self.client.get("/neu/banken?date=2026-03-31&step=week&move=previous&oberflaeche=klassisch",
-                                base_url=BASE_URL, headers={"HX-Request": "true", "HX-Target": "institutions-view"})
-        self.assertIn("oberflaeche=klassisch", moved.headers["HX-Push-Url"])
+        # V10-422: „Banken“ ist in der bisherigen Oberfläche Teil von „Konten & Depots“; alte Lesezeichen führen dorthin.
+        moved = self.client.get("/neu/banken?date=2026-03-31&step=week&move=previous&oberflaeche=klassisch", base_url=BASE_URL)
+        self.assertEqual((moved.status_code, moved.headers["Location"]), (302, "/accounts?date=2026-03-24&step=week"))
         normal = self.client.get("/neu/banken", base_url=BASE_URL).get_data(as_text=True)
         self.assertNotIn("classic-tabs", normal)
         self.assertNotIn("classic-rail", normal)

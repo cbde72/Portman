@@ -231,7 +231,7 @@ def account_groups(rows) -> tuple[dict, ...]:
     for row in rows:
         bank = row["institution"]
         key = "" if bank == "Unbekannt" else bank.casefold()
-        group = groups.setdefault(key, {"bank": "Ohne Bank" if not key else bank, "rows": [], "active": 0})
+        group = groups.setdefault(key, {"key": key, "bank": "Ohne Bank" if not key else bank, "rows": [], "active": 0})
         group["rows"].append(row)
         group["active"] += 1 if row["active"] else 0
     return tuple({**group, "rows": tuple(group["rows"]), "anchor": f"bank-{index}"}

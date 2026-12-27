@@ -5,8 +5,9 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput, OpeningBalanceInput, Search
+from portman_v10.application.contracts import AccountIdentifier, AccountInput, BalanceLine, InstrumentInput, OpeningBalanceInput, Overview, Search
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -315,7 +316,7 @@ class WebAccountTests(unittest.TestCase):
             self.assertEqual(self._post(**fields).status_code, 303)
         html = unescape(self.client.get("/accounts", base_url=BASE_URL).get_data(as_text=True))
         listing = html[html.index('id="account-list"'):html.index('id="new-account"')]
-        summaries = re.findall(r"<summary><strong>([^<]+)</strong> · (\d+) Kont", listing)
+        summaries = re.findall(r'<span class="bank-title"><strong>([^<]+)</strong> · (\d+) Kont', listing)
         self.assertEqual(summaries, [("Bank B", "2"), ("comdirect", "2"), ("Ohne Bank", "1")],
                          "alphabetisch, Groß-/Kleinschreibung zusammengefasst, ohne Bank zuletzt")
         self.assertEqual(listing.count('<details class="bank-group"'), 3)
@@ -324,6 +325,46 @@ class WebAccountTests(unittest.TestCase):
         self.assertIn(">comdirect Giro</a>", comdirect)
         self.assertIn(">comdirect Depot</a>", comdirect)
         self.assertNotIn("Tagesgeld B", comdirect)
+
+    def test_bank_totals_balances_and_date_are_part_of_the_account_page(self):
+        """V10-422: Inhalt der Seite „Banken“ in „Konten & Depots“."""
+        giro = self.store.save_account(AccountInput("Giro A", "cash", "checking", "Bank A", "EUR"), None)
+        savings = self.store.save_account(AccountInput("Tagesgeld A", "cash", "savings", "Bank A", "EUR"), None)
+        old = self.store.save_account(AccountInput("Altkonto", "cash", "checking", "Bank C", "EUR"), None)
+        self.store.deactivate_account(old.account_id, old.revision)
+        self.store.set_account_total_inclusion(savings.account_id, savings.revision, False)
+        days = []
+
+        def overview(as_of, account_ids=(), **_kwargs):
+            days.append(as_of)
+            return Overview(as_of, 9, (BalanceLine(giro.account_id, ExactValue("1234.5"), "EUR", None, "complete"),
+                                       BalanceLine(savings.account_id, ExactValue("-10"), "EUR", None, "complete")))
+        with patch.object(SQLiteStore, "get_overview", side_effect=overview):
+            response = self.client.get("/accounts?date=2026-03-31&step=week", base_url=BASE_URL)
+        self.assertEqual(response.status_code, 200)
+        html = unescape(response.get_data(as_text=True))
+        self.assertIn(date(2026, 3, 31), days)
+        summary = html[html.index('id="account-summary"'):html.index("</section>")]
+        self.assertIn('name="date" value="2026-03-31"', summary)
+        self.assertIn('<option value="week" selected>', summary)
+        self.assertEqual(summary.count("1.234,50\xa0€"), 2, "Gesamtvermögen und Cash ohne das ausgenommene Konto")
+        listing = html[html.index('id="account-list"'):html.index('id="new-account"')]
+        head = listing[listing.index("<strong>Bank A</strong>"):listing.index("</summary>")]
+        self.assertIn("1.234,50\xa0€", head)
+        self.assertRegex(listing, rf'<a href="/transactions\?account={giro.account_id}&to=2026-03-31"[^>]*><span class="bank-sum"><span class="amount">1\.234,50')
+        self.assertRegex(listing, r'<span class="amount amount-negative">[-−]10,00')
+        closed = listing[listing.index("<strong>Bank C</strong>"):]
+        self.assertIn('title="Kein aktives Konto">–', closed)
+        self.assertIn('title="Deaktivierte Konten zählen nicht mit">–', closed)
+
+        moved = self.client.get("/accounts?date=2026-03-31&step=week&move=previous", base_url=BASE_URL)
+        self.assertEqual((moved.status_code, moved.headers["Location"]), (302, "/accounts?date=2026-03-24&step=week"))
+        self.assertIn('role="alert"', self.client.get("/accounts?date=31.13.2026", base_url=BASE_URL).get_data(as_text=True))
+        saved = self.client.post(f"/accounts/{giro.account_id}/settings", data={
+            "_csrf_token": self._token(), "expected_revision": str(giro.revision), "setting": "dashboard_cash", "dashboard_cash": "1",
+            "date": "2026-03-31", "step": "week"}, base_url=BASE_URL, headers=SAME_ORIGIN)
+        self.assertEqual(saved.status_code, 303)
+        self.assertIn("date=2026-03-31&step=week", saved.headers["Location"], "Stichtag bleibt beim Speichern erhalten")
 
     def test_credit_card_account_requires_card_number_and_can_be_edited(self):
         missing = self._post(account_type="credit_card", name="Visa", institution="comdirect", currency="EUR")

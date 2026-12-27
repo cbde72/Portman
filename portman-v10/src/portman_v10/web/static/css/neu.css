@@ -333,6 +333,10 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 /* Statusleiste */
 .statusbar { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 5px 16px; font-size: var(--type-2); color: var(--text-3); background: var(--surface); border-top: 1px solid var(--border); }
 .classic-link { color: var(--text-2); }
+#db-hints:empty { display: none; }
+.status-hint { color: var(--accent); font-weight: 600; }
+.status-hint.is-urgent { color: var(--warn); }
+.status-hint.is-urgent::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--warn); }
 .load-state { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pos); }
 .is-loading .dot { background: var(--warn); animation: blink .6s infinite alternate; }
@@ -655,7 +659,7 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 .db-pairs dt { color: var(--text-2); } .db-pairs dd { margin: 0; font-variant-numeric: tabular-nums; }
 .db-pairs dd.tone-positive { color: var(--pos); } .db-pairs dd.tone-negative { color: var(--neg); }
 .db-head sup { color: var(--text-3); }
-.db-profile-totals { display: block; margin: 16px 28px 0; padding: 0 16px 16px; }
+.db-profile-totals { display: block; margin: 16px 28px 0; padding: 16px; }
 .db-profile-caption, .db-profile-note { margin: 0; color: var(--text-2); font-size: var(--type-2); }
 .db-profile-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; width: 100%; margin: 0; }
 .db-profile-kpi { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--type-5); font-weight: 600; letter-spacing: -.02em; }
@@ -1300,8 +1304,6 @@ footer span { min-width: 0; overflow-wrap: anywhere; }
 .goal-form .input, .goal-form .select { width: 100%; min-width: 0; box-sizing: border-box; }
 .goal-form .input { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
 .notice-urgent { border-left: 4px solid var(--warn); }
-#db-hints .notice { margin: 12px 28px 0; padding-left: 12px; }
-@media (max-width: 760px) { #db-hints .notice { margin-inline: 12px; } }
 
 /* Import (V10-389) */
 html:not(.js) .import-view .js-only { display: none; }

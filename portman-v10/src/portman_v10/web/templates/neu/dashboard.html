@@ -53,11 +53,8 @@
   </div>
   </div>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
-  <div id="db-hints" hx-get="{{ url_for('neu_everyday_count') }}" hx-trigger="load"></div>
-  {% if background_pending %}<p class="notice" role="status" id="db-background"><a href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a></p>{% endif %}
   {% if profile_totals is not none %}
-  <section class="card db-profile-totals" id="db-profile-totals" aria-labelledby="db-profile-title">
-    <header class="db-card-head"><h2 id="db-profile-title" class="db-card-tab is-active">Alle Depots</h2></header>
+  <section class="card db-profile-totals" id="db-profile-totals" aria-label="Cash-Bestand und Gesamtvermögen">
     <dl class="db-profile-kpis">
       {% for key, label in (("cash", "Cash-Bestand"), ("wealth", "Gesamtvermögen")) %}
       <div class="db-profile-kpi" id="db-profile-{{ key }}"{% if key == "cash" and profile_totals.cash_by_bank %} tabindex="0" aria-describedby="db-cash-tooltip"{% endif %}><dt>{{ label }}</dt><dd>
@@ -282,4 +279,7 @@
   <p class="note" id="db-note">{{ "Kapitalbasis = Anfangswert + Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen; Kursgewinn, Dividenden und Realisiert im ausgewählten Zeitraum." if period_start else "Investiert = Käufe − Verkäufe (Erlös) + Ein- − Auslieferungen. Kursgewinn, Dividenden und Realisiert aus der Berechnungsbrücke seit dem ersten Bestand." }} „–“: nicht belegt (nie 0); *: unvollständig.</p>
 </div>
 {% endblock %}
-{% block status %}{% if data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ data_revision }}</span>{% endif %}{% endblock %}
+{% block status %}{# Hinweise stehen in der Statuszeile statt über der obersten Kachel (V10-423). #}
+      <span id="db-hints" role="status" hx-get="{{ url_for('neu_everyday_count') }}" hx-trigger="load"></span>
+      {% if background_pending %}<a class="status-hint" id="db-background" href="{{ url_for('neu_background_page') }}">{{ background_pending }} {{ "neuer Beleg" if background_pending == 1 else "neue Belege" }} zu prüfen</a>{% endif %}
+      {% if data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ data_revision }}</span>{% endif %}{% endblock %}

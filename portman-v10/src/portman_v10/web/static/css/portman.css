@@ -355,7 +355,7 @@ form[aria-busy="true"] button { opacity: .6; cursor: progress; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 40rem) { .field, dl { grid-template-columns: 1fr; } .toolbar form { margin-left: 0; } }
 
-footer { padding: .6rem 1.25rem 1rem; color: var(--muted); font-size: .75rem; border-top: 1px solid var(--border); }
+footer { padding: .6rem 1.25rem 1rem; color: var(--muted); font-size: .75rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 
 /* ---- Komponenten des Designsystems ---- */
 /* Pille: kurze Kennzahl mit Tönung (Gewinn/Verlust, Status). */
@@ -444,13 +444,30 @@ details.total-gaps li { white-space: normal; }
 .account-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .bank-group, .account-new { margin: 0 0 .6rem; padding: .65rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
 .bank-group > summary strong { color: var(--text); font-size: 1.05rem; }
+/* Banken in der Kontenseite (V10-422): Logo, Name und Summe je Bank, darüber Stichtag und Gesamtwerte */
+.bank-group > summary { display: flex; align-items: center; gap: .65rem; list-style: none; }
+.bank-group > summary::-webkit-details-marker { display: none; }
+.bank-group > summary::before { content: "›"; flex: none; width: .7rem; color: var(--muted); font-size: 1.2rem; line-height: 1; text-align: center; transition: transform .15s; }
+.bank-group[open] > summary::before { transform: rotate(90deg); }
+.bank-title { min-width: 0; }
+.bank-total { margin-left: auto; text-align: right; color: var(--text); font-weight: 600; }
+.bank-sum { display: block; white-space: nowrap; }
+.bank-mark { border-radius: .45rem; }
+.bank-mark img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.bank-group td.amount a { color: inherit; text-decoration: none; } .bank-group td.amount a:hover { color: var(--accent-strong); text-decoration: underline; }
+.account-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 2rem; margin: 0 0 1rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.account-summary .toolbar { margin: 0; }
+.account-summary dl { display: flex; flex-wrap: wrap; gap: .4rem 2rem; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; }
+.account-summary dt { color: var(--muted); font-size: .82rem; font-weight: 500; }
+.account-summary dd { margin: 0; font-weight: 600; font-size: 1.05rem; }
+.account-summary #accounts-wealth dd { font-size: 1.2rem; }
 .account-new { margin-top: 1.25rem; }
 .account-new > summary h2 { display: inline; margin: 0; }
 .bank-group table { margin: .5rem 0 .25rem; box-shadow: none; }
-.bank-group td { vertical-align: top; } .bank-group .table-scroll { position: relative; contain: inline-size; }
+.bank-group th, .bank-group td { padding-inline: .4rem; } .bank-group td { vertical-align: top; } .bank-group .table-scroll { position: relative; contain: inline-size; }
 .bank-group td form { margin: 0; } .account-check form, .account-check label { display: block; text-align: center; }
 .bank-group td:first-child > a { font-weight: 600; }
-.account-check, .bank-group thead th:nth-child(n+6):nth-child(-n+9) { text-align: center; }
+.account-check, .bank-group thead th:nth-child(n+7):nth-child(-n+10) { text-align: center; }
 .account-identifiers > span { display: block; white-space: nowrap; color: var(--muted); font-size: .9em; }
 .account-term { display: block; font-size: .9em; color: var(--muted); white-space: nowrap; }
 .account-term.is-expired { color: var(--danger); }

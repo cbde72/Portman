@@ -140,7 +140,9 @@ class EverydayPageTests(unittest.TestCase):
         self.assertIn("Festgeld A: Laufzeit läuft in 5 Tagen aus", html)
         self.assertIn("Nicht prüfbar: Freistellungsaufträge.", html)
         self.assertIn("1 Hinweis, davon 1 dringend", self._get("/neu/ueberblick/anzahl"))
-        self.assertIn('hx-get="/neu/ueberblick/anzahl"', self._get("/neu"))
+        page = self._get("/neu")
+        self.assertIn('hx-get="/neu/ueberblick/anzahl"', page[page.index('<footer class="statusbar">'):], "Hinweise in der Statuszeile")
+        self.assertEqual(page.count('hx-get="/neu/ueberblick/anzahl"'), 1)
 
     def test_month_shows_change_and_rejects_future_and_nonsense(self):
         day = self.today - timedelta(days=1)

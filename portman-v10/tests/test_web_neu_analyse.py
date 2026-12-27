@@ -524,7 +524,8 @@ class NeuDashboardTests(NeuAnalysePageTests):
         self.assertIn('id="db-profile-wealth"', html)
         self.assertIn("Gesamtvermögen", html)
         self.assertIn("5.000,00\xa0€", html)
-        self.assertIn('<h2 id="db-profile-title" class="db-card-tab is-active">Alle Depots</h2>', html)
+        tile = html[html.index('id="db-profile-totals"'):html.index('id="db-profile-cash"')]
+        self.assertNotIn("Alle Depots", tile)
         tooltip = html[html.index('id="db-cash-tooltip"'):html.index('id="db-profile-wealth"')]
         self.assertIn('role="tooltip"', tooltip)
         self.assertIn("Bank A", tooltip)

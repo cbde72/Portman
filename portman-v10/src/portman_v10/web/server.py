@@ -2669,7 +2669,7 @@ def create_app(
 
     def classic_shared_page(endpoint):
         """Die vorhandenen Fachseiten, die auch aus der bisherigen Oberfläche aufrufbar sind."""
-        return endpoint in {"neu_institutions_page", "neu_depot_reconciliation_page",
+        return endpoint in {"neu_depot_reconciliation_page",
                             "neu_onlineabruf_page", "neu_market_cache"}
 
     @app.template_global()
@@ -2678,7 +2678,7 @@ def create_app(
         if classic_shared_page(endpoint):
             args["oberflaeche"] = "klassisch"
         if endpoint in {"overview_page", "depots_page", "depot_holdings_page", "income_page",
-                        "neu_institutions_page", "neu_depot_reconciliation_page"}:
+                        "accounts_page", "neu_depot_reconciliation_page"}:
             raw_date = request.args.get("date")
             if raw_date:
                 day, error = parse_as_of(raw_date, date.today())
@@ -4156,10 +4156,24 @@ def create_app(
         return tuple((item.account_id, f"{item.name} · {item.institution or 'ohne Bank'}") for item in accounts
                      if item.kind == "cash" and item.active and item.account_id != account_id and item.currency == source.currency)
 
+    def accounts_view_args() -> dict:
+        """Stichtag und Schritt der Kontenseite (V10-422), damit sie beim Speichern erhalten bleiben; heute = ohne Angabe."""
+        as_of, _error = parse_as_of(request.values.get("date"), date.today())
+        step = request.values.get("step")
+        return {**({"date": as_of.isoformat()} if as_of != date.today() else {}),
+                **({"step": step} if step in dict(STEPS) and step != "month" else {})}
+
     def render_accounts(*, edit_form=None, cash_form=None, depot_form=None, error=None, saved=None, deleted=None,
                         deactivation_prompt=False, closing_date=None, target_account_id=None, prompt_notice=None, open_id=None, status=200):
         accounts = all_accounts()
         rows = account_rows(accounts)
+        as_of, date_error = parse_as_of(request.values.get("date"), date.today())
+        step = request.values.get("step") if request.values.get("step") in dict(STEPS) else "month"
+        balances = institution_view(as_of, step, classic=True)
+        # Je Bankgruppe die Summen des Kerns; mehrere Einträge nur bei unterschiedlicher Schreibweise desselben Namens.
+        bank_totals = {}
+        for item in balances["institutions"]:
+            bank_totals.setdefault(item["group"], []).append(item["totals"])
         new_open = not rows or cash_form is not None or depot_form is not None
         entered_terms = workflow.list_cash_terms()
         exclude = edit_form.account_id if edit_form else None
@@ -4197,6 +4211,14 @@ def create_app(
             "accounts.html",
             rows=rows,
             groups=account_groups(rows),
+            balances=balances,
+            bank_totals=bank_totals,
+            account_balances={account["account_id"]: account for item in balances["institutions"] for account in item["accounts"]},
+            as_of=as_of.isoformat(),
+            as_of_text=neu_view.german_date(as_of),
+            step=step,
+            steps=STEPS,
+            view_args=accounts_view_args(),
             open_id=open_id,
             new_open=new_open,
             cash_terms={row["account_id"]: cash_terms_view(entered_terms.get(row["account_id"], CashTerms()), date.today())
@@ -4219,7 +4241,7 @@ def create_app(
             today=date.today().isoformat(),
             cash_form=cash_form or AccountForm("checking"),
             depot_form=depot_form or AccountForm("depot", currency=""),
-            error=error,
+            error=error or date_error or balances["error"],
             saved=saved,
             deleted=deleted,
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -5109,6 +5131,47 @@ def create_app(
         return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
+    def institution_view(as_of, step, *, classic=False):
+        """Vermögen je Bank aus dem Kern (get_wealth_by_institution), hier nur formatiert: für „Banken“ und „Konten & Depots“
+        (V10-422). ``classic`` verlinkt Depots auf die Bestände der bisherigen Oberfläche."""
+        view = {"institutions": (), "wealth": (), "cash": (), "data_revision": None, "error": None}
+        try:
+            result = workflow.get_wealth_by_institution(as_of)
+        except ApplicationError as failure:
+            return {**view, "error": failure.message}
+
+        def balance(value, currency):
+            # Nur negative Stände hervorheben; positive Bestände sind der Normalfall (wie die Übersicht).
+            money = _cent_money_view(value, currency, signed=True)
+            return neu_view.money({**money, "tone": money["tone"] if money["tone"] == "negative" else ""} if money else None)
+
+        def total_views(totals):
+            return tuple({"amount": balance(total.amount, total.currency),
+                          "currency": total.currency, "completeness": total.completeness,
+                          "unavailable_count": total.unavailable_count, "value_count": total.value_count,
+                          "calculated_count": total.calculated_count}
+                         for total in totals)
+
+        def account_view(member):
+            account = member.account
+            if account.kind == "position":
+                url = url_for("depot_holdings_page" if classic else "neu_depot_holdings_page",
+                              date=as_of.isoformat(), step=step, depot=account.account_id)
+            else:
+                url = url_for("transactions_page", account=[account.account_id], to=as_of.isoformat())
+            return {"account_id": account.account_id, "name": account.name, "kind": account.kind,
+                    "type": SUBTYPE_LABELS.get(account.subtype, account.subtype), "url": url,
+                    "values": tuple({"amount": balance(value.amount, value.currency),
+                                     "currency": value.currency, "calculated": value.calculated_count}
+                                    for value in member.values)}
+        institutions = tuple({"key": f"bank-{index}", "name": item.institution or "Ohne Bankangabe",
+                              "group": item.institution.casefold(),
+                              "accounts": tuple(account_view(member) for member in item.accounts),
+                              "totals": total_views(item.totals)}
+                             for index, item in enumerate(result.institutions, 1))
+        return {**view, "institutions": institutions, "wealth": total_views(result.wealth), "cash": total_views(result.cash),
+                "data_revision": result.data_revision}
+
     @app.get("/neu/banken")
     def neu_institutions_page():
         """Neue Oberfläche (Nutzerauftrag 7. Dezember 2026): Vermögen je Bankinstitut zum Stichtag, aufklappbar mit Konten
@@ -5121,53 +5184,22 @@ def create_app(
             step = "month"
         move = request.args.get("move")
         partial = htmx_target() == "institutions-view"
-        if move in {"previous", "next", "today"}:
-            target = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+        classic = request.args.get("oberflaeche") == "klassisch"
+        if classic or move in {"previous", "next", "today"}:
+            target = shift(as_of, step, -1 if move == "previous" else 1) if move in {"previous", "next"} else today if move == "today" else as_of
+            if classic:
+                # V10-422: In der bisherigen Oberfläche steht der Inhalt in „Konten & Depots“; alte Lesezeichen führen dorthin.
+                return redirect(url_for("accounts_page", date=target.isoformat(), step=step))
             if not partial:
                 return redirect(url_for("neu_institutions_page", date=target.isoformat(), step=step))
             as_of = target
-        institutions, wealth, cash, data_revision = (), (), (), None
-        try:
-            # Vermögen je Bank rechnet der Kern (get_wealth_by_institution); hier nur Formatierung.
-            result = workflow.get_wealth_by_institution(as_of)
-            data_revision = result.data_revision
-        except ApplicationError as failure:
-            error = error or failure.message
-        else:
-            def balance(value, currency):
-                # Nur negative Stände hervorheben; positive Bestände sind der Normalfall (wie die Übersicht).
-                view = _cent_money_view(value, currency, signed=True)
-                return neu_view.money({**view, "tone": view["tone"] if view["tone"] == "negative" else ""} if view else None)
-
-            def total_views(totals):
-                return tuple({"amount": balance(total.amount, total.currency),
-                              "currency": total.currency, "completeness": total.completeness,
-                              "unavailable_count": total.unavailable_count, "value_count": total.value_count,
-                              "calculated_count": total.calculated_count}
-                             for total in totals)
-
-            def account_view(member):
-                account = member.account
-                if account.kind == "position":
-                    url = url_for("neu_depot_holdings_page", date=as_of.isoformat(), step=step, depot=account.account_id)
-                else:
-                    url = url_for("transactions_page", account=[account.account_id], to=as_of.isoformat())
-                return {"account_id": account.account_id, "name": account.name, "kind": account.kind,
-                        "type": SUBTYPE_LABELS.get(account.subtype, account.subtype), "url": url,
-                        "values": tuple({"amount": balance(value.amount, value.currency),
-                                         "currency": value.currency, "calculated": value.calculated_count}
-                                        for value in member.values)}
-            institutions = tuple({"key": f"bank-{index}", "name": item.institution or "Ohne Bankangabe",
-                                  "accounts": tuple(account_view(member) for member in item.accounts),
-                                  "totals": total_views(item.totals)}
-                                 for index, item in enumerate(result.institutions, 1))
-            wealth, cash = total_views(result.wealth), total_views(result.cash)
+        view = institution_view(as_of, step)
         response = make_response(render_template(
             "neu/_banken_inhalt.html" if partial else "neu/banken.html",
             as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), is_today=as_of == today,
-            step=step, steps=STEPS, institutions=institutions, wealth=wealth, cash=cash, error=error,
-            open_bank=request.args.get("bank", ""), data_revision=data_revision,
-            classic_url=url_for("overview_page", date=as_of.isoformat(), step=step),
+            step=step, steps=STEPS, institutions=view["institutions"], wealth=view["wealth"], cash=view["cash"], error=error or view["error"],
+            open_bank=request.args.get("bank", ""), data_revision=view["data_revision"],
+            classic_url=url_for("accounts_page", date=as_of.isoformat(), step=step),
             nav=neu_view.NEU_NAV, active="neu_institutions_page", branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_institutions_page", date=as_of.isoformat(), step=step)
@@ -7241,6 +7273,12 @@ def create_app(
 
     @app.get("/accounts")
     def accounts_page():
+        move = request.args.get("move")
+        if move in {"previous", "next", "today"}:
+            as_of, _error = parse_as_of(request.args.get("date"), date.today())
+            step = request.args.get("step") if request.args.get("step") in dict(STEPS) else "month"
+            target = date.today() if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
+            return redirect(url_for("accounts_page", date=target.isoformat(), step=step))
         saved = None
         saved_id = request.args.get("saved")
         if saved_id:
@@ -8157,7 +8195,7 @@ def create_app(
                 active = values[-1] == "1"
                 if active:
                     updated = workflow.activate_account(account_id, expected_revision)
-                    return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}"), code=303)
+                    return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}", **accounts_view_args()), code=303)
                 if account.active:
                     return redirect(url_for("edit_account", account_id=account_id, deactivate="1") + "#deactivate-form", code=303)
                 return redirect(url_for("accounts_page"), code=303)
@@ -8166,16 +8204,16 @@ def create_app(
                 if not values or values[-1] not in {"0", "1"}:
                     raise ValueError("Einbezug in den Gesamtsaldo fehlt oder ist ungültig.")
                 updated = workflow.set_account_total_inclusion(account_id, expected_revision, values[-1] == "1")
-                return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}"), code=303)
+                return redirect(url_for("accounts_page", saved=updated.account_id, _anchor=f"konto-{account_id}", **accounts_view_args()), code=303)
             if setting == "dashboard_cash":
                 values = request.form.getlist("dashboard_cash")
                 if not values or values[-1] not in {"0", "1"}:
                     raise ValueError("Auswahl für das Dashboard fehlt oder ist ungültig.")
                 workflow.set_dashboard_cash_account(account_id, values[-1] == "1")
-                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}"), code=303)
+                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}", **accounts_view_args()), code=303)
             if setting == "cash_terms":
                 workflow.save_cash_terms({account_id: cash_terms_from_form(account_id)})
-                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}"), code=303)
+                return redirect(url_for("accounts_page", saved=account_id, _anchor=f"konto-{account_id}", **accounts_view_args()), code=303)
             raise ValueError("Unbekannte Kontoeinstellung.")
         except ValueError as error:
             return render_accounts(error=str(error), open_id=account_id, status=400)

@@ -43,7 +43,7 @@
   <aside class="app-sidebar">
     <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
     {# Wechsel zur neuen Oberfläche (Nutzerauftrag 14. Dezember 2026): immer in einem neuen Tab, wenn möglich die passende Seite. #}
-    {% set neu_targets = {"depot_holdings_page": ("neu_depot_holdings_page", {}), "depots_page": ("neu_institutions_page", {}),
+    {% set neu_targets = {"depot_holdings_page": ("neu_depot_holdings_page", {}), "depots_page": ("neu_institutions_page", {}), "accounts_page": ("neu_institutions_page", {}),
                           "performance_page": ("neu_analysis_page", {"tab": "rendite"}), "realized_gains_page": ("neu_analysis_page", {"tab": "trades"}),
                           "tax_page": ("neu_analysis_page", {"tab": "steuern"})} %}
     {% set neu_endpoint, neu_args = neu_targets.get(active, ("neu_dashboard_page", {})) %}

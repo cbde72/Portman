@@ -1,1 +1,1 @@
-{% if count %}<p class="notice{% if urgent %} notice-urgent{% endif %}" role="status"><a href="{{ url_for('neu_everyday_page') }}">{{ count }} {{ "Hinweis" if count == 1 else "Hinweise" }}{% if urgent %}, davon {{ urgent }} dringend{% endif %}</a></p>{% endif %}
+{% if count %}<a class="status-hint{% if urgent %} is-urgent{% endif %}" href="{{ url_for('neu_everyday_page') }}">{{ count }} {{ "Hinweis" if count == 1 else "Hinweise" }}{% if urgent %}, davon {{ urgent }} dringend{% endif %}</a>{% endif %}

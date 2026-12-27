@@ -8,9 +8,16 @@
   {% if saved %}<p class="notice" role="status">Gespeichert: {{ saved }}</p>{% endif %}
   {% if deleted %}<p class="notice" role="status">Gelöscht: {{ deleted }}</p>{% endif %}
 
+  {% macro money(value) -%}
+    {% if value %}<span class="amount{% if value.tone %} amount-{{ value.tone }}{% endif %}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}</span>{% else %}<span class="muted" title="nicht belegt">–</span>{% endif %}
+  {%- endmacro %}
+  {% macro totals(items) -%}
+    {% for total in items %}<span class="bank-sum">{% if total.completeness == "incomplete" %}<span class="badge badge-warn" title="{{ total.unavailable_count }} von {{ total.value_count }} Werten in {{ total.currency }} unbekannt">ohne {{ total.unavailable_count }} {{ "Wert" if total.unavailable_count == 1 else "Werte" }}</span> {% elif total.completeness == "not_reported" %}<span class="badge badge-warn" title="{{ total.unavailable_count }} {{ "Depot" if total.unavailable_count == 1 else "Depots" }} mit Bestand ohne Kurswert; deshalb nicht in der Summe">ohne {{ total.unavailable_count }} Kurswert{{ "" if total.unavailable_count == 1 else "e" }}</span> {% elif total.completeness == "unknown" %}<span class="badge badge-warn" title="Wert ohne Währung im Beleg">Währung unbekannt</span> {% endif %}{{ money(total.amount) }}</span>{% else %}<span class="muted" title="Kein Wert, der im Gesamtsaldo zählt">–</span>{% endfor %}
+  {%- endmacro %}
+  {% macro view_fields() %}{% for name, value in view_args.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}{% endmacro %}
   {% macro setting_box(row, setting, checked, label) %}
     <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}" data-submit-on-change>
-      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">{{ view_fields() }}
       <input type="hidden" name="expected_revision" value="{{ row.revision }}">
       <input type="hidden" name="setting" value="{{ setting }}">
       <input type="hidden" name="{{ setting }}" value="0">
@@ -23,7 +30,7 @@
     {% if terms.until %}<span class="account-term{% if terms.expired %} is-expired{% endif %}">bis {{ terms.until }} · {{ terms.hint }}</span>{% elif terms.since %}<span class="account-term">seit {{ terms.since }}</span>{% endif %}
     <details class="account-terms"><summary aria-label="Zinssatz und Laufzeit für {{ row.name }} {{ "ändern" if known else "eintragen" }}">{{ "ändern" if known else "eintragen" }}</summary>
       <form method="post" action="{{ url_for('account_setting', account_id=row.account_id) }}">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">{{ view_fields() }}
         <input type="hidden" name="expected_revision" value="{{ row.revision }}">
         <input type="hidden" name="setting" value="cash_terms">
         <label>Zinssatz in % p. a. <input type="text" inputmode="decimal" name="zins_{{ row.account_id }}" value="{{ terms.rate or "" }}" placeholder="z. B. 2,50" autocomplete="off"></label>
@@ -34,11 +41,13 @@
   {% endmacro %}
   {% macro account_table(items) %}
     <div class="table-scroll"><table>
-      <thead><tr><th>Konto</th><th>Typ</th><th>Kennungen</th><th>Referenzkonto</th><th>Zinssatz und Laufzeit</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Im Dashboard</th><th>Revision</th><th><span class="visually-hidden">Bearbeiten</span></th></tr></thead>
+      <thead><tr><th>Konto</th><th class="amount">Bestand</th><th>Typ</th><th>Kennungen</th><th>Referenzkonto</th><th>Zinssatz und Laufzeit</th><th>Aktiv</th><th>Im Gesamtsaldo</th><th>Im Dashboard</th><th>Revision</th><th><span class="visually-hidden">Bearbeiten</span></th></tr></thead>
       <tbody>
         {% for row in items %}
           <tr id="konto-{{ row.account_id }}"{% if not row.active %} class="inactive"{% endif %}>
             <td><a href="{{ url_for('account_detail', account_id=row.account_id) }}">{{ row.name }}</a>{% if row.is_cash %} <small class="muted">{{ row.currency }}</small>{% endif %}{% if saved and row.account_id == open_id %} <span class="badge badge-ok">gespeichert</span>{% endif %}</td>
+            {% set held = account_balances.get(row.account_id) %}
+            <td class="amount">{% if held and held["values"] %}<a href="{{ held.url }}" title="{{ "Buchungen" if row.is_cash else "Bestände" }} zum {{ as_of_text }}">{% for value in held["values"] %}<span class="bank-sum">{{ money(value.amount) }}</span>{% endfor %}</a>{% elif held %}<span class="muted" title="kein Bestand am Stichtag">kein Bestand</span>{% else %}<span class="muted" title="{{ "Nicht verfügbar" if row.active else "Deaktivierte Konten zählen nicht mit" }}">–</span>{% endif %}</td>
             <td>{{ row.type }}</td>
             <td class="account-identifiers">{% for value in row.identifiers %}<span title="{{ value }}">{{ value.rsplit(" (", 1)[0] }}</span>{% else %}–{% endfor %}</td>
             <td>{{ row.reference }}</td>
@@ -54,14 +63,35 @@
     </table></div>
   {% endmacro %}
 
+  {% if rows %}
+  <section class="account-summary" id="account-summary" aria-label="Vermögen am {{ as_of_text }}">
+    <form method="get" action="{{ url_for('accounts_page') }}" class="toolbar holdings-toolbar" id="accounts-date-form" data-as-of-keys>
+      <label for="accounts-date">Stichtag</label>
+      <input id="accounts-date" type="date" name="date" value="{{ as_of }}" required>
+      <label for="accounts-step">Schritt</label>
+      <select id="accounts-step" name="step">{% for key, label in steps %}<option value="{{ key }}"{% if step == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <button type="submit" name="move" value="previous" class="icon-button as-of-previous" aria-label="Einen Schritt zurück" title="Einen Schritt zurück (Pfeiltaste links)">‹</button>
+      <button type="submit" name="move" value="next" class="icon-button as-of-next" aria-label="Einen Schritt vor" title="Einen Schritt vor (Pfeiltaste rechts)">›</button>
+      <button type="submit" name="move" value="today" class="small-button">Heute</button>
+      <button type="submit" class="small-button">Anzeigen</button>
+    </form>
+    <dl>
+      <div id="accounts-wealth"><dt>Gesamtvermögen</dt><dd>{{ totals(balances.wealth) }}</dd></div>
+      <div id="accounts-cash"><dt>Cash-Bestand</dt><dd>{{ totals(balances.cash) }}</dd></div>
+      <div><dt>Stand</dt><dd>{{ as_of_text }}</dd></div>
+    </dl>
+  </section>
+  {% endif %}
+
   <div class="account-head"><h2>Vorhandene Konten</h2>{% if rows %}<button type="button" class="secondary" id="account-toggle" hidden>Alle aufklappen</button>{% endif %}</div>
   {% if rows %}
     <p class="muted">Haken werden sofort gespeichert. Zinssatz und Laufzeit sind Angaben für dich: Sie erscheinen im Dashboard in der Kachel „Cash“, wenn „Im Dashboard“ angehakt ist, und ändern keine Buchung.</p>
+    <p class="muted">Summen enthalten nur aktive Konten mit Haken bei „Im Gesamtsaldo“. Depots zählen mit dem Kurswert laut Finanzreport, ohne Report mit Bestand × letztem Abrechnungskurs.</p>
     <div id="account-list">
     {% for group in groups %}{% set open_rows = group.rows|selectattr("account_id", "equalto", open_id or "")|list %}
     {% set used = group.rows|selectattr("active")|list %}{% set unused = group.rows|rejectattr("active")|list %}
     <details class="bank-group" id="{{ group.anchor }}"{% if open_rows %} open{% endif %}>
-      <summary><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Kont{{ 'o' if group.rows|length == 1 else 'en' }}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</summary>
+      <summary><span class="instrument-mark bank-mark" aria-hidden="true"><span class="monogram">{{ initials(group.bank) }}</span>{% set logo = bank_logo_url(group.bank) %}{% if logo %}<img src="{{ logo }}" alt="" width="28" height="28" loading="lazy">{% endif %}</span><span class="bank-title"><strong>{{ group.bank }}</strong> · {{ group.rows|length }} Kont{{ 'o' if group.rows|length == 1 else 'en' }}{% if group.active != group.rows|length %} ({{ group.rows|length - group.active }} deaktiviert){% endif %}</span><span class="bank-total">{% for items in bank_totals.get(group.key, ()) %}{{ totals(items) }}{% else %}<span class="muted" title="Kein aktives Konto">–</span>{% endfor %}</span></summary>
       {% if used %}{{ account_table(used) }}{% endif %}
       {% if unused %}<details class="account-unused"{% if not used or (open_rows and not open_rows[0].active) %} open{% endif %}><summary>Deaktivierte Konten ({{ unused|length }})</summary>{{ account_table(unused) }}</details>{% endif %}
     </details>

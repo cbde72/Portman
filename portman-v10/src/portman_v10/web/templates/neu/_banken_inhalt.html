@@ -17,7 +17,6 @@
     <h1 class="page-title" id="nk-title">Banken <span class="visually-hidden">am {{ as_of_text }}</span></h1>
     <form method="get" action="{{ url_for('neu_institutions_page') }}" class="toolbar-form" id="nk-form" data-auto-submit
           hx-boost="true" hx-target="#institutions-view" hx-swap="outerHTML" hx-indicator="#institutions-view">
-        {% if request.args.get("oberflaeche") == "klassisch" %}<input type="hidden" name="oberflaeche" value="klassisch">{% endif %}
       <div class="date-nav">
         <button type="submit" name="move" value="previous" class="icon-btn" data-key-previous aria-label="Einen {{ dict(steps)[step] }} zurück" title="Einen {{ dict(steps)[step] }} zurück (Pfeiltaste links)"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button>
         <label class="visually-hidden" for="nk-date">Stichtag (TT.MM.JJJJ)</label>
