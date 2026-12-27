@@ -71,6 +71,35 @@ printf '#!/bin/bash\n[ "$GESUND" = ja ]\n' > stub/curl; chmod +x stub/curl
 tr -d '\r' < "SKRIPT" | sed "s#/var/lib/portman#$W/daten#g" > lauf.sh
 PATH="$W/stub:$PATH" bash lauf.sh "$@" < /dev/null
 """
+# adresse-setzen.sh mit umgelenkten Pfaden; der Webserver wird durch seine Antworten nachgestellt.
+ADDRESS_PROBE = r"""
+set -eu
+W=$PWD; export W GUELTIG=$1; shift
+mkdir -p stub root caddy
+cat > stub/caddy <<'X'
+#!/bin/bash
+[ "$1" != hash-password ] || { echo "HASH-$3"; exit 0; }
+[ "$GUELTIG" = ja ]
+X
+cat > stub/curl <<'X'
+#!/bin/bash
+A="$*"; ziel=${!#}; code=200; eigene="Origin: https://192.0.2.5"
+case $ziel in http://*:8766/*) eigene="Origin: https://start.example.com"
+  if [[ $A = *:8766:192.0.2.5* ]]; then printf 000; exit 7; fi
+  [[ $A = *Cf-Access-Jwt-Assertion:* ]] || code=403 ;;
+esac
+if [ $code = 200 ] && [[ $A != *-K* ]]; then code=401; fi
+if [ $code = 200 ] && [[ $A = *Origin:* ]] && [[ $A != *"$eigene -"* ]]; then code=403; fi
+if [[ $A = *http_code* ]]; then printf $code; else echo '<input name="_csrf_token" value="t">'; fi
+X
+printf '#!/bin/bash\necho "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.5 uid 0"\n' > stub/ip
+printf '#!/bin/bash\necho portman\n' > stub/hostname
+printf '#!/bin/bash\necho 0123456789abcdef01234567\n' > stub/openssl
+printf '#!/bin/bash\nexit 0\n' | tee stub/chown stub/systemctl > stub/sleep
+chmod +x stub/*
+tr -d '\r' < "SKRIPT" | sed "s#/root/#$W/root/#g; s#/etc/caddy/#$W/caddy/#g" > lauf.sh
+PATH="$W/stub:$PATH" bash lauf.sh "$@"
+"""
 spec = importlib.util.spec_from_file_location("lxc_paket", LXC / "paket.py")
 paket = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(paket)
@@ -159,6 +188,42 @@ class SetupScriptTests(unittest.TestCase):
             self.assertEqual(rewritten(origin), "http://127.0.0.1:8765")
         for origin in ("https://fremd.example", "http://192.0.2.5", "https://192.0.2.50", "https://portman.fremd.example", "https://192x0.2.5", "null"):
             self.assertEqual(rewritten(origin), origin)
+
+    @unittest.skipUnless(which("bash"), "bash fehlt")
+    def test_public_address_is_optional_remembered_and_guarded(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "probe.sh").write_text(ADDRESS_PROBE.replace("SKRIPT", (LXC / "adresse-setzen.sh").as_posix()), encoding="utf-8", newline="\n")
+
+            def run(*arguments, valid="ja"):
+                result = subprocess.run(["bash", "probe.sh", valid, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                return result, (root / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+
+            result, home = run()
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertNotIn("8766", home)                       # ohne Auftrag kein Zugang aus dem Internet
+            result, public = run("--oeffentlich", "Start.Example.com")
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertTrue(public.startswith(home))             # der Zugang im Heimnetz bleibt unverändert
+            block = public[len(home):]
+            self.assertTrue(block.startswith("http://start.example.com:8766 {\n\tbind 127.0.0.1\n"), block)
+            self.assertLess(block.index("respond @ohne_cloudflare"), block.index("basicauth"))
+            self.assertLess(block.index("basicauth"), block.index("reverse_proxy"))
+            rule = re.search(r'header_up Origin "(.*?)" "', block)[1]
+            self.assertTrue(re.fullmatch(rule, "https://start.example.com"))
+            for origin in ("https://192.0.2.5", "http://start.example.com", "https://startxexample.com", "https://start.example.com.fremd.example"):
+                self.assertIsNone(re.search(rule, origin), origin)
+            self.assertIn("Internet: https://start.example.com/neu/", (root / "root" / "portman-zugang.txt").read_text(encoding="utf-8"))
+            self.assertEqual(run()[1], public)                   # spätere Läufe behalten die Adresse
+            for wrong in (["--oeffentlich", "https://start.example.com/neu/"], ["--oeffentlich", "a.de {"], ["--oeffentlich"], ["--unbekannt"]):
+                result, unchanged = run(*wrong)
+                self.assertEqual((result.returncode, unchanged), (2, public), wrong)
+            result, unchanged = run("--oeffentlich", "neu.example.com", "--neues-kennwort", valid="nein")
+            self.assertEqual((result.returncode, unchanged), (1, public))
+            self.assertEqual((root / "root" / "portman-oeffentlich.txt").read_text(encoding="utf-8").strip(), "start.example.com")
+            result, closed = run("--oeffentlich", "aus")
+            self.assertEqual((result.returncode, closed), (0, home), result.stderr)
+            self.assertFalse((root / "root" / "portman-oeffentlich.txt").exists())
 
     @unittest.skipUnless(which("bash"), "bash fehlt")
     def test_shell_scripts_have_valid_syntax(self):

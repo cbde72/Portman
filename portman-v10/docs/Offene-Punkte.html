@@ -72,7 +72,7 @@ table.check tr.done td.what { text-decoration: line-through; }
 <body>
 <main>
 <h1>Portman V10 – Offene Punkte</h1>
-<p class="meta">Stand 26. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.71.0). Maßgeblich bleiben <code>docs/TASKS.md</code>
+<p class="meta">Stand 27. Dezember 2026 · Branch <code>main</code> (Parser-Quellstand 0.71.0). Maßgeblich bleiben <code>docs/TASKS.md</code>
 und <code>docs/Parserauftrag.md</code>; diese Seite fasst nur zusammen.</p>
 <div class="note">Abhaken: <a href="haken"><strong>Punkte abhaken</strong></a> (eigene Seite mit Speichern). Gespeicherte Haken
 erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku-haken.json</code>, nicht im Repository. Agenten
@@ -83,6 +83,7 @@ erscheinen hier mit Datum und „(Haken)“; sie liegen lokal in <code>data/doku
   <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th class="date">seit</th><th class="date">erledigt am</th></tr></thead>
   <tbody>
     <tr data-punkt="server-abschliessen"><td class="box"><input type="checkbox" disabled aria-label="Server: übertragen, vergleichen, aufräumen, sichern erledigt"></td><td class="what"><strong>Server: übertragen, vergleichen, aufräumen, sichern</strong></td><td>In dieser Reihenfolge: am PC „Zum Server“ übertragen, Stand und Dashboard vergleichen, im Container <code>portman-aufraeumen</code> starten, Sicherung in Proxmox einrichten. Festlegen, ob künftig am PC oder auf dem Server gebucht wird. <a href="Pruefliste-Einzelheiten.md">5 Einzelpunkte</a></td><td class="date">24.12.2026</td><td class="date erledigt">–</td></tr>
+    <tr data-punkt="internetzugriff-cloudflare"><td class="box"><input type="checkbox" disabled aria-label="Internetzugriff ohne VPN einrichten erledigt"></td><td class="what"><strong>Internetzugriff ohne VPN einrichten</strong></td><td>Domain kaufen, dann nach <a href="Internetzugriff.md">Anleitung</a>: Portman vorbereiten, Zugriffsregel, Tunnel. Zum Schluss mit dem Handy ohne WLAN prüfen, dass zuerst die Anmeldung von Cloudflare erscheint, eine fremde E-Mail-Adresse abgewiesen wird und Speichern klappt.</td><td class="date">27.12.2026</td><td class="date erledigt">–</td></tr>
     <tr data-punkt="parser-neu-installieren" class="done"><td class="box"><input type="checkbox" disabled aria-label="Parser neu installieren erledigt"></td><td class="what"><strong>Parser neu installieren</strong></td><td>Parser 0.68.0 ist installiert.</td><td class="date">14.12.2026</td><td class="date erledigt">15.12.2026</td></tr>
     <tr data-punkt="start-mit-echtem-profil" class="done"><td class="box"><input type="checkbox" disabled aria-label="Start mit echtem Profil erledigt"></td><td class="what"><strong>Start mit echtem Profil</strong></td><td>Der Tray läuft mit v034; die Datenbank wird jetzt im Tray-Menü „Datenbank“ gewählt (PR #113).</td><td class="date">14.12.2026</td><td class="date erledigt">15.12.2026</td></tr>
     <tr data-punkt="profil-sichern" class="done"><td class="box"><input type="checkbox" disabled aria-label="Profil sichern erledigt"></td><td class="what"><strong>Profil sichern</strong></td><td>Sicherung <code>v10.vor-bos-pbb-neueinlesen-2026-12-15.sqlite</code> im Profilordner.</td><td class="date">14.12.2026</td><td class="date erledigt">15.12.2026</td></tr>

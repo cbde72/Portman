@@ -6,7 +6,7 @@ Stand: 24. Dezember 2026. Die Skripte liegen in `scripts/lxc/`. Die Installation
 
 - Ein Debian-Container (LXC) mit 2 Kernen, höchstens 2 GB RAM und 20 GB Festplatte.
 - Portman läuft darin als Dienst und startet mit Proxmox. Er lauscht nur innerhalb des Containers.
-- Davor steht ein Webserver (Caddy) mit HTTPS und Kennwort. Erreichbar ist Portman damit **im Heimnetz**, auch vom Handy im WLAN. Aus dem Internet nicht, solange der Router keine Portfreigabe hat. Bitte keine einrichten.
+- Davor steht ein Webserver (Caddy) mit HTTPS und Kennwort. Erreichbar ist Portman damit **im Heimnetz**, auch vom Handy im WLAN. Aus dem Internet nicht, solange der Router keine Portfreigabe hat. Bitte keine einrichten; für unterwegs gibt es den Weg über einen [Cloudflare-Tunnel](Internetzugriff.md).
 
 ## Einrichten
 
@@ -119,6 +119,7 @@ Eine Freigabe bindet man in der VM direkt nach `/var/lib/portman/belege` ein.
 | Alte Kopien von Profil und Datenbank anzeigen und nach Rückfrage löschen | `pct exec <Nr> -- portman-aufraeumen` |
 | Nach geänderter IP-Adresse | `pct exec <Nr> -- portman-adresse` |
 | Neues Kennwort | `pct exec <Nr> -- portman-adresse --neues-kennwort` |
+| Adresse für den [Zugriff aus dem Internet](Internetzugriff.md) erlauben, mit `aus` wieder sperren | `pct exec <Nr> -- portman-adresse --oeffentlich start.example.com` |
 | Protokoll ansehen | `pct exec <Nr> -- journalctl -u portman -n 50` |
 | Installation nach einem Abbruch fortsetzen | `pct exec <Nr> -- bash /root/portman-setup/installieren.sh` |
 

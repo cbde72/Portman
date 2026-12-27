@@ -2,6 +2,8 @@
 
 Stand: 24. Dezember 2026. **Vorschlag, der empfohlene Weg ist noch nicht eingebaut.**
 
+Seit dem Umzug auf den Portman-Server gibt es außerdem einen Weg **ohne VPN und ohne App**: [Internetzugriff über einen Cloudflare-Tunnel](Internetzugriff.md). Das Folgende beschreibt Portman auf dem PC.
+
 ## Kurzfassung
 
 Empfohlen wird **Tailscale**: ein privates, verschlüsseltes Netz nur zwischen deinem PC und deinem Handy. Portman bleibt dabei aus dem Internet und aus dem übrigen Heimnetz unerreichbar, und das Handy bekommt eine normale Adresse mit `https`. Dafür braucht V10 eine kleine Erweiterung (siehe „Was in V10 fehlt“).
