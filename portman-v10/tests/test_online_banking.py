@@ -205,6 +205,27 @@ class AdapterTests(unittest.TestCase):
                 self.assertTrue(result[0].source_sheet)
                 self.assertIsNone(fake.pin)
 
+    def test_login_failure_names_the_real_cause_instead_of_the_library_wrapper(self):
+        import socket
+        from requests.exceptions import ConnectionError, ConnectTimeout, SSLError
+        from urllib3.exceptions import MaxRetryError, NameResolutionError
+        from portman_v10.infrastructure.online_ing_banking import BankingError, Cancelled, fetch_ing
+        unresolved=ConnectionError(MaxRetryError(None,'/',NameResolutionError('bank.invalid',None,socket.gaierror(-3,'x'))))
+        cases=((unresolved,'nicht aufgelöst werden (DNS)'),(ConnectionError('synthetic'),'konnte nicht hergestellt werden'),
+               (ConnectTimeout(),'Zeitüberschreitung'),(SSLError(),'Zertifikatsfehler'),
+               (NS(status_code=503,content=b''),'HTTP 503'),(NS(status_code=200,content=b'PGh0bWw+'),'Phase: FinTS-Anmeldung'))
+        for outcome,expected in cases:
+            with self.subTest(expected=expected), patch('requests.Session.post',side_effect=[outcome]) as post:
+                with self.assertRaises(BankingError) as caught:
+                    fetch_ing('synthetic-user','12345','product',source_root='synthetic')
+                self.assertIn(expected,str(caught.exception))
+                self.assertNotIn('FinTSDialogInitError',str(caught.exception))
+                self.assertNotIn('synthetic-user',str(caught.exception))
+                self.assertEqual(post.call_count,1)
+        with patch('requests.Session.post') as post, self.assertRaises(Cancelled):
+            fetch_ing('synthetic-user','12345','product',source_root='synthetic',cancelled=lambda:True)
+        post.assert_not_called()
+
     def test_comdirect_fetch_returns_balance_and_empty_confirmed_depot(self):
         from portman_v10.infrastructure.online_comdirect_banking import fetch_comdirect
         class Fake:

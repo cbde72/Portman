@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import base64
 import re
+import socket
 
 from .online_banking_models import Balance, ImportBatch, OnlineAccountSource, Position, Snapshot, digest, asset_type
 
@@ -40,6 +41,29 @@ def safe_diagnostic(client, phase, error):
         message += (' Der Bankcode 9210 kann auf eine fehlende Auftragsberechtigung hinweisen. '
                     'Der Code allein bestimmt die Ursache nicht eindeutig.')
     return message
+
+
+def hidden_cause(error):
+    """python-fints wraps every failure during login; return the original error."""
+    from fints.exceptions import FinTSDialogInitError
+    while isinstance(error, FinTSDialogInitError) and error.__cause__ is not None:
+        error = error.__cause__
+    return error
+
+
+def name_resolution_failed(error):
+    """True if the host name could not be resolved, i.e. nothing was sent."""
+    from urllib3.exceptions import NameResolutionError
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, (NameResolutionError, socket.gaierror)):
+            return True
+        pending += [current.__cause__, current.__context__, getattr(current, 'reason', None), *current.args]
+    return False
 
 
 def reset_diagnostic(client):
@@ -142,7 +166,11 @@ def create_client(user, pin, product_id, cancelled, *, endpoint=ENDPOINT, bank_c
                 raise BankingError(f'Die TLS-Verbindung zum {bank}-Server konnte nicht geprüft werden. Zertifikatsfehler; keine Aussage über die Zugangsdaten.') from None
             except Timeout:
                 raise BankingError(f'Der {bank}-Server hat nicht rechtzeitig geantwortet. Zeitüberschreitung; keine Aussage über die Zugangsdaten.') from None
-            except ConnectionError:
+            except ConnectionError as error:
+                if name_resolution_failed(error):
+                    raise BankingError(f'Die Internetadresse des {bank}-Servers konnte nicht aufgelöst werden (DNS). '
+                                       'Es wurde nichts an die Bank gesendet; bitte die Internetverbindung des Rechners prüfen, '
+                                       'auf dem Portman läuft, und den Abruf erneut starten.') from None
                 raise BankingError(f'Die Verbindung zum {bank}-Server konnte nicht hergestellt werden. Keine Aussage über die Zugangsdaten.') from None
             if response.status_code != 200:
                 raise BankingError(f'Der {bank}-Server hat den Abruf mit HTTP {response.status_code} beendet. Keine Aussage über die Zugangsdaten.')
@@ -341,6 +369,9 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
         raise BankingError(f'{bank} verlangt eine zusätzliche Freigabe für FinTS. '
                            + safe_diagnostic(client, phase, error)) from None
     except Exception as error:
+        error = hidden_cause(error)
+        if isinstance(error, BankingError):
+            raise error from None
         raise BankingError(f'{bank}-Abruf fehlgeschlagen. Es wurden keine Portfolio-Daten gespeichert. '
                            + safe_diagnostic(client, phase, error)) from None
     finally:
