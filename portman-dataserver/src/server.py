@@ -241,6 +241,41 @@ _YAHOO_INDEX_CACHE_LOCK = threading.Lock()
 DEPOTSTAND_FILE = DATA_DIR / "depotstand.json"  # Altbestand mit Stückzahlen; wird beim Start aufgelöst
 
 
+# Alle Seiten der Weboberfläche: Adresse -> Datei und Name in der gemeinsamen Navigation (ohne Namen: Unterseite, gehört zu …).
+WEB_PAGES = {
+    "/": ("index.html", "Kursverlauf"),
+    "/kurse": ("quotes.html", "Kursübersicht"),
+    "/dividends": ("dividends.html", "Dividenden"),
+    "/factsheets": ("factsheets.html", "Factsheets"),
+    "/factsheets/help": ("factsheets-help.html", None),
+    "/holdings": ("holdings.html", "ETF-Positionen"),
+    "/holdings/positions": ("holdings-positions.html", "ETF-Bestandteile"),
+    "/holdings/combined": ("holdings-combined.html", "Kombinierte Bestände"),
+    "/fundamentals": ("fundamentals.html", "Kennzahlen"),
+    "/howto": ("howto.html", "Datenquellen"),
+    "/install": ("installation.html", "Installation"),
+    "/api/v1/docs": ("api.html", "API"),
+}
+NAVIGATION_STYLE = """<style>
+.pm-nav{display:flex;flex-wrap:wrap;gap:2px 4px;margin:0;padding:8px 18px;background:#fff;border-bottom:1px solid #e4eae5;font:14px/1.4 "Segoe UI",system-ui,sans-serif;white-space:normal}
+.pm-nav a{display:inline-block;margin:0;padding:6px 10px;border-radius:8px;color:#4d5d54;font-size:14px;font-weight:400;text-decoration:none}
+.pm-nav a:hover,.pm-nav a:focus-visible{background:#edf6f0;color:#18764b;text-decoration:none}
+.pm-nav a[aria-current]{background:#e2f0e7;color:#125c3a;font-weight:650}
+</style>"""
+
+
+def web_page(path: str) -> bytes:
+    """Seite mit der gemeinsamen Navigation direkt nach ``<body>``; die aktuelle Seite ist darin hervorgehoben."""
+    name, label = WEB_PAGES[path]
+    text = (WEB_DIR / name).read_text(encoding="utf-8")
+    if text.count("<body>") != 1:
+        raise ValueError(f"{name}: <body> fehlt oder ist mehrdeutig")
+    current = path if label else path.rsplit("/", 1)[0]
+    mark = ' aria-current="page"' if label else ' aria-current="true"'
+    links = "".join(f'<a href="{target}"{mark if target == current else ""}>{title}</a>' for target, (_, title) in WEB_PAGES.items() if title)
+    return text.replace("<body>", f'<body>{NAVIGATION_STYLE}<nav class="pm-nav" aria-label="Seiten">{links}</nav>').encode()
+
+
 def _normalize_depotstand(rows: Any) -> list[dict[str, Any]]:
     """Prüft einen vollständigen Depotimport vor dem Ersetzen des bisherigen Stands."""
     if not isinstance(rows, list) or not rows:
@@ -1173,20 +1208,11 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 rows = depot_securities.load(DATA_DIR)
                 self._json(200, {"rows": rows, "count": len(rows)})
                 return
-            if parsed.path == "/":
+            if parsed.path in WEB_PAGES:
                 try:
-                    body = (WEB_DIR / "index.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Weboberflaeche fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/kurse":
-                try:
-                    body = (WEB_DIR / "quotes.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Kursuebersicht fehlt")
+                    body = web_page(parsed.path)
+                except (OSError, ValueError):
+                    self._send(500, "text/plain; charset=utf-8", "Diese Seite fehlt auf dem Kursserver.".encode())
                     return
                 self._send(200, "text/html; charset=utf-8", body)
                 return
@@ -1219,86 +1245,6 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 else:
                     run["processed"] = run.get("total", 0) if run.get("finished_at") else 0
                 self._json(200, {"cards": cards, "run": run, "last_run": history.get("last_run", {})})
-                return
-
-            if parsed.path == "/howto":
-                try:
-                    body = (WEB_DIR / "howto.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Howto fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/install":
-                try:
-                    body = (WEB_DIR / "installation.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Installationsanleitung fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/dividends":
-                try:
-                    body = (WEB_DIR / "dividends.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Dividendenkalender fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/factsheets":
-                try:
-                    body = (WEB_DIR / "factsheets.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Factsheet-Uebersicht fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-            if parsed.path == "/factsheets/help":
-                try:
-                    body = (WEB_DIR / "factsheets-help.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", "Hilfe zur Nachbildung fehlt".encode())
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/holdings/positions":
-                try:
-                    body = (WEB_DIR / "holdings-positions.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"ETF-Bestandteilseite fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/holdings":
-                try:
-                    body = (WEB_DIR / "holdings.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"ETF-Positionsseite fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/holdings/combined":
-                try:
-                    body = (WEB_DIR / "holdings-combined.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"ETF-Gesamtpositionsseite fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
-                return
-
-            if parsed.path == "/fundamentals":
-                try:
-                    body = (WEB_DIR / "fundamentals.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"Kennzahlen-Seite fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
                 return
 
             factsheet_attribute = re.fullmatch(r"/api/v1/factsheets/([A-Za-z0-9]{12})/(ter|distribution)", parsed.path)
@@ -1555,15 +1501,6 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     self._json(404, {"error": "Die gespeicherte Datei ist kein PDF."})
                     return
                 self._send(200, "application/pdf", content)
-                return
-
-            if parsed.path == "/api/v1/docs":
-                try:
-                    body = (WEB_DIR / "api.html").read_bytes()
-                except OSError:
-                    self._send(500, "text/plain; charset=utf-8", b"API-Dokumentation fehlt")
-                    return
-                self._send(200, "text/html; charset=utf-8", body)
                 return
 
             if parsed.path == "/api/v1/indices" or parsed.path.startswith("/api/v1/indices/"):

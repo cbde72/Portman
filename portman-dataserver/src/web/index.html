@@ -13,8 +13,6 @@
     header { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:30px; }
     .eyebrow { color:var(--green); font-size:11px; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }
     h1 { margin:5px 0 0; font-size:clamp(29px,4vw,40px); letter-spacing:-.045em; line-height:1.1; }
-    .quote-overview-link { display:inline-block; margin-top:10px; padding:7px 12px; border:1px solid #cfe3d5; border-radius:9px; color:var(--green); background:#fff; font-size:13px; font-weight:650; text-decoration:none; }
-    .quote-overview-link:hover,.quote-overview-link:focus-visible { background:#edf6f0; }
     .source { color:var(--muted); font-size:13px; padding-top:6px; text-align:right; }
     .panel,.chart-card { background:var(--card); border:1px solid #e8ede9; border-radius:18px; box-shadow:var(--shadow); }
     .panel { display:grid; grid-template-columns:minmax(150px,.65fr) minmax(240px,1.3fr) minmax(140px,.6fr) minmax(170px,.7fr) minmax(180px,.8fr); gap:15px; padding:20px; align-items:end; }
@@ -60,8 +58,8 @@
 <body>
   <main class="shell">
     <header>
-      <div><div class="eyebrow">Portman · Marktdaten</div><h1>Kursverlauf</h1><a class="quote-overview-link" href="/kurse">Kurs&uuml;bersicht &rarr;</a></div>
-      <div class="source"><a href="/install">Installation</a> · <a href="/api/v1/docs">API</a> · <a href="/dividends">Dividenden</a> · <a href="/factsheets">Factsheets</a> · <a href="/holdings">ETF-Positionen</a> · <a href="/holdings/combined">Kombinierte Bestände</a> · <a href="/fundamentals">Kennzahlen</a><br>Kursquelle<br><strong>Hier auswählbar</strong></div>
+      <div><div class="eyebrow">Portman · Marktdaten</div><h1>Kursverlauf</h1></div>
+      <div class="source">Kursquelle<br><strong>Hier auswählbar</strong></div>
     </header>
     <section class="panel" aria-label="Diagramm-Einstellungen">
       <div><label for="provider">Kursanbieter</label><select id="provider"><option value="yahoo">Yahoo Finance</option><option value="alpha_vantage">Alpha Vantage</option><option value="eodhd">EODHD</option><option value="leeway">Leeway</option><option value="finnhub">Finnhub</option><option value="sifting">SiftingIO</option><option value="tiingo">Tiingo</option><option value="twelve_data">Twelve Data</option><option value="coingecko">CoinGecko</option><option value="fmp">Financial Modeling Prep</option><option value="marketstack">Marketstack</option><option value="fonds_nav">Fonds-Rücknahmepreise</option><option value="quandl">Quandl / Nasdaq Data Link</option></select></div>
