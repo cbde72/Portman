@@ -9,9 +9,10 @@
         if (allowed.includes(value)) root.dataset[name] = value; else if (fallback) root.dataset[name] = fallback; else delete root.dataset[name];
       };
       choose('theme', 'v10-theme', ['light', 'dark']);
-      choose('skin', 'v10-skin', ['ocean', 'forest', 'plum', 'sunset', 'rose', 'amber', 'graphite', 'cobalt', 'emerald', 'ruby']);
+      choose('skin', 'v10-skin', ['ocean', 'forest', 'plum', 'sunset', 'rose', 'amber', 'graphite', 'cobalt', 'emerald', 'ruby',
+        'mint', 'sky', 'lavender', 'sakura', 'aurora', 'petrol', 'midnight', 'coffee', 'sand', 'olive', 'copper', 'solarized', 'mono']);
       choose('fontSize', 'v10-neu-font-size', ['small', 'large']);
-      choose('icons', 'v10-neu-icons', ['linien', 'farbig', 'zweifarbig', 'kacheln'], 'zweifarbig');
+      choose('icons', 'v10-neu-icons', ['linien', 'farbig', 'zweifarbig', 'kacheln', 'kreise', 'pastell', 'gefuellt', 'akzent', 'neon', 'emoji'], 'zweifarbig');
       root.classList.toggle('nav-wide', read('v10-neu-nav') === 'wide');
       root.classList.toggle('dense', read('v10-neu-density') === 'compact');
       for (let step = 1; step <= 6; step += 1) {

@@ -136,7 +136,7 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .btn { padding: 0 12px; }
 .icon-btn:hover, .btn:hover { background: var(--surface-2); text-decoration: none; }
 .btn.is-current { color: var(--text-3); }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .select, .date-input { height: var(--control-height); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; padding: 0 10px; }
 .select { min-width: 190px; max-width: 100%; }
 .date-nav { display: flex; gap: 6px; align-items: center; }

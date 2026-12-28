@@ -255,32 +255,52 @@ class MarketDataCache:
 
     def _valid_days(self, db, symbol, start, end, provider, rates):
         """Zählt dieselben Tage wie ``eur_series``, ohne jeden Kurs einzulesen und umzurechnen."""
-        rows = db.execute("SELECT day,currency FROM observations WHERE kind='price' AND instrument=? AND provider=? AND basis='adjusted' "
-                          "AND day BETWEEN ? AND ? ORDER BY day", (self.identifier(symbol), provider, start.isoformat(), end.isoformat())).fetchall()
-        currencies = {row["currency"] for row in rows}
-        if len(currencies) > 1:
+        symbol, first, last = self.identifier(symbol), start.isoformat(), end.isoformat()
+        counts = {}
+        for currency in self._currencies(db, symbol, provider):
+            count = db.execute("SELECT COUNT(*) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND currency=? "
+                               "AND basis='adjusted' AND day BETWEEN ? AND ?", (symbol, provider, currency, first, last)).fetchone()[0]
+            if count:
+                counts[currency] = count
+        if len(counts) > 1:
             raise ValueError("Mehrere Währungen im Cache")
-        if not rows or currencies == {"EUR"}:
-            return len(rows)
-        currency = currencies.pop()
+        if not counts or "EUR" in counts:
+            return sum(counts.values())
+        stored = currency = next(iter(counts))
         currency = "GBP" if currency in {"GBp", "GBX"} else currency
         if currency not in rates:
             found = self.read(currency, start - timedelta(days=7), end, provider="ecb", basis="per_eur", kind="fx", _db=db)
-            # Je Kurstag der letzte Tag, für den er noch gilt (höchstens sieben Tage alt).
-            rates[currency] = [(rate["day"], (date.fromisoformat(rate["day"]) + timedelta(days=7)).isoformat()) for rate in found]
-        known = rates[currency]
-        position, count = -1, 0
-        for row in rows:
-            while position + 1 < len(known) and known[position + 1][0] <= row["day"]:
-                position += 1
-            count += position >= 0 and row["day"] <= known[position][1]
-        return count
+            # Ein Wechselkurs gilt höchstens sieben Tage; aneinandergrenzende Gültigkeiten werden zu einem Zeitraum.
+            spans = []
+            for rate in found:
+                until = (date.fromisoformat(rate["day"]) + timedelta(days=7)).isoformat()
+                if spans and rate["day"] <= spans[-1][1]:
+                    spans[-1][1] = until
+                else:
+                    spans.append([rate["day"], until])
+            rates[currency] = spans
+        return sum(db.execute("SELECT COUNT(*) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND currency=? "
+                              "AND basis='adjusted' AND day BETWEEN ? AND ?",
+                              (symbol, provider, stored, max(first, since), min(last, until))).fetchone()[0]
+                   for since, until in rates[currency])
+
+    @staticmethod
+    def _currencies(db, symbol, provider):
+        """Währungen einer Reihe durch Springen im Schlüssel; mit bekannter Währung liest jede Abfrage nur ihren Zeitraum."""
+        currency = ""
+        while True:
+            currency = db.execute("SELECT MIN(currency) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND currency>?",
+                                  (symbol, provider, currency)).fetchone()[0]
+            if currency is None:
+                return
+            yield currency
 
     def first_days(self, instruments, *, provider="yahoo"):
         """Erster gespeicherter bereinigter Kurstag je Reihe; None ohne Kurse."""
         with self.connection() as db:
-            return {symbol: db.execute("SELECT MIN(day) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND basis='adjusted'",
-                                       (symbol, provider)).fetchone()[0] for symbol in dict.fromkeys(instruments)}
+            return {symbol: min((day for currency in self._currencies(db, symbol, provider) for (day,) in db.execute(
+                "SELECT MIN(day) FROM observations WHERE kind='price' AND instrument=? AND provider=? AND currency=? AND basis='adjusted'",
+                (symbol, provider, currency)) if day is not None), default=None) for symbol in dict.fromkeys(instruments)}
 
     def price_matrix(self, instruments, start, end, *, provider="yahoo"):
         """Gemeinsame bereinigte EUR-Kurstage aus einem Snapshot, ohne Auffüllung oder Quellenwechsel."""

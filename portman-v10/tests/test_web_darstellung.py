@@ -49,7 +49,9 @@ class AppearanceTests(unittest.TestCase):
     def test_every_used_symbol_exists_and_new_navigation_has_no_duplicates(self):
         for path, html in self.pages():
             with self.subTest(path):
-                self.assertEqual(set(), set(re.findall(r'href="#(n-[a-z]+)"', html)) - set(re.findall(r'<symbol id="(n-[a-z]+)"', html)))
+                used = re.findall(r'href="#([nve]-[a-z]+)"', html)
+                self.assertEqual(set(), set(used) - set(re.findall(r'<symbol id="([nve]-[a-z]+)"', html)))
+                self.assertEqual({name[2:] for name in used if name[0] == "n"}, {name[2:] for name in used if name[0] == "v"})
         symbols = [symbol for _, items in NEU_NAV for _, _, symbol in items]
         self.assertEqual(len(symbols), len(set(symbols)))
         css = (WEB / "static/css/darstellung.css").read_text(encoding="utf-8")
@@ -64,9 +66,12 @@ class AppearanceTests(unittest.TestCase):
             return set(re.findall(r"'([a-z]+)'", re.search(rf"choose\('{name}', '[^']+', \[([^]]+)\]", script)[1]))
         html = self.client.get("/neu/einstellungen").get_data(as_text=True)
         self.assertEqual(accepted("icons"), set(re.findall(r'name="design-icons" value="([a-z]+)"', html)))
-        self.assertEqual(accepted("skin") | {"standard"}, set(re.findall(r'value="([a-z]+)"', re.search(r'id="design-skin".*?</select>', page)[0])))
+        skins = re.findall(r'name="design-skin" value="([a-z]+)"', html)
+        self.assertEqual(sorted(accepted("skin") | {"standard"}), sorted(skins))
         self.assertEqual(accepted("fontSize") | {"normal"}, set(re.findall(r'value="([a-z]+)"', re.search(r'id="design-font".*?</select>', page)[0])))
         css = (WEB / "static/css/darstellung.css").read_text(encoding="utf-8")
+        for value in skins:
+            self.assertEqual(1, len(re.findall(rf'\[data-skin="{value}"\] \{{', css)), value)
         for value in accepted("icons") - {"linien"}:
             self.assertIn(f'data-icons="{value}"', css)
 

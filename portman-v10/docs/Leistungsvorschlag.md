@@ -1,6 +1,6 @@
 # Vorschlag: V10 schneller machen
 
-Stand: 24. Dezember 2026. Gemessen auf dem PC des Nutzers, teils am laufenden Programm (während Tests liefen), teils auf einer Kopie der Datenbank ohne Hintergrundrechnung. Datenbank rund 430 MB, Rechenstand rund 425 MB.
+Stand: 24. Dezember 2026, ergänzt am 28. Dezember 2026. Gemessen auf dem PC des Nutzers, teils am laufenden Programm (während Tests liefen), teils auf einer Kopie der Datenbank ohne Hintergrundrechnung. Datenbank rund 430 MB, Rechenstand rund 425 MB.
 
 ## Ergebnis der Messung
 
@@ -40,10 +40,31 @@ Stand: 24. Dezember 2026. Gemessen auf dem PC des Nutzers, teils am laufenden Pr
 
 Erster Aufruf ohne gespeicherte Ergebnisse, etwa nach einer Programmaktualisierung: Dividenden 6,4 → 4,3, danach Steuern 15,8 → 6,7, Haushaltsbuch 2,2 → 1,3, Depotbestand 2,3 → 1,1. Zusätzliche Datenbankindizes brachten dabei fast nichts; das Schema bleibt unverändert.
 
+**Optimierung und Vergleichsliste (V10-445, 28. Dezember 2026):** Optimierung 0,50 → 0,15 s: Die Kurstage zählt jetzt die Datenbank, 246 Vergleiche alt gegen neu ohne Abweichung. Antwortet der Datenserver nicht, wartet die Vergleichsliste nur noch einmal statt zweimal.
+
+## Offen: Datenbankverbindungen wiederverwenden
+
+Je Seite öffnet das Programm bis zu 60 Verbindungen; jede kostet rund 2 ms, weil SQLite dabei das Schema neu liest. Versuch an einer Kopie, warme Aufrufe in ms:
+
+| Seite | jetzt | mit Wiederverwendung |
+|---|---|---|
+| Dashboard | 319 | 212 |
+| Steuern | 745 | 545 |
+| Depots | 260 | 149 |
+| Vermögensübersicht (bisherige Oberfläche) | 98 | 54 |
+| Portfolioanalyse | 56 | 36 |
+
+Betrifft jeden Datenbankzugriff, auch Buchen, Serverabgleich und Sicherung (dort muss die Datei frei sein). Deshalb nur für lesende Seitenaufrufe, mit unabhängiger Prüfung.
+
+## Geprüft und verworfen
+
+- **Compiler (Cython, mypyc, Nuitka) oder C:** Bei den meisten Seiten entfällt der größte Teil der Zeit auf SQLite, das bereits in C geschrieben ist. Der eigene Python-Code macht warm meist 10 bis 35 % aus.
+- **Andere Datenbank:** Die einzelne Abfrage dauert auf offener Verbindung unter 0,1 ms. Ein Datenbankserver käme mit hunderten kleinen Abfragen je Seite durch die Übertragung eher langsamer weg.
+
 ## Nicht umgesetzt: Dashboard in Teilen laden
 
 Ohne gleichzeitige Hintergrundrechnung braucht das Dashboard rund 0,35 s. Nachgeladene Kacheln verschöben den Inhalt, während die Seite beim Anklicken stehen bleiben soll (V10-374). Der frühere Eindruck kam vor allem von der gleichzeitig laufenden historischen Rechnung.
 
 ## Offener Vorschlag
 
-**Antworten komprimieren.** Dashboard 149 → 27 KB, Depotbestand 187 → 19 KB. Am PC kaum spürbar, am Handy deutlich. Aufwand klein. Sinnvoll zusammen mit dem [Handyzugriff](Handyzugriff.md).
+**Antworten komprimieren.** Am Portman-Server erledigt das bereits Caddy; offen nur für den PC, wo es kaum spürbar ist. Dashboard 149 → 27 KB, Depotbestand 187 → 19 KB. Am PC kaum spürbar, am Handy deutlich. Aufwand klein. Sinnvoll zusammen mit dem [Handyzugriff](Handyzugriff.md).

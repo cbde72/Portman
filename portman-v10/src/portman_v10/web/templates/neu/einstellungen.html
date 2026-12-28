@@ -1,14 +1,25 @@
 {% extends "neu/base.html" %}
+{% from "nav_symbol.html" import nav_symbol %}
 {% block title %}Darstellungseinstellungen{% endblock %}
 {% block content %}
 <section class="design-settings" aria-labelledby="design-title">
   <header class="design-heading"><div><p class="eyebrow">Persönliche Oberfläche</p><h1 id="design-title">Darstellungseinstellungen</h1><p class="page-sub">Gilt für alle Seiten der neuen Oberfläche in diesem Browser; offene Tabs übernehmen Änderungen sofort.</p></div></header>
   <div class="design-grid">
+    <section class="card design-icon-card" aria-labelledby="skin-title"><h2 id="skin-title">Skin</h2>
+      <fieldset class="skin-choices" aria-labelledby="skin-title">
+        {% for value, label in (("standard", "Standard"), ("ocean", "Ozean"), ("forest", "Wald"), ("plum", "Pflaume"), ("sunset", "Abendrot"), ("rose", "Rosé"),
+                                ("amber", "Bernstein"), ("graphite", "Graphit"), ("mint", "Minze"), ("sky", "Himmel"), ("lavender", "Lavendel"), ("sakura", "Kirschblüte"),
+                                ("aurora", "Nordlicht"), ("petrol", "Petrol"), ("midnight", "Mitternacht"), ("coffee", "Kaffee"), ("sand", "Sand"), ("olive", "Olive"),
+                                ("copper", "Kupfer"), ("solarized", "Solarized"), ("cobalt", "Kobaltblau · kontrastreich"), ("emerald", "Smaragd · kontrastreich"), ("ruby", "Rubin · kontrastreich"), ("mono", "Schwarzweiß · kontrastreich")) %}
+        <label class="icon-style"><input type="radio" name="design-skin" value="{{ value }}"><span class="skin-preview" data-skin="{{ value }}" aria-hidden="true"><i><u></u><u></u><u></u></i><span><b></b><b></b><b></b></span></span>{{ label }}</label>
+        {% endfor %}
+      </fieldset></section>
     <section class="card design-icon-card" aria-labelledby="icons-title"><h2 id="icons-title">Symbole der Seitenleiste</h2>
       <fieldset class="icon-styles" aria-labelledby="icons-title">
-        {% for value, label in (("zweifarbig", "Zweifarbig"), ("kacheln", "Farbige Kacheln"), ("farbig", "Farbige Linien"), ("linien", "Schlichte Linien")) %}
+        {% for value, label in (("zweifarbig", "Zweifarbig"), ("kacheln", "Farbige Kacheln"), ("kreise", "Farbige Kreise"), ("pastell", "Pastell"), ("gefuellt", "Gefüllt"),
+                                 ("akzent", "Gefüllt in Akzentfarbe"), ("neon", "Neon"), ("emoji", "Emoji"), ("farbig", "Farbige Linien"), ("linien", "Schlichte Linien")) %}
         <label class="icon-style"><input type="radio" name="design-icons" value="{{ value }}"><span class="icon-preview" data-icons="{{ value }}" aria-hidden="true">
-          {% for symbol in ("dashboard", "bestand", "analyse", "dividenden", "steuern") %}<svg class="i nav-icon" data-symbol="{{ symbol }}"><use href="#n-{{ symbol }}"/></svg>{% endfor %}
+          {% for symbol in ("dashboard", "bestand", "analyse", "dividenden", "steuern") %}{{ nav_symbol(symbol) }}{% endfor %}
         </span>{{ label }}</label>
         {% endfor %}
       </fieldset></section>
@@ -21,7 +32,6 @@
     <section class="card design-card" aria-labelledby="density-title"><div><h2 id="density-title">Abstände und Tabellenzeilen</h2><p>Kompakt zeigt mehr Zeilen; komfortabel gibt Inhalten mehr Raum.</p></div><label for="design-density">Dichte</label><select class="select" id="design-density"><option value="comfortable">Komfortabel</option><option value="compact">Kompakt</option></select></section>
     <section class="card design-card" aria-labelledby="nav-title"><div><h2 id="nav-title">Navigation</h2><p>Die breite Navigation zeigt zusätzlich alle Seitennamen.</p></div><label for="design-nav">Seitenleiste</label><select class="select" id="design-nav"><option value="narrow">Symbole</option><option value="wide">Symbole und Namen</option></select></section>
     <section class="card design-card" aria-labelledby="theme-title"><div><h2 id="theme-title">Farbschema</h2><p>Automatisch folgt der Systemeinstellung.</p></div><label for="design-theme">Farbschema</label><select class="select" id="design-theme"><option value="auto">Automatisch</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></section>
-    <section class="card design-card" aria-labelledby="skin-title"><div><h2 id="skin-title">Skin</h2><p>Ändert Flächen, Rahmen, Textfarben, Akzente und Kartenrundung.</p></div><label for="design-skin">Design</label><select class="select" id="design-skin"><option value="standard">Standard</option><option value="ocean">Ozean</option><option value="forest">Wald</option><option value="plum">Pflaume</option><option value="sunset">Abendrot</option><option value="rose">Rosé</option><option value="amber">Bernstein</option><option value="graphite">Graphit</option><option value="cobalt">Kobaltblau · kontrastreich</option><option value="emerald">Smaragd · kontrastreich</option><option value="ruby">Rubin · kontrastreich</option></select></section>
   </div>
   <div class="design-footer"><p class="design-saved" id="design-saved" role="status" aria-live="polite">Änderungen werden sofort in diesem Browser gespeichert.</p><button class="btn" type="button" id="design-reset">Standard wiederherstellen</button></div>
 </section>
@@ -30,9 +40,9 @@
   // Speichert nur; angewandt wird die Auswahl an einer Stelle (_darstellung.html, applyAppearance).
   const status = document.querySelector('#design-saved');
   const selects = [['#design-font', 'v10-neu-font-size', 'normal'], ['#design-density', 'v10-neu-density', 'comfortable'], ['#design-nav', 'v10-neu-nav', 'narrow'],
-                   ['#design-theme', 'v10-theme', 'auto'], ['#design-skin', 'v10-skin', 'standard']];
-  const icons = [...document.querySelectorAll('input[name="design-icons"]')];
-  const iconKey = 'v10-neu-icons', iconDefault = 'zweifarbig';
+                   ['#design-theme', 'v10-theme', 'auto']];
+  const choices = [['design-icons', 'v10-neu-icons', 'zweifarbig'], ['design-skin', 'v10-skin', 'standard']]
+    .map(([name, key, fallback]) => ({ key, fallback, inputs: [...document.querySelectorAll(`input[name="${name}"]`)] }));
   const typeSizes = [10, 12, 14, 16, 20, 26];
   const typeInput = (index) => document.querySelector(`#design-type-${index + 1}`);
   const read = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
@@ -48,18 +58,20 @@
       control.value = read(key) || fallback;
       if (control.selectedIndex < 0) control.value = fallback;
     }
-    const chosen = icons.find((input) => input.value === read(iconKey)) || icons.find((input) => input.value === iconDefault);
-    chosen.checked = true;
+    for (const { key, fallback, inputs } of choices) {
+      const chosen = inputs.find((input) => input.value === read(key)) || inputs.find((input) => input.value === fallback);
+      chosen.checked = true;
+    }
     typeSizes.forEach((fallback, index) => { const saved = Number(read(`v10-type-size-${index + 1}`)); typeInput(index).value = saved >= 9 && saved <= 36 ? saved : fallback; });
   };
   for (const [selector, key, fallback] of selects) document.querySelector(selector).addEventListener('change', (event) => write(key, event.target.value, fallback));
-  for (const input of icons) input.addEventListener('change', () => write(iconKey, input.value, iconDefault));
+  for (const { key, fallback, inputs } of choices) for (const input of inputs) input.addEventListener('change', () => write(key, input.value, fallback));
   typeSizes.forEach((fallback, index) => typeInput(index).addEventListener('input', (event) => {
     const value = Number(event.target.value);
     if (Number.isFinite(value) && value >= 9 && value <= 36) write(`v10-type-size-${index + 1}`, String(value), String(fallback));
   }));
   document.querySelector('#design-reset').addEventListener('click', () => {
-    for (const key of [...selects.map((entry) => entry[1]), iconKey, ...typeSizes.map((_, index) => `v10-type-size-${index + 1}`)]) { try { localStorage.removeItem(key); } catch (_) {} }
+    for (const key of [...selects.map((entry) => entry[1]), ...choices.map((entry) => entry.key), ...typeSizes.map((_, index) => `v10-type-size-${index + 1}`)]) { try { localStorage.removeItem(key); } catch (_) {} }
     window.applyAppearance();
     show();
     status.textContent = 'Standarddarstellung wiederhergestellt.';

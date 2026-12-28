@@ -57,9 +57,9 @@ class ComparisonData:
                     self._cache.pop(next(iter(self._cache)))
         return value
 
-    def _index_rows(self) -> tuple[dict, ...]:
+    def _index_rows(self, api: SecurityPriceApi | None = None) -> tuple[dict, ...]:
         def load():
-            payload = self._api()._get("indices", {})
+            payload = (api or self._api())._get("indices", {})
             rows = payload.get("indices") if isinstance(payload, dict) else None
             return tuple(row for row in rows or () if isinstance(row, dict) and row.get("id") and row.get("name"))
         return self._remember("indices", load)
@@ -74,7 +74,10 @@ class ComparisonData:
 
     def options(self, names: dict[str, str]) -> ComparisonOptions:
         """``names``: ISIN → Name aus den eigenen Stammdaten (Vorrang vor dem Namen des Datenservers)."""
-        indices, securities = self._index_rows(), self._security_rows()
+        api = self._api()
+        indices = self._index_rows(api)
+        # V10-445: Hat der Datenserver gerade nicht geantwortet, nicht ein zweites Mal auf die Zeitüberschreitung warten.
+        securities = () if api.unreachable else self._security_rows()
         if not indices and not securities:
             return ComparisonOptions(error=UNREACHABLE)
         usable = [row for row in indices if int(row.get("quote_count") or 0) >= MIN_INDEX_QUOTES]

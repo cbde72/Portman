@@ -1,0 +1,4 @@
+{# Ein Symbol der Seitenleiste in allen drei Zeichnungen; darstellung.css zeigt die zum gewählten Set gehörende. #}
+{% macro nav_symbol(name) -%}
+<svg class="i nav-icon" data-symbol="{{ name }}" aria-hidden="true"><use class="nv-linie" href="#n-{{ name }}"/><use class="nv-voll" href="#v-{{ name }}"/><use class="nv-emoji" href="#e-{{ name }}"/></svg>
+{%- endmacro %}

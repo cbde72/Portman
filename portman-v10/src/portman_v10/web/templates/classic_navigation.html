@@ -1,3 +1,4 @@
+{% from "nav_symbol.html" import nav_symbol %}
 {# Gemeinsame Navigation der bisherigen Oberfläche. Jede Fachseite behält ihren eigenen Einstiegspunkt. #}
 {% set sections = [
   ("Vermögen", "grid", [("overview_page", "Übersicht"), ("depots_page", "Depots"), ("depot_holdings_page", "Bestände"), ("neu_depot_reconciliation_page", "Bestandsabgleich")]),
@@ -17,8 +18,8 @@
   {%- for title, symbol, items in sections %}
     {% set current = active in items|map(attribute=0)|list %}
     <a class="{{ 'nav-item ' if neu else '' }}classic-area{% if current %} is-active{% endif %}" href="{{ classic_nav_url(items[0][0]) }}" {% if current %}aria-current="{{ 'page' if items|length == 1 else 'true' }}"{% endif %} title="{{ title }}">
-      {%- if neu %}<svg class="i nav-icon" data-symbol="{{ colored[title] }}" aria-hidden="true"><use href="#n-{{ colored[title] }}"/></svg><span class="label">{{ title }}</span>
-      {%- elif own_look %}<svg class="i nav-icon" data-symbol="{{ colored[title] }}" aria-hidden="true"><use href="#n-{{ colored[title] }}"/></svg>{{ title }}{% else %}{{ icon(symbol) }}{{ title }}{% endif %}
+      {%- if neu %}{{ nav_symbol(colored[title]) }}<span class="label">{{ title }}</span>
+      {%- elif own_look %}{{ nav_symbol(colored[title]) }}{{ title }}{% else %}{{ icon(symbol) }}{{ title }}{% endif %}
       {%- if title == "Import" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}
       {%- if title == "Buchungen" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}
     </a>
