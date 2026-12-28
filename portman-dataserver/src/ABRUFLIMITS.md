@@ -6,7 +6,7 @@ Stand: 24. Dezember 2026. Alle Fetcher mit Schlüssel buchen jede Anfrage vor de
 |---|---|---|---|
 | Alpha Vantage | 25 je Tag | 24 je Tag | Antwort der API |
 | EODHD | 20 je Tag | 20 je Tag | [API Limits](https://eodhd.com/financial-apis/api-limits) |
-| Leeway | 50 je Tag | 50 je Tag | bisherige Einstellung, nicht erneut belegt |
+| Leeway | 50 Einheiten je Tag (Dividenden 2, Fundamentaldaten 10) | 50 Einheiten je Tag | [Leeway](https://leeway.tech/api-doc/general), geprüft 28.12.2026 |
 | Twelve Data | 800 je Tag, 8 je Minute | 780 je Tag, 8 je Minute | [Trial/Basic](https://support.twelvedata.com/en/articles/5335783-trial) |
 | Tiingo | 1.000 je Tag, 50 je Stunde | 950 je Tag, 48 je Stunde | [Produktseite](https://api.tiingo.com/products/iex-api) |
 | Financial Modeling Prep | 250 je Tag | 240 je Tag | nur Drittquellen |

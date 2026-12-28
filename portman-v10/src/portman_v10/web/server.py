@@ -6422,6 +6422,8 @@ def create_app(
                         other = index >= len(shown)
                         segments.append({**geometry, "slot": None if other else index + 1,
                                          "label": f"Sonstige ({dimension.other_count})" if other else entries[index]["label"],
+                                         "amount": (neu_view.money(_cent_rational_view(dimension.other_amount, weighting.currency)) if other
+                                                    else entries[index]["amount"]),
                                          "percent": percent_text(ratios[index])})
                     visible = [entry for entry in entries if not query or query.casefold() in entry["label"].casefold()
                                or (entry["isin"] and query.casefold() in entry["isin"].casefold())]
@@ -6503,6 +6505,8 @@ def create_app(
                         other = index >= len(shown)
                         segments.append({**geometry, "slot": None if other else index + 1,
                                          "label": "Sonstige / nicht aufgelöst" if other else entries[index]["label"],
+                                         "amount": (neu_view.money(_cent_rational_view(weighting.dimensions[0].total * remainder, "EUR")) if other
+                                                    else entries[index]["amount"]),
                                          "percent": percent_text(chart_ratios[index])})
                     found = [entry for entry in entries if not query or query.casefold() in entry["label"].casefold()
                              or (entry["isin"] and query.casefold() in entry["isin"].casefold())]
@@ -6582,8 +6586,9 @@ def create_app(
                         remainder = sum((ratio for ratio, entry in chart if entry["slot"] == 26), RationalAmount(0))
                         chart = [(ratio, entry) for ratio, entry in chart if entry["slot"] != 26]
                         if remainder.numerator:
-                            chart.append((remainder, {"slot": 26, "label": "Sonstige Länder", "percent": percent_text(remainder)}))
-                    segments = [{**geometry, "slot": entry["slot"], "label": entry["label"], "percent": entry["percent"]}
+                            chart.append((remainder, {"slot": 26, "label": "Sonstige Länder", "percent": percent_text(remainder),
+                                                      "amount": neu_view.money(_cent_rational_view(weighting.dimensions[0].total * remainder, "EUR"))}))
+                    segments = [{**geometry, "slot": entry["slot"], "label": entry["label"], "percent": entry["percent"], "amount": entry["amount"]}
                                 for geometry, (_, entry) in zip(neu_view.donut_segments([ratio for ratio, _ in chart]), chart)
                                 if geometry is not None]
                     further[dim] = {"key": dim, "title": {"branche": "Nach Branche", "sektor": "Nach Sektor", "region": "Nach Region", "land": "Nach Land", "groesse": "Nach Unternehmensgröße"}[dim], "entries": entries,

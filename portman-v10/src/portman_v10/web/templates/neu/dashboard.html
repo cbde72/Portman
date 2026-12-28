@@ -81,9 +81,9 @@
       {% if donut %}
       <svg class="donut" viewBox="0 0 240 240" role="img" aria-label="Gewichtung nach Wertpapier">
         {% for segment in donut %}<path d="{{ segment.path }}" class="{{ 'slot-' ~ segment.slot if segment.slot else 'slot-other' }}" fill-rule="evenodd" data-anteil="{{ segment.percent }} %" data-betrag="{{ segment.amount }} {{ head.value.currency if head.value else '' }}" data-name="{{ segment.label }}"><title>{{ segment.label }}: {{ segment.percent }} % · {{ segment.amount }} {{ head.value.currency if head.value else "" }}</title></path>{% endfor %}
-        <text x="120" y="146" class="db-donut-amount" aria-hidden="true"></text>
-        <text x="120" y="164" class="db-donut-name" aria-hidden="true"></text>
-        <text x="120" y="128" class="db-donut-total">{{ head.value_short or "–" }}&nbsp;{{ head.value.currency if head.value else "" }}</text>
+        <text x="120" y="146" class="donut-amount" aria-hidden="true"></text>
+        <text x="120" y="164" class="donut-name" aria-hidden="true"></text>
+        <text x="120" y="128" class="donut-total db-donut-total">{{ head.value_short or "–" }}&nbsp;{{ head.value.currency if head.value else "" }}</text>
       </svg>
       {% else %}<p class="empty-title">Keine bewerteten Positionen</p>{% endif %}
     </figure>

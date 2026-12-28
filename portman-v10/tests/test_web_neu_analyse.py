@@ -121,6 +121,38 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertEqual(values[-1], Decimal("300"))  # „Sonstige (2)“: 200 + 100
         self.assertEqual(sum(values), Decimal("5500"))
 
+    def _ring_amounts(self, html, section):
+        """Beträge je Anteil eines Rings (V10-439); jeder Anteil trägt auch Prozent und Name für die Mitte."""
+        ring = html[html.index(f'id="an-sec-{section}"'):]
+        ring = ring[ring.index('<svg class="donut"'):ring.index("</svg>")]
+        for marker in ('class="donut-total"', 'class="donut-amount"', 'class="donut-name"', 'class="donut-caption"'):
+            self.assertEqual(ring.count(marker), 1, marker)
+        parts = re.findall(r'data-anteil="[0-9.,]+ %" data-betrag="([0-9.,]+) €" data-name="[^"]+"', ring)
+        self.assertEqual(len(parts), ring.count("<path "))
+        return [Decimal(part.replace(".", "").replace(",", ".")) for part in parts]
+
+    def test_every_ring_carries_amounts_that_add_up(self):
+        for dim in ("klasse", "depot", "waehrung"):
+            with self.subTest(dim=dim):
+                self.assertEqual(sum(self._ring_amounts(self._get(f"/neu/analyse?date=2026-03-31&dim={dim}"), dim)), Decimal("5500"))
+        amounts = self._ring_amounts(self._get("/neu/analyse?date=2026-03-31"), "asset")
+        self.assertEqual((amounts[0], amounts[-1], sum(amounts)), (Decimal("1000"), Decimal("300"), Decimal("5500")))
+        rows = [{"name": f"Unternehmen {code}", "isin": f"{code}0000000001", "total_weight_pct": 3, "country_code": code, "sector": "Energy",
+                 "country_basis": "Risikoland"} for code in ("US", "DE", "GB", "FR", "CA", "JP", "CH", "NL", "SE", "DK", "NO", "FI", "IT", "ES", "BE", "AT",
+                                                            "AU", "NZ", "TW", "KR", "CN", "IN", "SG", "HK", "MX", "BR", "ZA", "IL", "AE", "PL")]
+        with patch("portman_v10.infrastructure.xray.combined_positions", return_value={"rows": rows, "data_as_of": "2026-03-30"}):
+            for dim in ("sektor", "branche", "region", "land", "groesse"):
+                with self.subTest(dim=dim):
+                    html = self._get(f"/neu/analyse?date=2026-03-31&dim={dim}&xray=1")
+                    self.assertEqual(sum(self._ring_amounts(html, dim)), Decimal("5500"))
+            self.assertEqual(sum(self._ring_amounts(html, "asset")), Decimal("5500"))   # X-Ray: 25 Unternehmen und Rest
+
+    def test_ring_script_covers_dashboard_and_analysis(self):
+        web = Path(__file__).resolve().parents[1] / "src" / "portman_v10" / "web"
+        script = (web / "static" / "js" / "neu.js").read_text(encoding="utf-8")
+        self.assertIn("node.closest('svg.donut')", script)
+        self.assertNotIn(".db-donut .donut'", script)
+
     def test_xray_shows_25_combined_positions_and_portfolio_weights(self):
         rows = [{"name": f"Basiswert {number}", "isin": None, "total_weight_pct": 5 - number / 10,
                  "fund_count": 2} for number in range(25)]

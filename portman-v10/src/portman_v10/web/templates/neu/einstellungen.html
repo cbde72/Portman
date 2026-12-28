@@ -2,8 +2,16 @@
 {% block title %}Darstellungseinstellungen{% endblock %}
 {% block content %}
 <section class="design-settings" aria-labelledby="design-title">
-  <header class="design-heading"><div><p class="eyebrow">Persönliche Oberfläche</p><h1 id="design-title">Darstellungseinstellungen</h1><p class="page-sub">Einheitliche Maße und Bedienelemente gelten überall. Hier passt du Lesbarkeit und Platzbedarf an.</p></div></header>
+  <header class="design-heading"><div><p class="eyebrow">Persönliche Oberfläche</p><h1 id="design-title">Darstellungseinstellungen</h1><p class="page-sub">Gilt für alle Seiten der neuen Oberfläche in diesem Browser; offene Tabs übernehmen Änderungen sofort.</p></div></header>
   <div class="design-grid">
+    <section class="card design-icon-card" aria-labelledby="icons-title"><h2 id="icons-title">Symbole der Seitenleiste</h2>
+      <fieldset class="icon-styles" aria-labelledby="icons-title">
+        {% for value, label in (("zweifarbig", "Zweifarbig"), ("kacheln", "Farbige Kacheln"), ("farbig", "Farbige Linien"), ("linien", "Schlichte Linien")) %}
+        <label class="icon-style"><input type="radio" name="design-icons" value="{{ value }}"><span class="icon-preview" data-icons="{{ value }}" aria-hidden="true">
+          {% for symbol in ("dashboard", "bestand", "analyse", "dividenden", "steuern") %}<svg class="i nav-icon" data-symbol="{{ symbol }}"><use href="#n-{{ symbol }}"/></svg>{% endfor %}
+        </span>{{ label }}</label>
+        {% endfor %}
+      </fieldset></section>
     <section class="card design-card" aria-labelledby="font-title"><div><h2 id="font-title">Schriftgröße</h2><p>Passt die Grundschrift der Oberfläche an.</p></div><label for="design-font">Größe</label><select class="select" id="design-font"><option value="small">Klein</option><option value="normal">Standard</option><option value="large">Groß</option></select></section>
     <section class="card design-type-card" aria-labelledby="type-scale-title"><div><h2 id="type-scale-title">Sechs Schriftgrößen</h2><p>Ändere die gemeinsame Größenstufe für Hinweise, Text, Tabellen und Überschriften.</p></div><div class="design-type-grid">
       {% for number, label, value in ((1, "Kompakt", 10), (2, "Klein", 12), (3, "Standard", 14), (4, "Hervorgehoben", 16), (5, "Überschrift", 20), (6, "Seitentitel", 26)) %}
@@ -19,39 +27,45 @@
 </section>
 <script nonce="{{ csp_nonce() }}">
 (() => {
-  const root = document.documentElement;
-  const controls = {font: document.querySelector('#design-font'), density: document.querySelector('#design-density'), nav: document.querySelector('#design-nav'), theme: document.querySelector('#design-theme'), skin: document.querySelector('#design-skin')};
-  const read = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch (_) { return fallback; } };
-  const write = (key, value, fallback) => { try { if (value === fallback) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) {} };
-  controls.font.value = read('v10-neu-font-size', 'normal');
-  controls.density.value = read('v10-neu-density', 'comfortable');
-  controls.nav.value = read('v10-neu-nav', 'narrow');
-  controls.theme.value = read('v10-theme', 'auto');
-  controls.skin.value = read('v10-skin', 'standard');
+  // Speichert nur; angewandt wird die Auswahl an einer Stelle (_darstellung.html, applyAppearance).
+  const status = document.querySelector('#design-saved');
+  const selects = [['#design-font', 'v10-neu-font-size', 'normal'], ['#design-density', 'v10-neu-density', 'comfortable'], ['#design-nav', 'v10-neu-nav', 'narrow'],
+                   ['#design-theme', 'v10-theme', 'auto'], ['#design-skin', 'v10-skin', 'standard']];
+  const icons = [...document.querySelectorAll('input[name="design-icons"]')];
+  const iconKey = 'v10-neu-icons', iconDefault = 'zweifarbig';
   const typeSizes = [10, 12, 14, 16, 20, 26];
-  const typeInputs = typeSizes.map((fallback, index) => {
-    const input = document.querySelector(`#design-type-${index + 1}`);
-    const key = `v10-type-size-${index + 1}`;
-    const saved = Number(read(key, String(fallback)));
-    input.value = Number.isFinite(saved) && saved >= 9 && saved <= 36 ? saved : fallback;
-    root.style.setProperty(`--type-${index + 1}`, `${input.value}px`);
-    const applyTypeSize = () => {
-      const value = Number(input.value);
-      if (!Number.isFinite(value) || value < 9 || value > 36) return;
-      root.style.setProperty(`--type-${index + 1}`, `${value}px`);
-      write(key, String(value), String(fallback));
-      document.querySelector('#design-saved').textContent = 'Schriftgrößen gespeichert.';
-    };
-    input.addEventListener('input', applyTypeSize);
-    input.addEventListener('change', applyTypeSize);
-    return input;
+  const typeInput = (index) => document.querySelector(`#design-type-${index + 1}`);
+  const read = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+  const write = (key, value, fallback) => {
+    let saved = true;
+    try { if (value === fallback) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (_) { saved = false; }
+    window.applyAppearance();
+    status.textContent = saved ? 'Gespeichert.' : 'Dieser Browser erlaubt kein Speichern; die Auswahl bleibt unverändert.';
+  };
+  const show = () => {
+    for (const [selector, key, fallback] of selects) {
+      const control = document.querySelector(selector);
+      control.value = read(key) || fallback;
+      if (control.selectedIndex < 0) control.value = fallback;
+    }
+    const chosen = icons.find((input) => input.value === read(iconKey)) || icons.find((input) => input.value === iconDefault);
+    chosen.checked = true;
+    typeSizes.forEach((fallback, index) => { const saved = Number(read(`v10-type-size-${index + 1}`)); typeInput(index).value = saved >= 9 && saved <= 36 ? saved : fallback; });
+  };
+  for (const [selector, key, fallback] of selects) document.querySelector(selector).addEventListener('change', (event) => write(key, event.target.value, fallback));
+  for (const input of icons) input.addEventListener('change', () => write(iconKey, input.value, iconDefault));
+  typeSizes.forEach((fallback, index) => typeInput(index).addEventListener('input', (event) => {
+    const value = Number(event.target.value);
+    if (Number.isFinite(value) && value >= 9 && value <= 36) write(`v10-type-size-${index + 1}`, String(value), String(fallback));
+  }));
+  document.querySelector('#design-reset').addEventListener('click', () => {
+    for (const key of [...selects.map((entry) => entry[1]), iconKey, ...typeSizes.map((_, index) => `v10-type-size-${index + 1}`)]) { try { localStorage.removeItem(key); } catch (_) {} }
+    window.applyAppearance();
+    show();
+    status.textContent = 'Standarddarstellung wiederhergestellt.';
   });
-  controls.font.addEventListener('change', () => { const value = controls.font.value; if (value === 'normal') delete root.dataset.fontSize; else root.dataset.fontSize = value; write('v10-neu-font-size', value, 'normal'); });
-  controls.density.addEventListener('change', () => { const compact = controls.density.value === 'compact'; root.classList.toggle('dense', compact); write('v10-neu-density', controls.density.value, 'comfortable'); });
-  controls.nav.addEventListener('change', () => { const wide = controls.nav.value === 'wide'; root.classList.toggle('nav-wide', wide); write('v10-neu-nav', controls.nav.value, 'narrow'); });
-  controls.theme.addEventListener('change', () => { const value = controls.theme.value; if (value === 'auto') delete root.dataset.theme; else root.dataset.theme = value; write('v10-theme', value, 'auto'); });
-  controls.skin.addEventListener('change', () => { const value = controls.skin.value; if (value === 'standard') delete root.dataset.skin; else root.dataset.skin = value; write('v10-skin', value, 'standard'); });
-  document.querySelector('#design-reset').addEventListener('click', () => { controls.font.value = 'normal'; controls.density.value = 'comfortable'; controls.nav.value = 'narrow'; controls.theme.value = 'auto'; controls.skin.value = 'standard'; delete root.dataset.fontSize; delete root.dataset.theme; delete root.dataset.skin; root.classList.remove('dense', 'nav-wide'); typeSizes.forEach((value, index) => { typeInputs[index].value = value; root.style.setProperty(`--type-${index + 1}`, `${value}px`); }); for (const key of ['v10-neu-font-size', 'v10-neu-density', 'v10-neu-nav', 'v10-theme', 'v10-skin', ...typeSizes.map((_, index) => `v10-type-size-${index + 1}`)]) { try { localStorage.removeItem(key); } catch (_) {} } document.querySelector('#design-saved').textContent = 'Standarddarstellung wiederhergestellt.'; });
+  window.addEventListener('storage', show);
+  show();
 })();
 </script>
 {% endblock %}

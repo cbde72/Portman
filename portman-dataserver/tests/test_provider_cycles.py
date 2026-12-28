@@ -134,7 +134,8 @@ class CycleTests(unittest.TestCase):
         self.catalog.write_text(json.dumps({"securities": [{"isin": record["isin"], "name": "Papier", "symbol": "S0"}]}), encoding="utf-8")
         for module in (leeway_scheduler, eodhd_scheduler):
             (self.data / module.OUTPUT.name).write_text(json.dumps({"securities": [record]}), encoding="utf-8")
-        with patch.object(leeway_scheduler, "get_json", return_value=[]) as leeway:
+        with patch.object(leeway_scheduler, "get_json", return_value=[]) as leeway, \
+                patch.dict(leeway_scheduler.INTERVAL_DAYS, {name: 1 for name in leeway_scheduler.INTERVAL_DAYS}):
             leeway_scheduler.run_cycle()
         starts = {call.args[2]["from"] for call in leeway.call_args_list if call.args[0].startswith(("dividends/", "splits/"))}
         self.assertEqual(starts, {(yesterday - timedelta(days=leeway_scheduler.OVERLAP_DAYS)).isoformat()})
@@ -145,13 +146,16 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(starts, {(yesterday - timedelta(days=eodhd_scheduler.OVERLAP_DAYS)).isoformat()})
 
     def test_leeway_stays_within_day_limit(self):
-        def answer(path, api_key, params=None):
-            api_budget.reserve("leeway")
+        def answer(path, api_key, params=None, cost=1):
+            api_budget.reserve("leeway", cost)
             return [{"ISIN": path.rsplit("/", 1)[1], "Code": "S", "Exchange": "US"}] if path.startswith("general") else [{"date": TODAY.isoformat(), "close": 1}]
 
         with patch.object(leeway_scheduler, "get_json", side_effect=answer):
-            total = sum(leeway_scheduler.run_cycle()["api_calls"] for _ in range(3))
-        self.assertEqual(total, 48)
+            first = sum(leeway_scheduler.run_cycle()["units"] for _ in range(3))
+            self.clock.now += 90000
+            second = sum(leeway_scheduler.run_cycle()["units"] for _ in range(3))
+        # 12 Papiere zu je 5 Einheiten: 50 am ersten Tag, der Rest am nächsten.
+        self.assertEqual((first, second), (50, 10))
         self.assertTrue(all(row["quotes"] for row in self.rows(leeway_scheduler.OUTPUT.name)))
 
     def test_twelve_data_full_day_stays_within_limits(self):

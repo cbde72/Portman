@@ -1,0 +1,123 @@
+/* Persönliche Darstellung (Seite „Darstellung“): Schriftgrößen, Dichte, Skins und Symbole. Jede Seite unter /neu lädt diese Datei
+   nach ihrem eigenen Stylesheet; die Auswahl setzt templates/_darstellung.html an <html>. */
+:root {
+  --type-1: 10px;
+  --type-2: 12px;
+  --type-3: 14px;
+  --type-4: 16px;
+  --type-5: 20px;
+  --type-6: 26px;
+  --base-font-size: var(--type-3);
+  --control-height: 36px;
+  --table-cell-y: 10px;
+  --layout-gap: 16px;
+}
+html[data-font-size="small"] { --base-font-size: calc(var(--type-3) * .93); }
+html[data-font-size="large"] { --base-font-size: calc(var(--type-3) * 1.1); }
+html.dense { --control-height: 32px; --table-cell-y: 6px; --layout-gap: 12px; }
+
+/* Skins prägen Flächen, Rahmen, Akzente und Kartenform; semantische Gewinn-/Verlustfarben bleiben gleich. */
+:root[data-skin="ocean"] {
+  --accent: #087e8b; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --text: #18353a; --text-2: #526f74; --text-3: #748d91;
+  --bg: color-mix(in srgb, #bcecf0 22%, #f4f5f7); --surface: color-mix(in srgb, #e5f7f8 30%, #fff);
+  --surface-2: color-mix(in srgb, #9ddde3 38%, #fff); --border: color-mix(in srgb, #087e8b 22%, #e3e6eb);
+  --radius: 16px; --radius-sm: 12px;
+}
+:root[data-skin="forest"] {
+  --accent: #287447; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --text: #223629; --text-2: #586e5e; --text-3: #7d9182;
+  --bg: color-mix(in srgb, #d5e8d8 28%, #f4f5f7); --surface: color-mix(in srgb, #eef7ef 30%, #fff);
+  --surface-2: color-mix(in srgb, #c2dec6 36%, #fff); --border: color-mix(in srgb, #287447 20%, #e3e6eb);
+  --radius: 10px; --radius-sm: 7px;
+}
+:root[data-skin="plum"] {
+  --accent: #8a4ca8; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --text: #32233b; --text-2: #705d79; --text-3: #96889d;
+  --bg: color-mix(in srgb, #eadcf2 26%, #f4f5f7); --surface: color-mix(in srgb, #f8f0fb 30%, #fff);
+  --surface-2: color-mix(in srgb, #dfc7ec 36%, #fff); --border: color-mix(in srgb, #8a4ca8 20%, #e3e6eb);
+  --radius: 19px; --radius-sm: 13px;
+}
+:root[data-theme="dark"][data-skin="ocean"] { --accent: #55c5d1; --text: #e0f2f3; --text-2: #a7c7ca; --text-3: #799da1; --bg: color-mix(in srgb, #0d2930 48%, #0d1117); --surface: color-mix(in srgb, #16363d 42%, #151a22); --surface-2: color-mix(in srgb, #1d4850 40%, #1c222c); --border: color-mix(in srgb, #55c5d1 24%, #262d39); }
+:root[data-theme="dark"][data-skin="forest"] { --accent: #70c68e; --text: #e3f0e5; --text-2: #b2c8b6; --text-3: #829b87; --bg: color-mix(in srgb, #183021 42%, #0d1117); --surface: color-mix(in srgb, #203b2a 36%, #151a22); --surface-2: color-mix(in srgb, #294a34 36%, #1c222c); --border: color-mix(in srgb, #70c68e 22%, #262d39); }
+:root[data-theme="dark"][data-skin="plum"] { --accent: #ce92e8; --text: #f0e5f4; --text-2: #c9b5d1; --text-3: #9c87a5; --bg: color-mix(in srgb, #302039 42%, #0d1117); --surface: color-mix(in srgb, #3b2945 36%, #151a22); --surface-2: color-mix(in srgb, #4b3159 36%, #1c222c); --border: color-mix(in srgb, #ce92e8 22%, #262d39); }
+/* Zusätzliche Skins mit eigener Schrift-, Flächen- und Akzentpalette. */
+:root[data-skin="sunset"] { --accent: #bd4d32; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --text: #43271f; --text-2: #79564b; --text-3: #9a7b71; --bg: color-mix(in srgb, #f3d9cf 27%, #f4f5f7); --surface: color-mix(in srgb, #fff1eb 30%, #fff); --surface-2: color-mix(in srgb, #efc3b4 35%, #fff); --border: color-mix(in srgb, #bd4d32 20%, #e3e6eb); --radius: 14px; --radius-sm: 9px; }
+:root[data-skin="rose"] { --accent: #b33e70; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --text: #402531; --text-2: #765565; --text-3: #987d89; --bg: color-mix(in srgb, #f1d8e2 27%, #f4f5f7); --surface: color-mix(in srgb, #fff0f5 30%, #fff); --surface-2: color-mix(in srgb, #edc2d2 35%, #fff); --border: color-mix(in srgb, #b33e70 20%, #e3e6eb); --radius: 18px; --radius-sm: 12px; }
+:root[data-skin="amber"] { --accent: #94620a; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --text: #3c3017; --text-2: #75633e; --text-3: #978666; --bg: color-mix(in srgb, #f0e2bc 25%, #f4f5f7); --surface: color-mix(in srgb, #fff8e6 32%, #fff); --surface-2: color-mix(in srgb, #ead59e 36%, #fff); --border: color-mix(in srgb, #94620a 20%, #e3e6eb); --radius: 12px; --radius-sm: 8px; }
+:root[data-skin="graphite"] { --accent: #536477; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --text: #252d36; --text-2: #5c6874; --text-3: #818b94; --bg: color-mix(in srgb, #cbd2d9 22%, #f4f5f7); --surface: color-mix(in srgb, #e9edf0 35%, #fff); --surface-2: color-mix(in srgb, #c4cdd5 34%, #fff); --border: color-mix(in srgb, #536477 22%, #e3e6eb); --radius: 8px; --radius-sm: 5px; }
+:root[data-skin="cobalt"] { --accent: #0047ab; --accent-soft: #d6e5ff; --text: #10244a; --text-2: #29456d; --text-3: #405d86; --bg: #dce8fa; --surface: #fff; --surface-2: #c4d8f6; --border: #7694c0; --radius: 8px; --radius-sm: 5px; }
+:root[data-skin="emerald"] { --accent: #00643d; --accent-soft: #d0f0df; --text: #123626; --text-2: #2d5942; --text-3: #47745b; --bg: #d8eee1; --surface: #fff; --surface-2: #bde1ca; --border: #6e9a7d; --radius: 8px; --radius-sm: 5px; }
+:root[data-skin="ruby"] { --accent: #a01832; --accent-soft: #f9dbe1; --text: #451820; --text-2: #74313d; --text-3: #934a56; --bg: #f4dce0; --surface: #fff; --surface-2: #ecc3cb; --border: #b57982; --radius: 8px; --radius-sm: 5px; }
+:root[data-theme="dark"][data-skin="sunset"] { --accent: #f19375; --text: #f5e5df; --text-2: #d3b3a8; --text-3: #a98d84; --bg: color-mix(in srgb, #3b211a 42%, #0d1117); --surface: color-mix(in srgb, #4a2b22 36%, #151a22); --surface-2: color-mix(in srgb, #61392d 36%, #1c222c); --border: color-mix(in srgb, #f19375 22%, #262d39); }
+:root[data-theme="dark"][data-skin="rose"] { --accent: #ed83ae; --text: #f5e4eb; --text-2: #d5b3c1; --text-3: #aa8997; --bg: color-mix(in srgb, #39202c 42%, #0d1117); --surface: color-mix(in srgb, #482a38 36%, #151a22); --surface-2: color-mix(in srgb, #5c3547 36%, #1c222c); --border: color-mix(in srgb, #ed83ae 22%, #262d39); }
+:root[data-theme="dark"][data-skin="amber"] { --accent: #e5b85f; --text: #f3ecdb; --text-2: #d0c19e; --text-3: #a69776; --bg: color-mix(in srgb, #342c1b 42%, #0d1117); --surface: color-mix(in srgb, #433922 36%, #151a22); --surface-2: color-mix(in srgb, #594a2b 36%, #1c222c); --border: color-mix(in srgb, #e5b85f 22%, #262d39); }
+:root[data-theme="dark"][data-skin="graphite"] { --accent: #a6b8ca; --text: #e7ebef; --text-2: #b4bec8; --text-3: #8995a0; --bg: color-mix(in srgb, #252d36 42%, #0d1117); --surface: color-mix(in srgb, #303945 36%, #151a22); --surface-2: color-mix(in srgb, #3c4855 36%, #1c222c); --border: color-mix(in srgb, #a6b8ca 22%, #262d39); }
+:root[data-theme="dark"][data-skin="cobalt"] { --accent: #8db9ff; --accent-soft: #183966; --text: #f1f5ff; --text-2: #c5d5f1; --text-3: #9db5dc; --bg: #07142a; --surface: #0e2344; --surface-2: #19345c; --border: #5578ad; }
+:root[data-theme="dark"][data-skin="emerald"] { --accent: #73e0aa; --accent-soft: #123d2b; --text: #effbf4; --text-2: #c1e1ce; --text-3: #99c3a9; --bg: #071b12; --surface: #0d2b1d; --surface-2: #17402c; --border: #4e9670; }
+:root[data-theme="dark"][data-skin="ruby"] { --accent: #ff91a3; --accent-soft: #4d1a26; --text: #fff1f3; --text-2: #f0c3cb; --text-3: #d99aa5; --bg: #260a11; --surface: #3a101a; --surface-2: #541a28; --border: #a94e5f; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-skin="ocean"] { --accent: #55c5d1; --text: #e0f2f3; --text-2: #a7c7ca; --text-3: #799da1; --bg: color-mix(in srgb, #0d2930 48%, #0d1117); --surface: color-mix(in srgb, #16363d 42%, #151a22); --surface-2: color-mix(in srgb, #1d4850 40%, #1c222c); --border: color-mix(in srgb, #55c5d1 24%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="forest"] { --accent: #70c68e; --text: #e3f0e5; --text-2: #b2c8b6; --text-3: #829b87; --bg: color-mix(in srgb, #183021 42%, #0d1117); --surface: color-mix(in srgb, #203b2a 36%, #151a22); --surface-2: color-mix(in srgb, #294a34 36%, #1c222c); --border: color-mix(in srgb, #70c68e 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="plum"] { --accent: #ce92e8; --text: #f0e5f4; --text-2: #c9b5d1; --text-3: #9c87a5; --bg: color-mix(in srgb, #302039 42%, #0d1117); --surface: color-mix(in srgb, #3b2945 36%, #151a22); --surface-2: color-mix(in srgb, #4b3159 36%, #1c222c); --border: color-mix(in srgb, #ce92e8 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="sunset"] { --accent: #f19375; --text: #f5e5df; --text-2: #d3b3a8; --text-3: #a98d84; --bg: color-mix(in srgb, #3b211a 42%, #0d1117); --surface: color-mix(in srgb, #4a2b22 36%, #151a22); --surface-2: color-mix(in srgb, #61392d 36%, #1c222c); --border: color-mix(in srgb, #f19375 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="rose"] { --accent: #ed83ae; --text: #f5e4eb; --text-2: #d5b3c1; --text-3: #aa8997; --bg: color-mix(in srgb, #39202c 42%, #0d1117); --surface: color-mix(in srgb, #482a38 36%, #151a22); --surface-2: color-mix(in srgb, #5c3547 36%, #1c222c); --border: color-mix(in srgb, #ed83ae 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="amber"] { --accent: #e5b85f; --text: #f3ecdb; --text-2: #d0c19e; --text-3: #a69776; --bg: color-mix(in srgb, #342c1b 42%, #0d1117); --surface: color-mix(in srgb, #433922 36%, #151a22); --surface-2: color-mix(in srgb, #594a2b 36%, #1c222c); --border: color-mix(in srgb, #e5b85f 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="graphite"] { --accent: #a6b8ca; --text: #e7ebef; --text-2: #b4bec8; --text-3: #8995a0; --bg: color-mix(in srgb, #252d36 42%, #0d1117); --surface: color-mix(in srgb, #303945 36%, #151a22); --surface-2: color-mix(in srgb, #3c4855 36%, #1c222c); --border: color-mix(in srgb, #a6b8ca 22%, #262d39); }
+  :root:not([data-theme="light"])[data-skin="cobalt"] { --accent: #8db9ff; --accent-soft: #183966; --text: #f1f5ff; --text-2: #c5d5f1; --text-3: #9db5dc; --bg: #07142a; --surface: #0e2344; --surface-2: #19345c; --border: #5578ad; }
+  :root:not([data-theme="light"])[data-skin="emerald"] { --accent: #73e0aa; --accent-soft: #123d2b; --text: #effbf4; --text-2: #c1e1ce; --text-3: #99c3a9; --bg: #071b12; --surface: #0d2b1d; --surface-2: #17402c; --border: #4e9670; }
+  :root:not([data-theme="light"])[data-skin="ruby"] { --accent: #ff91a3; --accent-soft: #4d1a26; --text: #fff1f3; --text-2: #f0c3cb; --text-3: #d99aa5; --bg: #260a11; --surface: #3a101a; --surface-2: #541a28; --border: #a94e5f; }
+}
+
+
+*, *::before, *::after { box-sizing: border-box; }
+
+/* Symbole der Seitenleiste (V10-441): vier Stile über html[data-icons]; .icon-preview zeigt sie in den Einstellungen.
+   Farbe je Seite in --ic; die Form unterscheidet die Seiten auch ohne Farbe. .nf = Fläche für zweifarbige Darstellung. */
+.nf { fill: var(--icon-fill, none); }
+.nav-icon { box-sizing: border-box; }
+[data-symbol="dashboard"] { --ic-base: #2563eb; } [data-symbol="bestand"] { --ic-base: #7c3aed; } [data-symbol="analyse"] { --ic-base: #c026d3; }
+[data-symbol="dividenden"] { --ic-base: #15803d; } [data-symbol="steuern"] { --ic-base: #c2410c; } [data-symbol="optimierung"] { --ic-base: #be123c; }
+[data-symbol="import"] { --ic-base: #0369a1; } [data-symbol="hintergrund"] { --ic-base: #a16207; } [data-symbol="server"] { --ic-base: #0f766e; }
+[data-symbol="buchungen"] { --ic-base: #4d7c0f; } [data-symbol="markt"] { --ic-base: #0e7490; } [data-symbol="stammdaten"] { --ic-base: #9d174d; }
+[data-symbol="doku"] { --ic-base: #6d28d9; } [data-symbol="darstellung"] { --ic-base: #a21caf; }
+[data-symbol] { --ic: var(--ic-base); }
+:root[data-theme="dark"] [data-symbol] { --ic: color-mix(in oklab, var(--ic-base) 55%, #fff); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) [data-symbol] { --ic: color-mix(in oklab, var(--ic-base) 55%, #fff); } }
+:is(html:is([data-icons="farbig"], [data-icons="zweifarbig"]) :is(.rail, .app-nav), .icon-preview:is([data-icons="farbig"], [data-icons="zweifarbig"])) svg.nav-icon { stroke: var(--ic); width: 21px; height: 21px; margin: 0 -1.5px; }
+:is(html[data-icons="zweifarbig"] :is(.rail, .app-nav), .icon-preview[data-icons="zweifarbig"]) svg.nav-icon { --icon-fill: color-mix(in srgb, var(--ic) 30%, transparent); }
+:is(html[data-icons="kacheln"] :is(.rail, .app-nav), .icon-preview[data-icons="kacheln"]) svg.nav-icon {
+  width: 28px; height: 28px; margin: 0 -5px; padding: 5px; border-radius: 9px; stroke: #fff; --icon-fill: rgb(255 255 255 / 28%);
+  background: linear-gradient(145deg, color-mix(in oklab, var(--ic-base) 88%, #fff), var(--ic-base)); box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
+}
+@media (forced-colors: active) { svg.nav-icon { stroke: CanvasText !important; background: none !important; --icon-fill: none !important; } }
+/* Auswahl in den Einstellungen */
+.design-grid { grid-auto-flow: dense; }
+.design-grid > .card { margin: 0; }
+.design-card { grid-template-rows: auto 1fr; }
+.design-card > div:first-child { grid-row: 1 / 3; }
+.design-card > label { align-self: end; }
+.design-card > .select { align-self: start; }
+.design-icon-card { grid-column: 1 / -1; }
+.design-icon-card h2 { margin: 0; font-size: var(--type-4); }
+.icon-styles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0 0; padding: 0; border: 0; }
+.icon-style { position: relative; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font-size: var(--type-2); font-weight: 600; color: var(--text); }
+.icon-style input { position: absolute; opacity: 0; }
+.icon-style:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.icon-style:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; min-height: 30px; padding: 0 5px; }
+@media (max-width: 900px) { .icon-styles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Seiten unter /neu im Gerüst der bisherigen Oberfläche (Onlineabruf, Kurscache, Bestandsabgleich): dieselben Einstellungen,
+   übersetzt in deren Variablen. Das Gerüst rechnet in rem, deshalb folgt die Grundschrift der Seite. */
+html[data-geruest="klassisch"] { font-size: calc(var(--base-font-size) * 16 / 14); }
+html[data-geruest="klassisch"] body { font-size: var(--base-font-size); }
+html[data-geruest="klassisch"] main h1 { font-size: var(--type-6); }
+html[data-geruest="klassisch"] main h2 { font-size: var(--type-5); }
+html[data-geruest="klassisch"] main h3 { font-size: var(--type-4); }
+html[data-geruest="klassisch"] main small { font-size: var(--type-2); }
+html[data-geruest="klassisch"].dense main :is(th, td) { padding-block: 3px; }
+html[data-geruest="klassisch"].dense main :is(section, fieldset, .card) { padding-block: 8px; margin-bottom: 8px; }
+html[data-geruest="klassisch"][data-skin] { --muted: var(--text-2); --accent-strong: var(--accent); --radius-lg: var(--radius); }
+html[data-geruest="klassisch"] svg.nav-icon { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; width: 18px; height: 18px; }
+html[data-geruest="klassisch"] .app-nav a { gap: 10px; }

@@ -557,25 +557,33 @@
     window.addEventListener('hashchange', openTarget);
   }
 
-  // Ring im Dashboard (V10-377): über einem Anteil steht dieser mit Betrag (V10-379) in der Mitte, sonst der Gesamtwert.
-  const ring = document.querySelector('.db-donut .donut');
-  const ringTotal = ring && ring.querySelector('.db-donut-total');
-  if (ringTotal) {
-    const ringName = ring.querySelector('.db-donut-name');
-    const ringAmount = ring.querySelector('.db-donut-amount');
-    const total = ringTotal.textContent;
-    const showPart = (part) => {
-      ringTotal.textContent = part ? part.dataset.anteil : total;
-      ringTotal.setAttribute('y', part ? '122' : '128');
-      if (ringAmount) ringAmount.textContent = part ? part.dataset.betrag : '';
-      let name = part ? part.dataset.name : '';
-      ringName.textContent = name;
-      while (name.length > 3 && ringName.getComputedTextLength() > 100) {
-        name = name.slice(0, -1).trimEnd();
-        ringName.textContent = `${name}…`;
-      }
-    };
-    ring.addEventListener('pointerover', (event) => showPart(event.target.closest('path[data-anteil]')));
-    ring.addEventListener('pointerleave', () => showPart(null));
-  }
+  // Ringe im Dashboard (V10-377) und in der Analyse (V10-439): über einem Anteil steht dieser mit Betrag (V10-379) in der Mitte,
+  // sonst der Gesamtwert. Am Dokument angemeldet, damit es auch für nachgeladene Ringe gilt.
+  const showPart = (ring, part) => {
+    const total = ring.querySelector('.donut-total');
+    const name = ring.querySelector('.donut-name');
+    const amount = ring.querySelector('.donut-amount');
+    if (!total || !name || !amount) return;
+    if (ring.dataset.gesamt === undefined) { ring.dataset.gesamt = total.textContent; ring.dataset.hoehe = total.getAttribute('y'); }
+    total.textContent = part ? part.dataset.anteil : ring.dataset.gesamt;
+    total.setAttribute('y', part ? '122' : ring.dataset.hoehe);
+    amount.textContent = part ? part.dataset.betrag : '';
+    const caption = ring.querySelector('.donut-caption');
+    if (caption) caption.style.visibility = part ? 'hidden' : '';
+    let text = part ? part.dataset.name : '';
+    name.textContent = text;
+    while (text.length > 3 && name.getComputedTextLength() > 100) {
+      text = text.slice(0, -1).trimEnd();
+      name.textContent = `${text}…`;
+    }
+  };
+  const ringOf = (node) => (node instanceof Element ? node.closest('svg.donut') : null);
+  document.addEventListener('pointerover', (event) => {
+    const ring = ringOf(event.target);
+    if (ring) showPart(ring, event.target.closest('path[data-anteil]'));
+  });
+  document.addEventListener('pointerout', (event) => {
+    const ring = ringOf(event.target);
+    if (ring && ringOf(event.relatedTarget) !== ring) showPart(ring, null);
+  });
 })();

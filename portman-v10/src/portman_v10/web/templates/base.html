@@ -1,21 +1,26 @@
 {% from "_ui.html" import icon -%}
 {% from "classic_navigation.html" import primary as classic_primary, tabs as classic_tabs with context -%}
 <!doctype html>
-<html lang="de">
+{# Seiten unter /neu übernehmen auch in diesem Gerüst die persönliche Darstellung (V10-441). #}
+{% set own_look = request.path.startswith("/neu/") -%}
+<html lang="de"{% if own_look %} data-geruest="klassisch"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   {% block head %}{% endblock %}
+  {% if own_look %}{% include "_darstellung.html" %}{% else %}
   <script nonce="{{ csp_nonce() }}">
     // Gewähltes Farbschema vor dem ersten Zeichnen setzen, damit nichts aufblitzt.
     try { const theme = localStorage.getItem('v10-theme'); if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme; } catch (_) {}
   </script>
+  {% endif %}
   <title>{% block title %}{% endblock %} · Portman V10</title>
   {# Designsystem als eigene Datei (29.11.2026); htmx lokal im Paket, ohne Eval/Skriptausführung und ohne Verlaufsspeicher
      im Browser (keine Kontodaten in localStorage). Ohne JavaScript bleiben alle Links und Formulare normale Seitenaufrufe. #}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/portman.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/classic-navigation.css') }}">
+  {% if own_look %}<link rel="stylesheet" href="{{ url_for('static', filename='css/darstellung.css') }}">{% endif %}
   <meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false, "includeIndicatorStyles": false, "historyCacheSize": 0, "refreshOnHistoryMiss": true, "scrollIntoViewOnBoost": false, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "4..", "swap": true, "error": true}, {"code": "...", "swap": false, "error": true}]}'>
   <script src="{{ url_for('static', filename='js/position.js') }}"></script>
   <script src="{{ url_for('static', filename='vendor/htmx-2.0.4.min.js') }}" defer></script>
@@ -39,6 +44,7 @@
       <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
     </defs>
   </svg>
+  {% if own_look %}{% include "_nav_symbole.html" %}{% endif %}
   <div class="app-shell">
   <aside class="app-sidebar">
     <a class="brand" href="{{ url_for('overview_page') }}">Portman <span>V10</span></a>
@@ -48,7 +54,7 @@
     {% set neu_endpoint, neu_args = neu_targets.get(active, ("neu_dashboard_page", {})) %}
     <a class="ui-switch" id="ui-switch" href="{{ url_for(neu_endpoint, **neu_args) }}" target="_blank" rel="noopener" title="Zur neuen Oberfläche (öffnet einen neuen Tab)">Zur neuen Oberfläche ↗</a>
     <nav class="app-nav" aria-label="Hauptnavigation">
-      {{ classic_primary(active) }}
+      {{ classic_primary(active, own_look=own_look) }}
     </nav>
     <div class="sidebar-foot">
       <span class="profile-chip" title="{{ profile }}">Testprofil</span>

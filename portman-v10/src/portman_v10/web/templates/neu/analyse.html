@@ -5,9 +5,11 @@
         <figure class="card donut-card">
           {% if section.segments %}
           <svg class="donut" viewBox="-24 -14 288 268" role="img" aria-label="{{ section.title }}: Anteile am Kurswert">
-            {% for segment in section.segments %}<path d="{{ segment.path }}" class="{{ 'slot-' ~ segment.slot if segment.slot else 'slot-other' }}" fill-rule="evenodd"><title>{{ segment.label }}: {{ segment.percent }} %</title></path>{% endfor %}
+            {% for segment in section.segments %}<path d="{{ segment.path }}" class="{{ 'slot-' ~ segment.slot if segment.slot else 'slot-other' }}" fill-rule="evenodd" data-anteil="{{ segment.percent }} %" data-betrag="{{ segment.amount.text }} {{ segment.amount.currency }}" data-name="{{ segment.label }}"><title>{{ segment.label }}: {{ segment.percent }} % · {{ segment.amount.text }} {{ segment.amount.currency }}</title></path>{% endfor %}
             {% for segment in section.segments if segment.label_at %}<g class="donut-label" aria-hidden="true"><rect x="{{ segment.label_at.x|float - 22 }}" y="{{ segment.label_at.y|float - 8 }}" width="44" height="16" rx="8"/><text x="{{ segment.label_at.x }}" y="{{ segment.label_at.y|float + 3.5 }}">{{ segment.percent }}&nbsp;%</text></g>{% endfor %}
             <text x="120" y="110" class="donut-caption">Gesamt</text>
+            <text x="120" y="146" class="donut-amount" aria-hidden="true"></text>
+            <text x="120" y="164" class="donut-name" aria-hidden="true"></text>
             <text x="120" y="130" class="donut-total">{{ section.total.text if section.total else "–" }}&nbsp;{{ section.total.currency if section.total else "" }}</text>
           </svg>
           {% else %}<p class="empty-title">Keine bewerteten Positionen</p>{% endif %}

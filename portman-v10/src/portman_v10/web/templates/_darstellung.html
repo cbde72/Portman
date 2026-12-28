@@ -1,0 +1,26 @@
+<script nonce="{{ csp_nonce() }}">
+    // Persönliche Darstellung vor dem ersten Zeichnen anwenden; einzige Stelle, die die gespeicherte Auswahl auswertet.
+    // Offene Seiten in anderen Tabs übernehmen eine Änderung sofort (Ereignis „storage“).
+    window.applyAppearance = () => {
+      const root = document.documentElement;
+      const read = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+      const choose = (name, key, allowed, fallback) => {
+        const value = read(key);
+        if (allowed.includes(value)) root.dataset[name] = value; else if (fallback) root.dataset[name] = fallback; else delete root.dataset[name];
+      };
+      choose('theme', 'v10-theme', ['light', 'dark']);
+      choose('skin', 'v10-skin', ['ocean', 'forest', 'plum', 'sunset', 'rose', 'amber', 'graphite', 'cobalt', 'emerald', 'ruby']);
+      choose('fontSize', 'v10-neu-font-size', ['small', 'large']);
+      choose('icons', 'v10-neu-icons', ['linien', 'farbig', 'zweifarbig', 'kacheln'], 'zweifarbig');
+      root.classList.toggle('nav-wide', read('v10-neu-nav') === 'wide');
+      root.classList.toggle('dense', read('v10-neu-density') === 'compact');
+      for (let step = 1; step <= 6; step += 1) {
+        const value = Number(read(`v10-type-size-${step}`));
+        if (Number.isFinite(value) && value >= 9 && value <= 36) root.style.setProperty(`--type-${step}`, `${value}px`);
+        else root.style.removeProperty(`--type-${step}`);
+      }
+    };
+    document.documentElement.classList.add('js');
+    window.applyAppearance();
+    window.addEventListener('storage', window.applyAppearance);
+  </script>
