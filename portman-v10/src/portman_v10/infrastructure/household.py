@@ -13,7 +13,7 @@ from portman_v10.application.annual_forecast import _all_pages
 from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import ApplicationError, CashFlowCategoryInput, CashFlowCategoryRuleInput, ErrorCode
 from portman_v10.application.household import (
-    CARD, DEFAULT_CATEGORIES, OPEN, TRANSFER, CardStatus, HouseholdBook, HouseholdEntry, HouseholdSettings, is_card_payment, pattern_of, payee_of)
+    CARD, DEFAULT_CATEGORIES, OPEN, TRANSFER, CardStatus, HouseholdBook, HouseholdEntry, HouseholdSettings, compact_text, is_card_payment, pattern_of, payee_of)
 
 HOUSEHOLD_NAME = "haushalt.json"
 
@@ -101,8 +101,9 @@ def build_book(service) -> HouseholdBook:
         text = " ".join(" ".join((row["original_text"] or "", row["counterparty"] or "", row["purpose"] or "")).split())   # wie bei den Regeln
         payee = payee_of(row["original_text"] or row["purpose"] or "", row["counterparty"])
         category = TRANSFER if row["classification"] == "internal_transfer" else row["category"] or OPEN
+        compact = compact_text(text)
         for key, card in cards.items():
-            if row["account_id"] == key or not (row["linked_account"] == key or is_card_payment(text, card.institution or "", numbers[key])):
+            if row["account_id"] == key or not (row["linked_account"] == key or is_card_payment(compact, card.institution or "", numbers[key])):
                 continue
             if category == TRANSFER and row["linked_account"] != key:   # z. B. zurückgewiesene Zahlung, mit ihrer Rückbuchung verknüpft
                 continue

@@ -45,7 +45,7 @@ class CachedCloses:
         if self._ends[symbol] is None:
             return None
         try:
-            rows = self._cache.eur_series(symbol, start, end, basis="close", _db=self._db)
+            rows = self._cache.eur_series(symbol, start, end, basis="close", _db=self._db, _rates=self._rates.setdefault((start, end), {}))
         except ValueError:             # keine gültige Kennung oder mehrere Währungen im Cache
             return None
         row = next((row for row in (reversed(rows) if newest else rows) if row["value"] is not None), None)

@@ -25,6 +25,21 @@ Stand: 24. Dezember 2026. Gemessen auf dem PC des Nutzers, teils am laufenden Pr
 
 **Importliste (V10-378):** Jede Seite fragt sie für die Navigation ab. 26 → 15 ms und nur noch einmal je Aufruf; Inhalt bei fünf Filtern unverändert.
 
+**Langsame Abfragen (V10-436, 28. Dezember 2026):** Gemessen an einer Kopie der Datenbank, in Sekunden; 142 Berechnungen alt gegen neu ohne Abweichung.
+
+| Seite | vorher | nachher |
+|---|---|---|
+| Belege erneut einlesen (vorher am laufenden Programm) | 2,4 | 0,3 |
+| Importdetails nach Rücknahme | 0,80 | 0,13 |
+| Überträge | 0,71 | 0,22 |
+| Zuordnungen | 0,55 | 0,20 |
+| Steuern | 1,04 | 0,66 |
+| Freistellung | 1,59 | 0,80 |
+| Vorabpauschale | 0,71 | 0,52 |
+| Überblick in der Portfolioanalyse | 0,63 | 0,47 |
+
+Erster Aufruf ohne gespeicherte Ergebnisse, etwa nach einer Programmaktualisierung: Dividenden 6,4 → 4,3, danach Steuern 15,8 → 6,7, Haushaltsbuch 2,2 → 1,3, Depotbestand 2,3 → 1,1. Zusätzliche Datenbankindizes brachten dabei fast nichts; das Schema bleibt unverändert.
+
 ## Nicht umgesetzt: Dashboard in Teilen laden
 
 Ohne gleichzeitige Hintergrundrechnung braucht das Dashboard rund 0,35 s. Nachgeladene Kacheln verschöben den Inhalt, während die Seite beim Anklicken stehen bleiben soll (V10-374). Der frühere Eindruck kam vor allem von der gleichzeitig laufenden historischen Rechnung.

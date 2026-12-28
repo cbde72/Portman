@@ -276,7 +276,7 @@ class SQLiteStoreTests(unittest.TestCase):
             "opening-spin-lot-a", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
             quantity=ExactValue("4"), acquired_on=date(2020,1,1), acquisition_cost=ExactValue("40"), cost_currency="EUR"))
         second = self.store.record_opening(OpeningBalanceInput(
-            "opening-spin-lot-b", "demo-depot", date(2025,1,2), instrument_id="demo-fund",
+            "opening-spin-lot-b", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
             quantity=ExactValue("6"), acquired_on=date(2021,1,1), acquisition_cost=ExactValue("90"), cost_currency="EUR"))
         with self.store.transaction() as connection:
             connection.execute("UPDATE acquisition_lots SET fee_decimal='4',fee_currency='EUR' WHERE lot_id=?", (first.lot_id,))
@@ -359,7 +359,7 @@ class SQLiteStoreTests(unittest.TestCase):
             self.assertEqual(tuple(row), ("6", "99.99", "EUR", "7.5", "EUR"))
         finally:
             connection.close()
-        self.store.record_opening(OpeningBalanceInput("opening-merger", "demo-depot", date(2025,2,2), instrument_id=target.instrument_id,
+        self.store.record_opening(OpeningBalanceInput("opening-merger", "demo-depot", date(2025,2,1), instrument_id=target.instrument_id,
             quantity=ExactValue("1"), acquired_on=date(2021,1,1), acquisition_cost=ExactValue("3"), cost_currency="EUR"))
         with self.store.transaction() as connection:
             connection.execute("UPDATE acquisition_lots SET fee_decimal='0.3',fee_currency='EUR' WHERE lot_id='opening-lot-opening-merger'")
@@ -400,7 +400,7 @@ class SQLiteStoreTests(unittest.TestCase):
     def test_sale_fifo_allocates_partial_lots_and_calculates_exact_result(self):
         first = self.store.record_opening(OpeningBalanceInput("fifo-first", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
             quantity=ExactValue("2"), acquired_on=date(2020,1,1), acquisition_cost=ExactValue("20"), cost_currency="EUR"))
-        second = self.store.record_opening(OpeningBalanceInput("fifo-second", "demo-depot", date(2025,1,2), instrument_id="demo-fund",
+        second = self.store.record_opening(OpeningBalanceInput("fifo-second", "demo-depot", date(2025,1,1), instrument_id="demo-fund",
             quantity=ExactValue("3"), acquired_on=date(2021,1,1), acquisition_cost=ExactValue("45"), cost_currency="EUR"))
         position_id = "fifo-sale-position"
         with self.store.transaction() as connection:

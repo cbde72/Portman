@@ -201,14 +201,16 @@ class MarketDataCache:
     def read(self, instrument, start, end, *, provider="yahoo", basis="adjusted", currency=None, kind="price", _db=None):
         """Rein lokal, ohne HTTP. Dezimalwerte bleiben exakt; keine automatische Quellenwahl."""
         instrument = self.identifier(instrument)
-        sql = ("SELECT day,value,currency,fetched_at FROM observations WHERE kind=? AND instrument=? AND provider=? AND basis=? "
-               "AND day BETWEEN ? AND ? ORDER BY day")
-        params = (kind, instrument, provider, basis, start.isoformat(), end.isoformat())
-        if _db is not None:
-            rows = _db.execute(sql, params).fetchall()
-        else:
-            with self.connection() as db:
-                rows = db.execute(sql, params).fetchall()
+        with (self.connection() if _db is None else nullcontext(_db)) as db:
+            # V10-436: Mit der Währung der Reihe springt SQLite im Schlüssel direkt zum Zeitraum, statt alle Tage zu lesen.
+            series = (kind, instrument, provider)
+            lowest, highest = db.execute(
+                "SELECT (SELECT MIN(currency) FROM observations WHERE kind=? AND instrument=? AND provider=?),"
+                "(SELECT MAX(currency) FROM observations WHERE kind=? AND instrument=? AND provider=?)", (*series, *series)).fetchone()
+            single = lowest is not None and lowest == highest
+            rows = db.execute("SELECT day,value,currency,fetched_at FROM observations WHERE kind=? AND instrument=? AND provider=? "
+                              + ("AND currency=? " if single else "") + "AND basis=? AND day BETWEEN ? AND ? ORDER BY day",
+                              (*series, *((lowest,) if single else ()), basis, start.isoformat(), end.isoformat())).fetchall()
         currencies = {row["currency"] for row in rows}
         if len(currencies) > 1:
             raise ValueError("Mehrere Währungen im Cache")

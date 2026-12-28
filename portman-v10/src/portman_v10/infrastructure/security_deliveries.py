@@ -13,6 +13,7 @@ from uuid import uuid4
 from portman_v10.application.contracts import ApplicationError, ErrorCode, SecurityDelivery, SecurityDeliveryInput
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL
 
 KIND_EVENT = {"inbound": "DELIVERY_INBOUND", "outbound": "DELIVERY_OUTBOUND", "transfer": "DEPOT_TRANSFER"}
 EVENT_KIND = {value: key for key, value in KIND_EVENT.items()}
@@ -129,7 +130,7 @@ def _lots_used_after(connection, account_id: str, instrument_id: str, day: str, 
 
 def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day: str, acquired_on, lot_id: str) -> bool:
     """V10-214 (Nutzerentscheidung 21. November 2026): Hat ein Vorgang ab ``day`` eine Tranche verbraucht, die in der
-    FIFO-Reihenfolge (``COALESCE(acquired_on,'9999-12-31'), lot_id``) nach einer neuen Tranche mit ``acquired_on``
+    FIFO-Reihenfolge (``LOT_ORDER_DAY_SQL``, lot_id) nach einer neuen Tranche mit ``acquired_on``
     und ``lot_id`` liegt? Dann hätte FIFO die neue Tranche zuerst verbraucht. Ab ``day`` (nicht danach), weil die
     Tranche wie bei der Verkaufszuordnung schon am Liefertag verfügbar ist."""
     key = acquired_on or "9999-12-31"
@@ -141,7 +142,7 @@ def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day
         "SELECT lot_id,source_position_id FROM corporate_action_lot_sources) used ON used.lot_id=l.lot_id "
         "JOIN positions p ON p.position_id=used.position_id "
         "WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>=? "
-        "AND (COALESCE(l.acquired_on,'9999-12-31')>? OR (COALESCE(l.acquired_on,'9999-12-31')=? AND l.lot_id>?)) LIMIT 1",
+        f"AND ({LOT_ORDER_DAY_SQL}>? OR ({LOT_ORDER_DAY_SQL}=? AND l.lot_id>?)) LIMIT 1",
         (account_id, instrument_id, day, key, key, lot_id)).fetchone() is not None
 
 
@@ -159,8 +160,8 @@ def _lot_candidates(connection, account_id: str, instrument_id: str, day: str):
     rows = connection.execute(
         "SELECT l.* FROM acquisition_lots l LEFT JOIN positions origin ON origin.position_id=l.origin_position_id "
         "LEFT JOIN opening_entries opening ON opening.lot_id=l.lot_id WHERE l.account_id=? AND l.instrument_id=? "
-        "AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<=? "
-        "ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id", (account_id, instrument_id, day)).fetchall()
+        f"AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<=? AND NOT {SUPERSEDED_LOT_SQL} "
+        f"ORDER BY {LOT_ORDER_DAY_SQL},l.lot_id", (account_id, instrument_id, day, day)).fetchall()
     candidates = []
     for row in rows:
         consumed = _ZERO

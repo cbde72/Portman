@@ -20,6 +20,7 @@ from typing import Iterator
 from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
 from portman_v10.infrastructure.sqlite_decimal import register_decimal_collation, register_rational_collation
@@ -1119,6 +1120,27 @@ class SQLiteStore:
             return Document(row["document_id"], row["original_name"], row["media_type"] or "application/pdf", size, row["sha256"]), row["relative_path"]
         finally:
             connection.close()
+
+    def document_files(self, document_ids) -> dict[str, tuple[Document, bool]]:
+        """V10-436: Belegangaben und ob die Datei vorhanden ist, gesammelt für Listen (ohne Prüfsumme; Größe 0 = Datei fehlt)."""
+        document_ids = tuple(dict.fromkeys(document_ids))
+        result = {}
+        connection = self.connect()
+        try:
+            for index in range(0, len(document_ids), 500):
+                chunk = document_ids[index:index + 500]
+                for row in connection.execute("SELECT document_id,original_name,media_type,sha256,relative_path FROM documents "
+                                              f"WHERE document_id IN ({','.join('?' for _ in chunk)})", chunk):
+                    try:
+                        path = self._stored_document_path(row["relative_path"])
+                        size = path.stat().st_size if path.is_file() else None
+                    except (OSError, ValueError):
+                        size = None
+                    result[row["document_id"]] = (Document(row["document_id"], row["original_name"], row["media_type"] or "application/pdf",
+                                                           size or 0, row["sha256"]), size is not None)
+        finally:
+            connection.close()
+        return result
 
     def create_import_job(self, job: ImportJob, document_ids: tuple[str, ...], account_hint: str | None, parser_version: str, api_version: str, schema_version: str,
                           source_folders: dict | None = None) -> None:
@@ -2540,10 +2562,11 @@ class SQLiteStore:
         connection = self.connect()
         try:
             rows = connection.execute(
-                "SELECT d.document_id, (SELECT d2.import_id FROM import_documents d2 JOIN imports i2 ON i2.import_id=d2.import_id "
-                "WHERE d2.document_id=d.document_id AND i2.status='committed' ORDER BY i2.started_at DESC LIMIT 1) AS import_id "
-                "FROM import_documents d JOIN imports i ON i.import_id=d.import_id WHERE i.status='committed' "
-                "GROUP BY d.document_id ORDER BY d.document_id").fetchall()
+                # V10-436: ein Durchgang statt einer Unterabfrage je Beleg (Profil: 560 → 8 ms).
+                "SELECT document_id,import_id FROM (SELECT d.document_id,d.import_id,ROW_NUMBER() OVER ("
+                "PARTITION BY d.document_id ORDER BY i.started_at DESC,d.import_id) AS place "
+                "FROM import_documents d JOIN imports i ON i.import_id=d.import_id WHERE i.status='committed') "
+                "WHERE place=1 ORDER BY document_id").fetchall()
             return tuple((row["import_id"], row["document_id"]) for row in rows if row["import_id"])
         finally:
             connection.close()
@@ -2553,9 +2576,9 @@ class SQLiteStore:
         connection = self.connect()
         try:
             rows = connection.execute(
-                "SELECT d.document_id,d.original_name FROM documents d WHERE EXISTS ("
-                "SELECT 1 FROM import_documents x JOIN imports i ON i.import_id=x.import_id "
-                "WHERE x.document_id=d.document_id AND i.status='committed') ORDER BY d.document_id").fetchall()
+                "SELECT d.document_id,d.original_name FROM documents d WHERE d.document_id IN ("
+                "SELECT x.document_id FROM import_documents x JOIN imports i ON i.import_id=x.import_id "
+                "WHERE i.status='committed') ORDER BY d.document_id").fetchall()
             return {row["document_id"]: row["original_name"] for row in rows}
         finally:
             connection.close()
@@ -5710,7 +5733,8 @@ class SQLiteStore:
                 or cash[0].date is None):
             return ()
         movement = cash[0]
-        sql = ("SELECT e.event_id, e.original_text, p.effective_date, p.amount_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
+        # V10-436: CROSS JOIN beginnt beim Buchungszeitraum statt bei allen Buchungen des Kontos.
+        sql = ("SELECT e.event_id, e.original_text, p.effective_date, p.amount_decimal FROM events e CROSS JOIN positions p ON p.event_id=e.event_id "
                "WHERE e.kind='CASH_BOOKING' AND p.account_id=? AND p.currency=? AND p.instrument_id IS NULL "
                "AND e.booking_date BETWEEN ? AND ? AND e.original_text IS NOT NULL "
                "AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1")
@@ -6895,13 +6919,15 @@ class SQLiteStore:
         first, last = f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31"
         account_clause, params = "", [first, last]
         if account_ids is not None:
-            account_clause = (" AND EXISTS (SELECT 1 FROM positions sp WHERE sp.event_id=e.event_id AND sp.account_id IN ("
+            # V10-436: Kontofilter vor den Bestandteilen prüfen; „+“ hält den Durchgang über den Zeitraum (sonst liest SQLite
+            # bei großen Konten jeden Vorgang einzeln).
+            account_clause = (" AND +e.event_id IN (SELECT sp.event_id FROM positions sp WHERE sp.account_id IN ("
                               + ",".join("?" for _ in account_ids) + "))")
             params.extend(account_ids)
         events = connection.execute(
             "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
-            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
-            "AND (EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
+            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? " + account_clause +
+            " AND (EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
             # Renault-Zinsen (20.12.2026): Zinsgutschriften auf Konten mit deutscher IBAN zählen auch ohne Steuerangaben (im
             # Freistellungsauftrag); ihre Bemessungsgrundlage leitet _derive_domestic_and_fund_bases ab.
             " OR EXISTS (SELECT 1 FROM positions ip JOIN position_cash_types it ON it.position_id=ip.position_id "
@@ -6911,12 +6937,13 @@ class SQLiteStore:
             # Baader-Neuabrechnung (12.12.2026): eine per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre Steuern und
             # Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
             " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)"
-            + account_clause + " ORDER BY tax_day,e.event_id", params).fetchall()
+            " ORDER BY tax_day,e.event_id", params).fetchall()
         # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
         no_church_tax_accounts = {row[0] for row in connection.execute(
             "SELECT a.account_id FROM tax_subject_accounts a JOIN tax_subjects s ON s.tax_subject_id=a.tax_subject_id "
             "WHERE s.no_church_tax=1")}
         subject_accounts = {row[0] for row in connection.execute("SELECT account_id FROM tax_subject_accounts")}
+        states = None  # V10-436: Jahresstände der Belege einmal je Aufruf, erst bei Bedarf
         result = []
         for row in events:
             components = tuple(TaxComponentValue(
@@ -6944,7 +6971,9 @@ class SQLiteStore:
                                                                  ExactValue("0"), derived=True))
             if any(value.component_type == "other" and value.subtype == "creditable_foreign_tax" and value.amount is None
                    for value in components):
-                derived_foreign_tax = self._creditable_foreign_tax_from_state(connection, row["event_id"])
+                if states is None:
+                    states = self._committed_tax_year_states(connection)
+                derived_foreign_tax = self._creditable_foreign_tax_from_state(connection, row["event_id"], states)
                 if derived_foreign_tax is not None:
                     components = tuple(
                         TaxComponentValue("other", "creditable_foreign_tax", value.currency or "EUR", ExactValue(derived_foreign_tax),
@@ -7134,20 +7163,26 @@ class SQLiteStore:
         return tuple(result)
 
     @staticmethod
-    def _creditable_foreign_tax_from_state(connection, event_id: str) -> str | None:
+    def _committed_tax_year_states(connection) -> dict[str, list[str]]:
+        """Jahresstände übernommener Importe je Beleg."""
+        states: dict[str, list[str]] = {}
+        for document_id, values in connection.execute(
+                "SELECT s.document_id,s.values_json FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id "
+                "AND i.status='committed'"):
+            states.setdefault(document_id, []).append(values)
+        return states
+
+    @staticmethod
+    def _creditable_foreign_tax_from_state(connection, event_id: str, states_by_document: dict[str, list[str]]) -> str | None:
         """comdirect C2 (11.12.2026): anrechenbare ausländische Quellensteuer einer Steuermitteilung, die keine eigene Zeile
         druckt, aus ihrem eigenen Jahresstand vor/nach: Zuwachs „angerechnet“ + Zuwachs des Topfs „anrechenbar“ (den die Bank
         negativ führt), also Δangerechnet − ΔTopf. Umbuchungen Topf → angerechnet heben sich auf. Nur bei genau einem Stand
         der Belege des Vorgangs mit allen vier Werten und nicht negativem Ergebnis; sonst unbekannt."""
-        documents = tuple(item[0] for item in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,)))
-        if not documents:
-            return None
-        states = connection.execute(
-            "SELECT s.values_json FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
-            "WHERE s.document_id IN (" + ",".join("?" for _ in documents) + ")", documents).fetchall()
+        documents = {item[0] for item in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
+        states = [values for document_id in documents for values in states_by_document.get(document_id, ())]
         if len(states) != 1:
             return None
-        values = json.loads(states[0][0])
+        values = json.loads(states[0])
         keys = ("creditable_foreign_tax_before", "creditable_foreign_tax_after", "credited_foreign_tax_before", "credited_foreign_tax_after")
         if any(values.get(key) is None for key in keys):
             return None
@@ -9992,28 +10027,33 @@ class SQLiteStore:
             # Beträge sind kanonisch gespeichert (CHECK portman_is_decimal); Textgleichheit ist daher exakte Gleichheit
             # und vermeidet die Python-Kollation PORTMAN_DECIMAL im paarweisen Join.
             rows = connection.execute(
-                "WITH legs AS MATERIALIZED (SELECT p.position_id,p.event_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
+                # V10-436: erst Paare mit Gegenbetrag bilden, dann nur deren Vorgänge prüfen (zuvor jede Geldposition einzeln).
+                "WITH raw AS MATERIALIZED (SELECT p.position_id,p.event_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,"
                 "p.amount_decimal COLLATE BINARY AS amount_key,"
-                "CASE WHEN p.amount_decimal LIKE '-%' THEN substr(p.amount_decimal,2) END COLLATE BINARY AS outflow_key,"
-                "COALESCE(e.counterparty,e.purpose,e.kind) AS description "
-                "FROM positions p JOIN accounts a ON a.account_id=p.account_id "
-                "JOIN events e ON e.event_id=p.event_id "
-                "WHERE a.kind='cash' AND p.currency IS NOT NULL AND p.amount_decimal IS NOT NULL "
-                "AND p.amount_decimal COLLATE BINARY<>'0' AND p.effective_date IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM positions other_position LEFT JOIN accounts other_account "
-                "ON other_account.account_id=other_position.account_id WHERE other_position.event_id=p.event_id "
-                "AND (other_account.kind<>'cash' OR other_position.currency IS NULL OR other_position.amount_decimal IS NULL)) "
-                "AND NOT EXISTS (SELECT 1 FROM cash_flow_classifications c WHERE c.event_id=p.event_id "
-                "AND (c.linked_event_id IS NOT NULL OR (c.source_kind='manual' AND c.classification<>'unknown')))) "
-                "SELECT o.position_id AS o_position,i.position_id AS i_position,o.event_id AS o_event,o.account_id AS o_account,o.currency AS currency,o.amount_decimal AS o_amount,"
-                "o.effective_date AS o_date,o.description AS o_description,i.event_id AS i_event,i.account_id AS i_account,"
-                "i.amount_decimal AS i_amount,i.effective_date AS i_date,i.description AS i_description,"
-                "CAST(abs(julianday(i.effective_date)-julianday(o.effective_date)) AS INTEGER) AS days,"
-                "COUNT(*) OVER (PARTITION BY o.event_id) AS o_matches,COUNT(*) OVER (PARTITION BY i.event_id) AS i_matches "
-                "FROM legs o JOIN legs i ON i.currency=o.currency AND i.account_id<>o.account_id AND i.event_id<>o.event_id "
+                "CASE WHEN p.amount_decimal LIKE '-%' THEN substr(p.amount_decimal,2) END COLLATE BINARY AS outflow_key "
+                "FROM positions p WHERE p.account_id IN (SELECT account_id FROM accounts WHERE kind='cash') "
+                "AND +p.currency IS NOT NULL AND +p.amount_decimal IS NOT NULL "
+                "AND p.amount_decimal COLLATE BINARY<>'0' AND p.effective_date IS NOT NULL),"
+                "pairs AS MATERIALIZED (SELECT o.position_id AS o_position,i.position_id AS i_position,o.event_id AS o_event,"
+                "o.account_id AS o_account,o.currency AS currency,o.amount_decimal AS o_amount,o.effective_date AS o_date,"
+                "i.event_id AS i_event,i.account_id AS i_account,i.amount_decimal AS i_amount,i.effective_date AS i_date,"
+                "CAST(abs(julianday(i.effective_date)-julianday(o.effective_date)) AS INTEGER) AS days "
+                "FROM raw o JOIN raw i ON i.currency=o.currency AND i.account_id<>o.account_id AND i.event_id<>o.event_id "
                 "AND o.outflow_key IS NOT NULL AND i.amount_key=o.outflow_key "
-                "AND abs(julianday(i.effective_date)-julianday(o.effective_date))<=? "
-                "ORDER BY o.effective_date DESC,o.event_id,o.position_id,i.effective_date,i.event_id,i.position_id LIMIT ?",
+                "AND abs(julianday(i.effective_date)-julianday(o.effective_date))<=?),"
+                "allowed AS MATERIALIZED (SELECT v.event_id FROM (SELECT o_event AS event_id FROM pairs UNION SELECT i_event FROM pairs) v "
+                "WHERE NOT EXISTS (SELECT 1 FROM positions other_position LEFT JOIN accounts other_account "
+                "ON other_account.account_id=other_position.account_id WHERE other_position.event_id=v.event_id "
+                "AND (other_account.kind<>'cash' OR other_position.currency IS NULL OR other_position.amount_decimal IS NULL)) "
+                "AND NOT EXISTS (SELECT 1 FROM cash_flow_classifications c WHERE c.event_id=v.event_id "
+                "AND (c.linked_event_id IS NOT NULL OR (c.source_kind='manual' AND c.classification<>'unknown')))) "
+                "SELECT x.o_position,x.i_position,x.o_event,x.o_account,x.currency,x.o_amount,x.o_date,"
+                "COALESCE(oe.counterparty,oe.purpose,oe.kind) AS o_description,x.i_event,x.i_account,x.i_amount,x.i_date,"
+                "COALESCE(ie.counterparty,ie.purpose,ie.kind) AS i_description,x.days,"
+                "COUNT(*) OVER (PARTITION BY x.o_event) AS o_matches,COUNT(*) OVER (PARTITION BY x.i_event) AS i_matches "
+                "FROM pairs x JOIN events oe ON oe.event_id=x.o_event JOIN events ie ON ie.event_id=x.i_event "
+                "WHERE x.o_event IN (SELECT event_id FROM allowed) AND x.i_event IN (SELECT event_id FROM allowed) "
+                "ORDER BY x.o_date DESC,x.o_event,x.o_position,x.i_date,x.i_event,x.i_position LIMIT ?",
                 (max_day_difference, limit + 1),
             ).fetchall()
             connection.commit()
@@ -10511,6 +10551,7 @@ class SQLiteStore:
                        if report_mode and booked_column == "p.depot_booked_on" else "")
         rows = connection.execute(
             f"SELECT l.*,{booked_column},COALESCE(l.acquired_on,p.effective_date,o.effective_date,e.booking_date) AS basis_date,"
+            "COALESCE(p.effective_date,o.effective_date,l.acquired_on,e.booking_date) AS stock_day,"
             "CASE WHEN e.kind IN ('DELIVERY_INBOUND','DEPOT_TRANSFER','capital_split','capital_reverse_split',"
             "'capital_exchange','capital_merger','capital_spin_off') THEN p.effective_date END AS available_from "
             "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
@@ -10522,17 +10563,19 @@ class SQLiteStore:
             return None, None, "unknown", None, None
         ids = tuple(row["lot_id"] for row in rows)
         marks = ",".join("?" for _ in ids)
+        # V10-437: Ein Anfangsbestand ersetzt frühere Posten; ab seinem Tag zählen nur noch spätere Zu- und Abgänge.
+        restart = max((day for day in opening_days(connection, account_id, instrument_id) if day <= as_of.isoformat()), default="")
         transfer_rows = connection.execute(
             "SELECT la.lot_id,la.source_account_id,la.destination_account_id,portman_sum_decimal(la.quantity_decimal) AS quantity "
             "FROM lot_allocations la JOIN events e ON e.event_id=la.event_id "
-            f"WHERE la.lot_id IN ({marks}) AND e.booking_date<=? GROUP BY la.lot_id,la.source_account_id,la.destination_account_id",
-            (*ids, as_of.isoformat()),
+            f"WHERE la.lot_id IN ({marks}) AND e.booking_date BETWEEN ? AND ? GROUP BY la.lot_id,la.source_account_id,la.destination_account_id",
+            (*ids, restart, as_of.isoformat()),
         ).fetchall()
         consumption_rows = connection.execute(
             "SELECT c.lot_id,p.account_id,portman_sum_decimal(c.quantity_decimal) AS quantity "
             "FROM lot_quantity_consumptions c JOIN positions p ON p.position_id=c.position_id "
-            f"WHERE c.lot_id IN ({marks}) AND p.effective_date<=?{late_filter} GROUP BY c.lot_id,p.account_id",
-            (*ids, as_of.isoformat(), *((as_of.isoformat(),) if late_filter else ())),
+            f"WHERE c.lot_id IN ({marks}) AND p.effective_date BETWEEN ? AND ?{late_filter} GROUP BY c.lot_id,p.account_id",
+            (*ids, restart, as_of.isoformat(), *((as_of.isoformat(),) if late_filter else ())),
         ).fetchall()
         transfers: dict[str, RationalAmount] = {}
         for item in transfer_rows:
@@ -10547,8 +10590,8 @@ class SQLiteStore:
             "SELECT s.lot_id,portman_sum_decimal(s.allocation_quantity) AS quantity "
             "FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
             "WHERE s.account_id=? AND s.instrument_id=? AND e.kind IN ('capital_split','capital_reverse_split','capital_exchange','capital_merger') "
-            "AND e.booking_date<=? GROUP BY s.lot_id",
-            (account_id, instrument_id, as_of.isoformat()),
+            "AND e.booking_date BETWEEN ? AND ? GROUP BY s.lot_id",
+            (account_id, instrument_id, restart, as_of.isoformat()),
         ).fetchall()
         consumed_by_action = {item["lot_id"]: RationalAmount.from_decimal(item["quantity"]) for item in action_consumptions}
         total = RationalAmount(0)
@@ -10560,7 +10603,7 @@ class SQLiteStore:
         included = 0
         for row in rows:
             initial = RationalAmount.from_decimal(row["original_quantity_decimal"]) \
-                if row["account_id"] == account_id else RationalAmount(0)
+                if row["account_id"] == account_id and (row["stock_day"] or restart) >= restart else RationalAmount(0)
             moved = transfers.get(row["lot_id"], RationalAmount(0))
             sold = consumed.get(row["lot_id"], RationalAmount(0))
             action_consumed = consumed_by_action.get(row["lot_id"], RationalAmount(0))
@@ -10813,15 +10856,22 @@ class SQLiteStore:
             for depot in sorted(value for value in depots if value):
                 for lot in connection.execute(
                         "SELECT lot_id,original_cost_decimal,original_cost_rational,cost_currency,rational_cost_currency "
-                        "FROM acquisition_lots "
-                        "WHERE instrument_id=? AND account_id=? AND (acquired_on IS NULL OR acquired_on<=?)",
-                        (instrument_id, depot, day)):
+                        "FROM acquisition_lots l "
+                        # Ein Anfangsbestand zählt erst ab seinem Tag, auch ohne oder mit früherem Kaufdatum.
+                        "WHERE instrument_id=? AND account_id=? AND COALESCE((SELECT own.effective_date FROM opening_entries own "
+                        f"WHERE own.lot_id=l.lot_id),acquired_on,'')<=? AND NOT {SUPERSEDED_LOT_SQL}",
+                        (instrument_id, depot, day, day)):
                     add(depot, "acquisition_cost", None, SQLiteStore._lot_cost_currency(lot), SQLiteStore._lot_cost(lot),
                         lot["lot_id"])
                 for sale in connection.execute(
-                        "SELECT s.event_id,s.lot_id,s.realized_result_rational,s.cost_currency FROM sale_lot_allocations s "
+                        f"SELECT s.event_id,s.lot_id,s.realized_result_rational,s.cost_currency,s.cost_rational,{SUPERSEDED_LOT_SQL} superseded "
+                        "FROM sale_lot_allocations s "
                         "JOIN acquisition_lots l ON l.lot_id=s.lot_id JOIN events e ON e.event_id=s.event_id "
-                        "WHERE l.instrument_id=? AND l.account_id=? AND e.booking_date<=?", (instrument_id, depot, day)):
+                        "WHERE l.instrument_id=? AND l.account_id=? AND e.booking_date<=?", (day, instrument_id, depot, day)):
+                    if sale["superseded"]:
+                        # Vor dem Anfangsbestand verkaufte Stücke stecken nicht in ihm; ihr Einstand zählt weiterhin mit.
+                        add(depot, "acquisition_cost", None, sale["cost_currency"],
+                            RationalAmount.from_storage_text(sale["cost_rational"]) if sale["cost_rational"] else None, sale["lot_id"])
                     result = sale["realized_result_rational"]
                     add(depot, "realized_result", None, sale["cost_currency"],
                         RationalAmount.from_storage_text(result) if result else None, (sale["event_id"], sale["lot_id"]))
@@ -13105,8 +13155,8 @@ class SQLiteStore:
                 # 19.12.2026 (Ladezeit /neu/analyse?tab=steuern): „+e.booking_date“ verhindert, dass SQLite je Tranche alle
                 # Buchungen über den Datumsindex durchsucht; so geht die Prüfung über die wenigen Kapitalmaßnahme-Quellen.
                 "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
-                "WHERE s.lot_id=l.lot_id AND +e.booking_date<=?)",
-                (depot_id, instrument_id, year_end.isoformat(), year_end.isoformat())):
+                f"WHERE s.lot_id=l.lot_id AND +e.booking_date<=?) AND NOT {SUPERSEDED_LOT_SQL}",
+                (depot_id, instrument_id, year_end.isoformat(), year_end.isoformat(), year_end.isoformat())):
             if row["basis_date"] is None:
                 undated = True
             elif row["basis_date"][:4] == str(year):
@@ -13918,9 +13968,10 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Rückdatierte Kapitalmaßnahmen vor späteren Maßnahmen müssen chronologisch neu aufgebaut werden")
             source_rows = connection.execute(
                 "SELECT l.*, p.effective_date FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
-                "WHERE l.account_id=? AND l.instrument_id=? AND (p.effective_date IS NULL OR p.effective_date<=?) "
-                "ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
-                (value.source_account_id, value.source_instrument_id, value.effective_date.isoformat())).fetchall()
+                f"WHERE l.account_id=? AND l.instrument_id=? AND (p.effective_date IS NULL OR p.effective_date<=?) AND NOT {SUPERSEDED_LOT_SQL} "
+                f"ORDER BY {LOT_ORDER_DAY_SQL},l.lot_id",
+                (value.source_account_id, value.source_instrument_id, value.effective_date.isoformat(),
+                 value.effective_date.isoformat())).fetchall()
             prior_actions = connection.execute(
                 "SELECT s.source_position_id,s.allocation_quantity FROM corporate_action_lot_sources s "
                 "JOIN events e ON e.event_id=s.event_id WHERE s.account_id=? AND s.instrument_id=? AND e.kind<>'capital_spin_off'",
@@ -14210,9 +14261,9 @@ class SQLiteStore:
             "LEFT JOIN positions origin ON origin.position_id=l.origin_position_id "
             "LEFT JOIN opening_entries opening ON opening.lot_id=l.lot_id "
             "WHERE l.account_id=? AND l.instrument_id=? "
-            "AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<=? "
-            "ORDER BY COALESCE(l.acquired_on,'9999-12-31'),l.lot_id",
-            (account_id,instrument_id,sale_position["effective_date"])).fetchall()
+            f"AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<=? AND NOT {SUPERSEDED_LOT_SQL} "
+            f"ORDER BY {LOT_ORDER_DAY_SQL},l.lot_id",
+            (account_id,instrument_id,sale_position["effective_date"],sale_position["effective_date"])).fetchall()
         candidates = []
         for row in rows:
             consumed = RationalAmount(0)

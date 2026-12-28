@@ -59,6 +59,19 @@ class ReparseSupplementTests(unittest.TestCase):
         with self.assertRaises(ApplicationError):
             workflow.start_reparse(("missing",))
 
+    def test_reparse_list_names_the_latest_committed_import_of_each_document(self):
+        with self.store.transaction() as connection:
+            for import_id, day, status in (("neu", "2022-09-01", "committed"), ("alt", "2022-07-01", "committed"),
+                                           ("zurueck", "2022-10-01", "rolled_back")):
+                connection.execute("INSERT INTO imports(import_id,started_at,status,preview_revision) VALUES(?,?,?,1)",
+                                   (import_id, f"{day}T00:00:00+00:00", status))
+                connection.execute("INSERT INTO import_documents(import_id,document_id) VALUES(?,'doc')", (import_id,))
+            connection.execute("INSERT INTO documents(document_id,sha256,original_name,relative_path,imported_at) "
+                               "VALUES('weg',?,'weg.pdf','weg.pdf','2022-08-05T00:00:00+00:00')", ("d" * 64,))
+            connection.execute("INSERT INTO import_documents(import_id,document_id) VALUES('zurueck','weg')")
+        self.assertEqual(self.store.reparse_documents(), (("neu", "doc"),))
+        self.assertEqual(self.store.reparse_document_names(), {"doc": "ertrag.pdf"})
+
     def _item(self, *components):
         return PreviewItem("cand-1", "DIVIDEND", "complement", (), (), (), (), None, components=components)
 
@@ -240,6 +253,8 @@ class ReparseSupplementTests(unittest.TestCase):
         listed = workflow.list_unsupported_documents()
         self.assertEqual([item.document_id for item in listed], [upload.document.document_id])
         self.assertEqual(workflow.count_unsupported_documents(), 1, "Zähler ohne Metadaten je Beleg, gleiche Auswahl")
+        self.assertEqual(listed, (upload.document,))
+        self.assertTrue(workflow.list_reprocessing_documents().documents[0].source_available)
         workflow.start_reparse()
         run = workflow.wait_reparse(60)
         self.assertNotIn("bisher abgelehnt, jetzt erkannt (erneut einlesen)", dict(run.counts), "weiterhin unbekannt")
@@ -257,6 +272,22 @@ class ReparseSupplementTests(unittest.TestCase):
                                data={"_csrf_token": token})
         self.assertEqual(response.status_code, 303)
         self.assertIn("/jobs/", response.headers["Location"])
+
+    def test_missing_file_does_not_block_the_reparse_page(self):
+        """V10-436: zuvor beantwortete die Seite eine einzige fehlende oder veränderte Belegdatei mit Fehler 500."""
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        upload = workflow.upload_document(DocumentUpload("fehlt.pdf", make_text_pdf("Schreiben ohne bekannte Belegart")))
+        job = workflow.wait(workflow.start_import(ImportStart((upload.document.document_id,))).job_id, 30)
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE imports SET status='committed' WHERE import_id=?", (job.import_id,))
+        workflow.storage.internal_path(upload.document.document_id)[1].unlink()
+        self.assertEqual([item.name for item in workflow.list_unsupported_documents()], ["fehlt.pdf"])
+        self.assertFalse(workflow.list_reprocessing_documents().documents[0].source_available)
+        client = create_app(workflow, profile="test-web").test_client()
+        page = client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("fehlt.pdf", page.get_data(as_text=True))
 
     def test_document_recognized_only_in_a_discarded_preview_is_offered_again(self):
         """Nutzerbefund 20.11.2026: verworfene Vorschau darf abgelehnte Belege nicht dauerhaft ausblenden."""

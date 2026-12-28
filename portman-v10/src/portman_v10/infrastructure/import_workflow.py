@@ -1858,15 +1858,12 @@ class ImportWorkflow(OnlineServiceMixin):
     def list_reprocessing_documents(self, **filters):
         """Gespeicherte Quellen samt letzter Handler-/Parserherkunft für erneute Importvorschauen."""
         rows, total = self.store.list_reprocessing_documents(**filters)
+        files = self.store.document_files(row["document_id"] for row in rows)
+        plugin_versions = {item.plugin_id: getattr(item, "version", None) for item in reversed(tuple(self.parser.registry.metadata()))}
         documents = []
         for row in rows:
-            try:
-                _metadata, path = self.storage.internal_path(row["document_id"], verify_content=False)
-                available = path.is_file()
-            except (ApplicationError, OSError, sqlite3.Error, ValueError):
-                available = False
-            metadata = next((item for item in self.parser.registry.metadata() if item.plugin_id == row["plugin_id"]), None)
-            current_plugin_version = getattr(metadata, "version", None) if metadata else None
+            available = files.get(row["document_id"], (None, False))[1]
+            current_plugin_version = plugin_versions.get(row["plugin_id"])
             same_parser = (row["parser_package_version"] == self.parser.package_version
                            and row["parser_api_version"] == self.parser.api_version
                            and row["parser_schema_version"] == self.parser.schema_version
@@ -1976,8 +1973,12 @@ class ImportWorkflow(OnlineServiceMixin):
         """Belege übernommener Importe, die bisher in jedem Lauf als „nicht unterstützt“ abgelehnt wurden.
 
         Die Nachauswertung erreicht sie nicht (keine Buchung, keine Belegzuordnung); nach einem Parser-Update lassen sie
-        sich mit start_import(ImportStart(ids)) ohne neues Hochladen erneut einlesen."""
-        return tuple(self.storage.metadata(document_id) for document_id in self._unsupported_document_ids())
+        sich mit start_import(ImportStart(ids)) ohne neues Hochladen erneut einlesen.
+
+        V10-436: ohne Prüfsumme je Datei; sie wird beim Einlesen geprüft. Eine fehlende Datei sperrt damit nicht die Liste."""
+        document_ids = self._unsupported_document_ids()
+        files = self.store.document_files(document_ids)
+        return tuple(files[document_id][0] for document_id in document_ids if document_id in files)
 
     def count_unsupported_documents(self) -> int:
         """Anzahl wie list_unsupported_documents, ohne Metadaten und Dateiprüfung je Beleg (Importseite, 30.11.2026)."""
@@ -2011,8 +2012,8 @@ class ImportWorkflow(OnlineServiceMixin):
         processed = 0
         sales = []
         try:
-            unsupported = {item.document_id for item in self.list_unsupported_documents()}
-        except (ApplicationError, sqlite3.Error):
+            unsupported = set(self._unsupported_document_ids())
+        except sqlite3.Error:
             unsupported = set()
         try:
             for import_id, document_id in documents:
@@ -3604,17 +3605,6 @@ class ImportWorkflow(OnlineServiceMixin):
                             "AND e.booking_date=? ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
                         ).fetchall()
-                        amount_mismatches = ()
-                        if not rows:
-                            amount_mismatches = connection.execute(
-                                "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
-                                "JOIN event_documents ed ON ed.event_id=e.event_id "
-                                "JOIN import_job_documents jd ON jd.document_id=ed.document_id "
-                                "WHERE p.account_id=? AND p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
-                                "AND p.effective_date=? AND e.kind='CASH_BOOKING' AND p.amount_decimal<>? COLLATE PORTMAN_DECIMAL "
-                                "AND jd.plugin_id='comdirect.finanzreport' AND jd.handler_id='finanzreport' ORDER BY e.event_id",
-                                (movement.account_id, movement.currency, movement.date.isoformat(), movement.amount.text),
-                            ).fetchall()
                     finally:
                         connection.close()
                     if rows:
@@ -3642,8 +3632,9 @@ class ImportWorkflow(OnlineServiceMixin):
                     connection = self.store.connect()
                     try:
                         amount_mismatches = connection.execute(
+                            # V10-436: „+“ lenkt SQLite auf den Index Konto/Tag statt auf alle Beträge der Währung.
                             "SELECT DISTINCT e.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
-                            "WHERE p.account_id=? AND p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
+                            "WHERE p.account_id=? AND +p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
                             "AND p.effective_date=? AND p.amount_decimal<>? COLLATE PORTMAN_DECIMAL "
                             "AND e.kind IN ('BUY','SELL','REDEMPTION','DIVIDEND','INTEREST','DISTRIBUTION','INCOME') "
                             "AND EXISTS (SELECT 1 FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
@@ -3833,7 +3824,7 @@ class ImportWorkflow(OnlineServiceMixin):
                                 "SELECT DISTINCT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id "
                                 "JOIN event_documents ed ON ed.event_id=e.event_id "
                                 "JOIN import_job_documents jd ON jd.document_id=ed.document_id "
-                                "WHERE p.account_id=? AND p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
+                                "WHERE p.account_id=? AND +p.currency=? AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL "
                                 "AND p.effective_date=? AND p.amount_decimal<>? COLLATE PORTMAN_DECIMAL "
                                 "AND e.kind='CASH_BOOKING' AND jd.plugin_id='comdirect.finanzreport' AND jd.handler_id='finanzreport' "
                                 "ORDER BY e.event_id",

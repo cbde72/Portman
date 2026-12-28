@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountIdentifier, AccountInput, InstrumentInput
 from portman_v10.application.dividends import ZERO, announced_scales, basis_period, dividend_years, forecast
@@ -170,6 +171,18 @@ class DividendCalendarStoreTest(unittest.TestCase):
         self.assertEqual(R(50), build_dividend_calendar(self.store, date(2026, 12, 21), (self.depot.account_id,)).forecast.total)
         with self.assertRaises(Exception):
             build_dividend_calendar(self.store, date(2026, 12, 21), (self.cash.account_id,))
+
+    def test_gross_and_depot_choice_reuse_the_holdings_of_the_same_data(self):
+        """V10-436: Bestände je Zahltag einmal je Datenstand; nach einer Buchung wird neu gelesen."""
+        day = date(2026, 12, 21)
+        build_dividend_calendar(self.store, day)
+        with patch.object(self.store, "get_depot_holdings", wraps=self.store.get_depot_holdings) as holdings:
+            self.assertEqual(R(50), build_dividend_calendar(self.store, day, net=False).forecast.total)
+            self.assertEqual(R(50), build_dividend_calendar(self.store, day, (self.depot.account_id,)).forecast.total)
+            self.assertEqual(0, holdings.call_count)
+            self._trade("buy-3", date(2026, 7, 1), "-1000", "10")
+            self.assertEqual(R(75), build_dividend_calendar(self.store, day).forecast.total, "30 statt 20 Stück")
+            self.assertGreater(holdings.call_count, 0)
 
     def test_page_shows_estimate_row_first(self):
         workflow = ImportWorkflow(self.store, self.root)

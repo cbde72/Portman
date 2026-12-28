@@ -117,6 +117,14 @@ def advance_tax_paid(overview, account_ids, as_of: date) -> tuple[RationalAmount
     return total, complete
 
 
+def acquired_before(lot, year: int) -> date | None:
+    """Kaufdatum für die Zwölftelung; ein Anfangsbestand ohne Kaufdatum aus einem früheren Jahr zählt sicher mit vollen
+    zwölf Monaten (sein Tag genügt), im selben Jahr bleibt das Datum unbekannt."""
+    if lot.acquired_on is None and lot.latest_day is not None and lot.latest_day.year < year:
+        return lot.latest_day
+    return lot.acquired_on
+
+
 def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: date):
     """Belegte Vorabpauschalen je Stück der offenen Kaufposten und Kalenderjahre ohne zuordenbaren Betrag.
 
@@ -138,7 +146,9 @@ def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: 
             totals[year] = totals.get(year, ZERO) + RationalAmount.from_decimal(stated[0]["amount"])
     per_unit = {part.lot.lot_id: ZERO for part in parts}
     gaps = set()
-    first = min((part.lot.acquired_on.year for part in parts if part.lot.acquired_on), default=as_of.year)
+    # Ein Anfangsbestand ohne Kaufdatum lag spätestens an seinem Tag im Depot; ohne ihn fehlten ältere Jahre ohne Hinweis.
+    known = [part.lot.acquired_on or part.lot.latest_day for part in parts]
+    first = min((day.year for day in known if day), default=as_of.year)
     for year in range(max(FIRST_ADVANCE_YEAR, first), as_of.year):
         held = [part.lot.lot_id for part in parts if part.lot.acquired_on is None or part.lot.acquired_on.year <= year]
         if not held or (year not in totals and year in NO_ADVANCE_YEARS):
@@ -147,7 +157,8 @@ def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: 
         if totals.get(year) is not None:
             at_year_end, broken = open_lots(connection, account_id, instrument_id, date(year, 12, 31))
             if not broken:
-                shares = allocate_to_lots(totals[year], [(part.lot.lot_id, part.lot.acquired_on, part.quantity) for part in at_year_end], year)
+                shares = allocate_to_lots(totals[year], [(part.lot.lot_id, acquired_before(part.lot, year), part.quantity)
+                                                         for part in at_year_end], year)
         for lot_id in held:
             if lot_id in shares:
                 per_unit[lot_id] = per_unit[lot_id] + shares[lot_id]

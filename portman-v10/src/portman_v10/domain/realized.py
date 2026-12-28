@@ -1,7 +1,8 @@
 """Realisierte Gewinne: FIFO-Zuordnung von Verkäufen zu Kaufposten eines Depots (23. November 2026).
 
 Regeln:
-- Kaufposten (Lots) werden in der Reihenfolge ihres Anschaffungsdatums verbraucht (FIFO je Depot und Wertpapier).
+- Kaufposten (Lots) werden in der Reihenfolge ihres Anschaffungsdatums verbraucht (FIFO je Depot und Wertpapier). Ein
+  Anfangsbestand ohne Anschaffungsdatum zählt mit seinem Tag (``latest_day``): spätestens dann wurde er erworben.
 - Einstand eines Postens = seine belegten Anschaffungskosten (bei Käufen die Belastung einschließlich Kaufgebühren),
   anteilig nach Stück.
 - Veräußerungserlös = Gutschrift + einbehaltene Steuern, also Kurswert abzüglich Verkaufskosten.
@@ -25,6 +26,11 @@ class FifoLot:
     cost: RationalAmount | None
     fee: RationalAmount | None
     currency: str | None
+    latest_day: date | None = None
+
+    @property
+    def order(self) -> tuple:
+        return self.acquired_on or self.latest_day or date.max, self.lot_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +96,7 @@ class DepotLotFifo:
         return copy.sell(self.remaining()).parts
 
     def sell(self, quantity: RationalAmount) -> FifoSale:
-        order = sorted((lot for lot_id, lot in self._lots.items() if ZERO < self._remaining[lot_id]),
-                       key=lambda lot: (lot.acquired_on is None, lot.acquired_on or date.max, lot.lot_id))
+        order = sorted((lot for lot_id, lot in self._lots.items() if ZERO < self._remaining[lot_id]), key=lambda lot: lot.order)
         parts = []
         open_quantity = quantity
         for lot in order:

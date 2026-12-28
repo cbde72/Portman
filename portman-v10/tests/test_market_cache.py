@@ -160,6 +160,24 @@ class MarketCacheTests(unittest.TestCase):
         self.assertEqual(quality["missing_adjusted_days"], ["2026-12-07"])
         self.assertIn("2026-12-09", quality["unobserved_weekdays"])
 
+    def test_read_with_one_or_several_currencies(self):
+        """V10-436: Die Abkürzung über die Währung darf andere Währungen weder verlieren noch verdecken."""
+        def store(currency, basis, day):
+            with self.cache.connection() as db:
+                db.execute("INSERT INTO observations(kind,instrument,provider,currency,basis,day,value,fetched_at) "
+                           "VALUES('price','US0378331005','yahoo',?,?,?,'1','2026-12-10T00:00:00+00:00')", (currency, basis, day))
+        self.assertEqual(self.cache.read("US0378331005", self.start, self.end), ())
+        store("USD", "adjusted", "2026-12-04")
+        store("USD", "adjusted", "2026-12-08")
+        self.assertEqual([row["day"] for row in self.cache.read("US0378331005", self.start, self.end)], ["2026-12-08"])
+        store("EUR", "close", "2026-12-07")
+        self.assertEqual([row["currency"] for row in self.cache.read("US0378331005", self.start, self.end)], ["USD"])
+        self.assertEqual([row["currency"] for row in self.cache.read("US0378331005", self.start, self.end, basis="close")], ["EUR"])
+        self.assertEqual(self.cache.read("US0378331005", self.start, self.end, currency="EUR"), ())
+        store("EUR", "adjusted", "2026-12-07")
+        with self.assertRaises(ValueError):
+            self.cache.read("US0378331005", self.start, self.end)
+
     def test_incremental_overlap_and_explicit_full_refresh(self):
         self.rows = [{"date": "2026-12-09", "close": "1", "adjusted_close": "1"}]
         self.cache.refresh("US0378331005", date(2020, 1, 1), self.end, today=self.today)

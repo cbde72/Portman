@@ -580,7 +580,8 @@ class BaaderStatementTest(unittest.TestCase):
         trägt „unbekannt“. Die Abrechnung ergänzt dann auch die Ursprungstranche nicht, statt nur sie zu ändern."""
         event_id = self._statement_then_manual_quantity()
         other = self.store.save_account(AccountInput("Zweitdepot", "position", "depot", "Baader Bank"), None)
-        # Belegter Ausgangsbestand (1 Stück, ohne Anschaffungsdatum), damit der Übertrag den Bestand kennt.
+        # Belegter Ausgangsbestand (1 Stück, ohne Anschaffungsdatum), damit der Übertrag den Bestand kennt; er ist älter als
+        # der Kauf und geht zuerst über, vom Kauf folgt ein Stück (V10-437).
         self.store.record_opening(OpeningBalanceInput("depot-bestand", self.depot.account_id, date(2026, 5, 31),
                                                       instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
         with self.store.transaction() as connection:
@@ -591,7 +592,7 @@ class BaaderStatementTest(unittest.TestCase):
         lots = ("SELECT lot_id,account_id,original_quantity_decimal,original_cost_decimal,cost_currency,fee_decimal,"
                 "original_cost_rational FROM acquisition_lots ORDER BY lot_id")
         before = self._query(lots)
-        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots WHERE account_id=?", other.account_id), [(1,)])
+        self.assertEqual(self._query("SELECT count(*) FROM acquisition_lots WHERE account_id=?", other.account_id), [(2,)])
         self.assertTrue(self._query("SELECT 1 FROM lot_quantity_consumptions q JOIN acquisition_lots l ON l.lot_id=q.lot_id "
                                     "WHERE l.origin_position_id IN (SELECT position_id FROM positions WHERE event_id=?)", event_id))
         job = self._park_and_assign(event_id)
@@ -743,11 +744,11 @@ class BaaderStatementTest(unittest.TestCase):
                                                       instrument_id=self.instrument.instrument_id, quantity=ExactValue("1")))
         revision = self._query("SELECT data_revision FROM app_state")[0][0]
         self.workflow.record_security_delivery(SecurityDeliveryInput(
-            "uebertrag-p1", "transfer", self.depot.account_id, self.instrument.instrument_id, ExactValue("2"),
+            "uebertrag-p1", "transfer", self.depot.account_id, self.instrument.instrument_id, ExactValue("3"),
             date(2026, 6, 20), revision, destination_account_id=other.account_id))
         self._assert_rollback_blocked(job)
-        self.assertEqual(self._query("SELECT original_cost_decimal FROM acquisition_lots WHERE account_id=?", other.account_id),
-                         [("120",)])
+        self.assertEqual(self._query("SELECT original_quantity_decimal,original_cost_decimal FROM acquisition_lots WHERE account_id=? "
+                                     "ORDER BY original_quantity_decimal", other.account_id), [("1", None), ("2", "120")])
         # Nach Rücknahme des Übertrags ist die Tranche frei, und die Rücknahme stellt „unbekannt“ wieder her.
         revision = self._query("SELECT data_revision FROM app_state")[0][0]
         self.workflow.delete_security_delivery("uebertrag-p1", revision)

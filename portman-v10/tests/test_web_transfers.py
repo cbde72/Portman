@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from portman_v10.application.contracts import AccountInput, Search
 from portman_v10.domain.values import ExactValue
@@ -29,7 +30,7 @@ class WebTransferSuggestionTests(unittest.TestCase):
         for event_id, account, day, amount in (("out", self.giro, date(2026, 3, 2), "-100"), ("in", self.savings, date(2026, 3, 3), "100")):
             self.store.save_event(PersistedEventInput(EventInput(event_id, "CASH_BOOKING", day),
                                                       (PositionInput(f"pos-{event_id}", account, day, "EUR", ExactValue(amount)),)))
-        workflow = ImportWorkflow(self.store, data_dir)
+        workflow = self.workflow = ImportWorkflow(self.store, data_dir)
         self.addCleanup(workflow.close)
         self.client = create_app(workflow, profile="test-web").test_client()
 
@@ -133,6 +134,20 @@ class WebTransferSuggestionTests(unittest.TestCase):
         self.assertIsNone(self.store.get_transaction("in-second").summary.transfer_pair_event_id)
         self.assertIsNone(self.store.get_transaction("out-tie").summary.transfer_pair_event_id)
         self.assertNotIn('id="confirm-ambiguous-transfers"', page, "kein eindeutig auflösbarer Vorschlag mehr")
+
+    def test_page_reads_the_suggestions_once(self):
+        """V10-436: Anzeige und Zuordnungsplan nutzen dieselbe Liste; die Anzeige bleibt gekürzt, der Plan vollständig."""
+        self._save_cash_event("in-second", self.savings, date(2026, 3, 4), "100")
+        self._save_cash_event("out-late", self.giro, date(2026, 6, 2), "-30")
+        self._save_cash_event("in-late", self.savings, date(2026, 6, 2), "30")
+        self._save_cash_event("in-late-2", self.savings, date(2026, 6, 4), "30")
+        with (patch.object(self.workflow, "list_transfer_suggestions", wraps=self.workflow.list_transfer_suggestions) as read,
+              patch("portman_v10.web.server.TRANSFER_SUGGESTION_LIMIT", 1)):
+            html = self._page()
+        self.assertEqual(read.call_count, 1)
+        self.assertIn('id="transfer-out-late-in-late"', html)
+        self.assertNotIn('id="transfer-out-in"', html)
+        self.assertIn("Mehrdeutige automatisch verknüpfen (2)", html)
 
     def test_accept_all_requires_session_token(self):
         fields = dict(self._bulk_form(), _csrf_token="falsch")

@@ -10,6 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from statistics import median
 
 ZERO = Decimal(0)
@@ -123,6 +124,7 @@ _PAYPAL = re.compile(r"PP\.\d+\.PP\s*/\.?\s*(.+?)(?:,|\s+Ihr\s*E|$)", re.IGNOREC
 _END = re.compile(rf"\s+{_AMOUNT}(?:\s|$)|//|\s+,|\s+[A-Z]{{2}}\d{{10,}}|\s+End-to-End|\s+(?:NR|Karte Nr\.?)\s+[X\d]|\s+{_DAY}|\s+\d{{4}}-\d{{2}}-\d{{2}}|\s+[A-Z]?\d{{8,}}|\s+Zeitraum:|\s+Mandat:")
 
 
+@lru_cache(maxsize=50_000)      # V10-436: rund 12.000 Buchungen; nach einer Datenänderung nur neue Texte zerlegen
 def payee_of(text: str, counterparty: str | None = None) -> str:
     """Kurzer Name des Empfängers oder Auftraggebers; bleibt ein zusammenhängendes Stück des Buchungstexts."""
     raw = " ".join((text or "").split())
@@ -165,10 +167,14 @@ def _keyword_match(text: str) -> tuple[str, str] | None:
     return None
 
 
-def is_card_payment(text: str, institution: str, numbers: tuple[str, ...] = ()) -> bool:
-    """numbers: vollständige Kartennummern; die ausgebende Bank nennt im Einzug oft nur sie."""
-    value = re.sub(r"\s+", "", text).casefold()
-    return any(mark in value for mark in (*CARD_MARKS.get(institution, ()), *numbers))
+def compact_text(text: str) -> str:
+    """Buchungstext ohne Leerraum und Groß-/Kleinschreibung für die Kartensuche."""
+    return "".join(text.split()).casefold()
+
+
+def is_card_payment(compact: str, institution: str, numbers: tuple[str, ...] = ()) -> bool:
+    """compact: Text aus compact_text; numbers: vollständige Kartennummern, die ausgebende Bank nennt im Einzug oft nur sie."""
+    return any(mark in compact for mark in (*CARD_MARKS.get(institution, ()), *numbers))
 
 
 # Monate ------------------------------------------------------------------------------------------------------------

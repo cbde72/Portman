@@ -10,12 +10,8 @@ from portman_v10.application.dividends import (DividendCalendar, announced_scale
 from portman_v10.domain.rational import RationalAmount
 
 
-def _quantities(store, day: date, depot_ids: tuple[str, ...]) -> tuple[dict, dict]:
+def _quantities(items) -> tuple[dict, dict]:
     """Stückzahl je Wertpapier über die gewählten Depots und je (Depot, Wertpapier) am Tag (None = unbekannt)."""
-    if not depot_ids:
-        return {}, {}
-    items = store.get_depot_holdings(day, depot_ids, include_history=False, include_costs=False,
-                                     include_market_data=False, include_evidence=False).items
     result: dict[str, RationalAmount | None] = {}
     by_depot: dict[tuple[str, str], RationalAmount | None] = {}
     for item in items:
@@ -31,13 +27,14 @@ def build_dividend_calendar(store, as_of: date, account_ids: tuple[str, ...] = (
     """Dividenden je Jahr und Monat bis ``as_of`` und Schätzung für das Folgejahr (netto = Gutschrift, sonst brutto).
 
     ``outlook``: angekündigte Dividenden je ISIN (``infrastructure.dividend_outlook``); leer = reine Hochrechnung."""
-    from portman_v10.infrastructure.performance_bridge import build_payments
+    from portman_v10.infrastructure.performance_bridge import _cache_stamp, _month_end_holdings, build_payments
 
     if not isinstance(as_of, date):
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag fehlt")
     account_ids = tuple(dict.fromkeys(account_ids))
     connection = store.connect()
     try:
+        stamp = _cache_stamp(connection)
         accounts = {row[0]: row[1] for row in connection.execute("SELECT account_id,kind FROM accounts")}
         first = connection.execute("SELECT min(booking_date) FROM events").fetchone()[0]
     finally:
@@ -68,15 +65,20 @@ def build_dividend_calendar(store, as_of: date, account_ids: tuple[str, ...] = (
     finally:
         connection.close()
     quantities_at, depot_quantities_at = {}, {}
-    for day in sorted({entry.date for entry in basis if entry.instrument_id is not None}):
-        holdings, by_depot = _quantities(store, day - timedelta(days=1), depot_ids)
+    days = sorted({entry.date for entry in basis if entry.instrument_id is not None})
+    # V10-436: Bestände aller Depots je Tag einmal je Datenstand lesen; brutto, netto und jede Depotauswahl teilen sie sich.
+    all_depots = tuple(sorted(key for key, kind in accounts.items() if kind == "position"))
+    items_at = (_month_end_holdings(store, depot_ids, [*(day - timedelta(days=1) for day in days), as_of], stamp, all_depots)
+                if depot_ids else {})
+    for day in days:
+        holdings, by_depot = _quantities(items_at.get(day - timedelta(days=1), ()))
         for entry in basis:
             if entry.date == day and entry.instrument_id is not None:
                 quantities_at[(entry.instrument_id, day)] = holdings.get(entry.instrument_id, RationalAmount(0))
                 for depot in event_depots.get(entry.event_id, ()):
                     depot_quantities_at[((depot, entry.instrument_id), day)] = by_depot.get((depot, entry.instrument_id),
                                                                                          RationalAmount(0))
-    now, depot_now = _quantities(store, as_of, depot_ids)
+    now, depot_now = _quantities(items_at.get(as_of, ()))
     scales = {}
     if outlook:
         instruments = tuple(sorted({entry.instrument_id for entry in basis if entry.instrument_id is not None}))

@@ -761,20 +761,25 @@ class _Builder:
                                      "ORDER BY (source_kind='manual'), revision", event_ids):
             classifications[row["event_id"]] = row["classification"]  # letzte Zeile gewinnt: manuell, höchste Revision
         handlers = ",".join(f"'{name}'" for name in _SALE_HANDLERS)
-        sale_documents = {row[0] for row in _rows_for(
-            self.c, "SELECT DISTINCT ed.event_id FROM event_documents ed JOIN import_job_documents jd ON jd.document_id=ed.document_id "
-                    f"WHERE ed.event_id IN ({{marks}}) AND jd.handler_id IN ({handlers})", event_ids)}
+        wanted = set(event_ids)
+        # V10-436: Belegart zuerst; Verkaufsbelege gibt es wenige, die Vorgänge sind viele.
+        sale_documents = {row[0] for row in self.c.execute(
+            "SELECT DISTINCT ed.event_id FROM event_documents ed WHERE ed.document_id IN ("
+            f"SELECT document_id FROM import_job_documents WHERE handler_id IN ({handlers}))")} & wanted
         reversals = {row[0] for row in _rows_for(
             self.c, "SELECT DISTINCT cash_event_id FROM dividend_reversal_links WHERE cash_event_id IN ({marks})", event_ids)}
         self.movement_types = cash_types_by_event(self.c, event_ids)
         self.tax_confirmed = {row[0] for row in _rows_for(
             self.c, "SELECT event_id FROM income_tax_confirmations WHERE event_id IN ({marks})", event_ids)}
         # Prüfbefund 2: Vorgänge, deren Belege ausschließlich Deka-Quartalsberichte sind (nur Nettobetrag gedruckt).
+        net_events = [row[0] for row in self.c.execute(
+            "SELECT DISTINCT event_id FROM event_documents WHERE document_id IN ("
+            f"SELECT document_id FROM import_job_documents WHERE plugin_id='{_NET_REPORT_PLUGIN}')") if row[0] in wanted]
         self.net_reports = {row[0] for row in _rows_for(
             self.c, "SELECT ed.event_id FROM event_documents ed LEFT JOIN import_job_documents jd ON jd.document_id=ed.document_id "
                     "WHERE ed.event_id IN ({marks}) GROUP BY ed.event_id "
                     f"HAVING SUM(jd.plugin_id='{_NET_REPORT_PLUGIN}')>0 AND SUM(COALESCE(jd.plugin_id,'')<>'{_NET_REPORT_PLUGIN}')=0",
-            event_ids)}
+            net_events)}
         ordered = sorted(event_ids, key=lambda event_id: (events[event_id]["booking_date"], event_id))
         return ordered, events, positions, components, attributions, classifications, sale_documents, reversals
 

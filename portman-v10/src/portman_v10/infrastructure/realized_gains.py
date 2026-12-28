@@ -13,6 +13,8 @@ from portman_v10.application.contracts import (
 )
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.realized import ZERO, DepotLotFifo, FifoLot
+from portman_v10.infrastructure.lot_openings import opening_days
+from portman_v10.infrastructure.manual_amounts import unique_printed_settlement
 
 SALE_KINDS = ("SELL", "REDEMPTION")
 _ACCOUNT_FEES = ("account_fee", "vl_contract_fee")  # Entgelt für Depot oder Vertrag, keine Verkaufskosten
@@ -32,7 +34,8 @@ def _lot(row) -> FifoLot:
 
     return FifoLot(row["lot_id"], date.fromisoformat(row["acquired_on"]) if row["acquired_on"] else None,
                    RationalAmount.from_decimal(row["original_quantity_decimal"]), SQLiteStore._lot_cost(row),
-                   SQLiteStore._lot_fee(row) if row["fee_currency"] else None, SQLiteStore._lot_cost_currency(row))
+                   SQLiteStore._lot_fee(row) if row["fee_currency"] else None, SQLiteStore._lot_cost_currency(row),
+                   date.fromisoformat(row["opening_on"]) if row["opening_on"] else None)
 
 
 def _proceeds(connection, event_id: str, sale_positions: int):
@@ -43,13 +46,14 @@ def _proceeds(connection, event_id: str, sale_positions: int):
                               (event_id,)).fetchall()
     fee_sale = False
     if not cash:
-        # Eine Abrechnung mit Total 0,00 kann einen Stückabgang ohne Geldbuchung belegen.
-        settlement = connection.execute(
-            "SELECT currency,amount_decimal FROM event_components WHERE event_id=? "
-            "AND component_type='trade_value' AND component_subtype='settlement_amount'", (event_id,)).fetchall()
-        if len(settlement) == 1 and settlement[0]["currency"] and _amount(settlement[0]["amount_decimal"]) == ZERO:
-            cash = settlement
-            fee_sale = True
+        # Ohne Geldbuchung gilt der eindeutige gedruckte Abrechnungsbetrag, wie bei Kapital und Rendite: 0,00 bei einem
+        # Stückabgang für Entgelt oder Steuer, sonst eine Auszahlung, die der Kontoauszug bucht (V10-437: FNZ-Fondsauflösung).
+        printed = unique_printed_settlement(connection.execute(
+            "SELECT component_type,component_subtype,currency,amount_decimal FROM event_components WHERE event_id=?",
+            (event_id,)).fetchall())
+        if printed is not None:
+            cash = [{"amount_decimal": printed[0], "currency": printed[1]}]
+            fee_sale = _amount(printed[0]) == ZERO
     currencies = {row["currency"] for row in cash}
     if not cash or len(currencies) != 1 or any(row["amount_decimal"] is None for row in cash):
         return None, None, None, None, None, "unknown", "Gutschrift fehlt oder liegt in mehreren Währungen vor."
@@ -92,13 +96,15 @@ def _index_quantity(connection, account_id: str, instrument_id: str, day: date):
 def _pair_operations(connection, account_id: str, instrument_id: str, sales):
     """Kaufposten und chronologische Zu- und Abgänge eines Wertpapiers in einem Depot."""
     lots = {row["lot_id"]: row for row in connection.execute(
-        "SELECT l.*,COALESCE(p.effective_date,o.effective_date,l.acquired_on,e.booking_date) AS available_on "
+        "SELECT l.*,o.effective_date AS opening_on,"
+        "COALESCE(p.effective_date,o.effective_date,l.acquired_on,e.booking_date) AS available_on "
         "FROM acquisition_lots l LEFT JOIN positions p ON p.position_id=l.origin_position_id "
         "LEFT JOIN opening_entries o ON o.lot_id=l.lot_id LEFT JOIN events e ON e.event_id=COALESCE(p.event_id,o.event_id) "
         "WHERE l.instrument_id=? AND (l.account_id=? OR l.lot_id IN (SELECT lot_id FROM lot_allocations "
         "WHERE source_account_id=? OR destination_account_id=?))",
         (instrument_id, account_id, account_id, account_id))}
-    operations = []  # (Tag, Rang, Art, Daten): Zugänge vor gezielten Abgängen vor Verkäufen
+    # (Tag, Rang, Art, Daten): Zugänge vor gezielten Abgängen vor Verkäufen; ein Anfangsbestand löst davor alle früheren Posten ab.
+    operations = [(_day(day), -1, "reset", ("",)) for day in opening_days(connection, account_id, instrument_id)]
     for row in lots.values():
         if row["account_id"] == account_id:
             operations.append((_day(row["available_on"]), 0, "add", (row["lot_id"], row["original_quantity_decimal"])))
@@ -149,7 +155,9 @@ def open_lots(connection, account_id: str, instrument_id: str, as_of: date):
     for day, _rank, kind, data in operations:
         if day > as_of:
             break
-        if kind == "add":
+        if kind == "reset":
+            fifo, broken = DepotLotFifo(), False
+        elif kind == "add":
             fifo.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
         elif kind == "sell":
             broken = fifo.sell(data["quantity"]).uncovered != ZERO or broken
@@ -165,7 +173,9 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
     by_day: dict[date, list[int]] = defaultdict(list)
     broken_days: set[date] = set()
     for day, _rank, kind, data in operations:
-        if kind == "add":
+        if kind == "reset":
+            fifo = DepotLotFifo()
+        elif kind == "add":
             fifo.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
         elif kind == "remove":
             if data[0] in lots and not fifo.remove(data[0], RationalAmount.from_decimal(data[1])):
@@ -194,7 +204,9 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
     for day in sorted(by_day):
         while position < len(operations) and operations[position][0] <= day:
             _day_of, _rank, kind, data = operations[position]
-            if kind == "add":
+            if kind == "reset":
+                replay = DepotLotFifo()
+            elif kind == "add":
                 replay.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
             elif kind == "remove" and data[0] in lots:
                 replay.remove(data[0], RationalAmount.from_decimal(data[1]))

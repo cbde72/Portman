@@ -42,6 +42,7 @@ from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.openfigi import FigiLookup, lookup_enabled
 from portman_v10.application.dashboard_cash import CashTerms
 from portman_v10.application.online_banking import OnlineBankingError, PROVIDERS
+from portman_v10.application.transfer_matching import ambiguous_transfer_plan
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.accounts import (
     CASH_FORM_TYPES, EXTRA_IDENTIFIER_TYPES, POSITION_FORM_TYPES, SUBTYPE_LABELS, AccountForm, AccountFormError, account_groups, account_input_from_form, account_rows, form_from_account, form_from_request, reference_options,
@@ -2163,14 +2164,15 @@ def create_app(
         """
         return getattr(workflow, "delete_imports", None)
 
-    def import_status(import_id: str) -> str | None:
-        """Aktueller Importstatus aus der Importliste der Anwendungsschnittstelle."""
-        return next((item.import_status for item in all_pages(workflow.list_imports) if item.import_id == import_id), None)
+    def was_rolled_back(import_id: str) -> bool:
+        """Zurückgenommen laut Importliste; gefiltert gelesen, denn die ganze Liste kostet bei Tausenden Importen Sekunden."""
+        pages = all_pages(lambda cursor, limit: workflow.search_imports(cursor=cursor, limit=limit, status="rolled_back"))
+        return any(item.import_id == import_id for item in pages)
 
     def remaining_after_rollback(import_id: str, report) -> dict | None:
         """V10-112: Nach Rücknahme noch vorhandene Vorgänge des Imports (z. B. durch manuelle Einordnung geschützt)."""
         try:
-            if import_status(import_id) != "rolled_back":
+            if not was_rolled_back(import_id):
                 return None
         except ApplicationError:
             return None
@@ -8594,7 +8596,10 @@ def create_app(
         """V10: Übertragsvorschläge aus list_transfer_suggestions; bestätigt wird nur per classify_cash_flow."""
         page = None
         try:
-            page = workflow.list_transfer_suggestions(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_SUGGESTION_LIMIT)
+            # Alle Vorschläge einmal lesen: Die Seite zeigt den Anfang, der Zuordnungsplan braucht sie vollständig.
+            every = workflow.list_transfer_suggestions(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
+            page = dataclass_replace(every, items=every.items[:TRANSFER_SUGGESTION_LIMIT],
+                                     truncated=every.truncated or len(every.items) > TRANSFER_SUGGESTION_LIMIT)
         except ApplicationError as failure:
             error = error or failure.message
         rows = ()
@@ -8606,10 +8611,7 @@ def create_app(
             } for item in page.items)
         ambiguous_plan = None
         if page is not None and any(item.ambiguous for item in page.items):
-            try:
-                ambiguous_plan = workflow.plan_ambiguous_transfers(TRANSFER_MAX_DAY_DIFFERENCE, TRANSFER_BULK_SUGGESTION_LIMIT)
-            except ApplicationError as failure:
-                error = error or failure.message
+            ambiguous_plan = ambiguous_transfer_plan(every)
         confirmations = None
         if hasattr(workflow, "get_transfer_confirmation_summary"):
             try:
