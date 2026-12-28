@@ -57,7 +57,7 @@ Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt
 
 1. Einmalig im Container `portman-aktualisieren` ausführen, damit der Server den Abgleich kennt. Danach das Tray-Programm auf dem PC neu starten.
 2. Auf dem PC links „Zum Server“ öffnen, Adresse und Portman-Kennwort des Servers eingeben und „Stände vergleichen“ wählen. Dabei wird noch nichts übertragen.
-3. Die Gegenüberstellung prüfen und „Jetzt zum Server übertragen“ wählen. Der Server prüft die Daten, startet neu und meldet sich mit dem neuen Stand.
+3. Die Gegenüberstellung prüfen (Buchungen, Konten und Einstellungen, die nur auf einer Seite stehen oder verschieden sind, lassen sich aufklappen) und „Jetzt zum Server übertragen“ wählen. Der Server prüft die Daten, startet neu und meldet sich mit dem neuen Stand.
 
 - **Nur vom PC zum Server**, zusammengeführt wird nichts. Buchungen, Importe und andere Änderungen, die es nur auf dem Server gibt, zeigt Portman vorher an; sie müssen ausdrücklich verworfen werden. Abgerufene Kurse zählen nicht.
 - **Nur Geändertes:** Unveränderte Belege werden übersprungen, von den Datenbanken gehen nur geänderte Blöcke über die Leitung.

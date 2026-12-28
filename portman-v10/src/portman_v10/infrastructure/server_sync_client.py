@@ -22,9 +22,10 @@ from threading import Lock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from portman_v10.application.server_sync import (BATCH_BYTES, BLOCK_BYTES, DATABASE, GROUPS, MAX_BATCH_SEGMENTS, RESULTS, SETTINGS, SyncComparison, SyncError,
-                                                 SyncJob, SyncSide, checked_groups, foreign_changes, group_of, is_local)
-from portman_v10.infrastructure import server_sync_profile as profile
+from portman_v10.application.server_sync import (AREAS, BATCH_BYTES, BLOCK_BYTES, DATABASE, GROUPS, MAX_BATCH_SEGMENTS, MAX_ITEMS, RESULTS, SETTINGS, SyncArea,
+                                                 SyncComparison, SyncDetails, SyncDifference, SyncError, SyncItem, SyncJob, SyncSide, checked_groups,
+                                                 compare_entries, foreign_changes, group_of, is_local)
+from portman_v10.infrastructure import server_sync_details, server_sync_profile as profile
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.infrastructure.windows_credentials import CredentialStoreError, WindowsServerCredentialStore
 
@@ -256,10 +257,33 @@ class ServerSyncClient:
         if own.schema > supported:
             raise SyncError("Das Programm auf dem Server ist älter als deine Daten. Bitte dort zuerst portman-aktualisieren ausführen.")
         self._keep_password(job.address, password, remember)   # erst jetzt steht fest, dass es stimmt
-        job.comparison = SyncComparison(own, server, foreign, self._sizes(),
-                                        bool(self.code) and answer.get("rechencode") == self.code, last.get("phase"))
+        job.text = "Unterschiede werden zusammengestellt"
+        job.comparison = SyncComparison(own, server, foreign, self._sizes(), bool(self.code) and answer.get("rechencode") == self.code,
+                                        last.get("phase"), last.get("am"), self._details(connection, answer.get("einzelheiten")))
         self._connection, self._key = connection, key
         job.phase, job.text = "bereit", "Vergleich fertig"
+
+    def _details(self, connection: ServerConnection, server) -> SyncDetails | None:
+        """V10-438: Abweichungen je Bereich; None, wenn das Programm auf dem Server sie noch nicht liefert."""
+        if server is None:
+            return None
+        own = server_sync_details.inventory(self.store)
+        try:
+            found = {area: compare_entries(own["bereiche"][area], server["bereiche"][area]) for area in AREAS}
+            settings = tuple(sorted({name for name, _value in set(own["einstellungen"].items()) ^ set(server["einstellungen"].items())}))
+            shown = {area: tuple(keys[:MAX_ITEMS] for keys in groups) for area, groups in found.items()}
+            mine = server_sync_details.items(self.store, {area: [*new, *changed] for area, (new, changed, _gone) in shown.items()})
+            wanted = {area: [*changed, *gone] for area, (_new, changed, gone) in shown.items() if changed or gone}
+            answer = connection.post("einzelheiten", {}, json.dumps(wanted).encode())["eintraege"] if wanted else {}
+            theirs = {area: {key: SyncItem(**item) for key, item in entries.items()} for area, entries in answer.items()}
+            areas = tuple(SyncArea(
+                area, len(own["bereiche"][area]), len(server["bereiche"][area]), *(len(keys) for keys in found[area]),
+                tuple(SyncDifference(state, mine[area].get(key), theirs.get(area, {}).get(key))
+                      for state, keys in zip(("new", "changed", "gone"), shown[area]) for key in keys)) for area in AREAS)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise SyncError("Der Server hat unerwartet geantwortet.") from None
+        missing = found["document"][0]
+        return SyncDetails(areas, settings, len(missing), server_sync_details.missing_document_bytes(self.store, missing))
 
     def _transfer(self, job: SyncJob, groups: frozenset[str]) -> None:
         connection = self._connection

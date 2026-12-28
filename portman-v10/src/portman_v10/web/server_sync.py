@@ -6,7 +6,11 @@ from datetime import datetime
 
 from flask import abort, jsonify, redirect, render_template, request, url_for
 
-from portman_v10.application.server_sync import GROUPS, SyncError
+from portman_v10.application.server_sync import GROUPS, SyncDetails, SyncError, SyncItem
+from portman_v10.web import transactions
+from portman_v10.web.accounts import SUBTYPE_LABELS
+from portman_v10.web.instruments import INSTRUMENT_TYPE_LABELS
+from portman_v10.web.neu import de_number
 
 LABELS = {"import": "Importe", "transaction": "importierte Buchungen", "depot_report": "Depotauszüge", "account": "Konten", "event": "Buchungen",
           "opening": "Eröffnungsbestände", "manual_cash_booking": "Geldbuchungen", "cash_flow_classification": "Umbuchungen",
@@ -17,6 +21,49 @@ GROUP_TEXT = {"belege": ("Belege (PDF)", "Ohne diese Auswahl fehlen auf dem Serv
               "einstellungen": ("Einstellungen", "Kursmarken, Haushaltsbuch, Zinsen und Laufzeiten, Dashboard, Optimierung."),
               "kursdaten": ("Kurscache und Logos", "Kann der Server auch selbst abrufen."),
               "auswertungen": ("Vorberechnete Auswertungen", "Damit sind die Seiten auf dem Server gleich schnell; sonst rechnet er selbst.")}
+
+# Einzelvergleich (V10-438): Überschrift je Bereich, Kürzel der Einträge und Einstellungsdateien in Worten.
+AREA_TEXT = {"event": "Buchungen", "document": "Belege", "account": "Konten und Depots", "instrument": "Wertpapiere", "classification": "Umbuchungen und Einnahmen",
+             "category": "Kategorien an Buchungen", "rule": "Kategorieregeln", "exemption": "Freistellungsaufträge"}
+KIND_TEXT = {**transactions.KIND_LABELS, **SUBTYPE_LABELS, **INSTRUMENT_TYPE_LABELS, "DELIVERY_INBOUND": "Einlieferung", "DELIVERY_OUTBOUND": "Auslieferung",
+             "DEPOT_TRANSFER": "Depotübertrag", "INTERNAL_TRANSFER": "Umbuchung", "internal_transfer": "Umbuchung", "income": "Einnahme",
+             "capital_merger": "Fusion", "capital_exchange": "Umtausch", "capital_split": "Aktiensplit", "capital_spin_off": "Abspaltung",
+             "RIGHTS_ALLOCATION": "Bezugsrechte", "RIGHTS_EXPIRY": "Verfall von Bezugsrechten"}
+SETTING_TEXT = {"dashboard-konten.json": "Cash-Kachel im Dashboard", "haushalt.json": "Haushaltsbuch", "optimierung.json": "Portfolio-Optimierung",
+                "wertpapier-angaben.json": "Angaben zu Wertpapieren", "zielschema.json": "Zielschema", "kursmarken.json": "Kursmarken",
+                "ueberblick.json": "Überblick", "analyse-einstellungen.json": "Portfolioanalyse", "online-account-assignments.json": "Konten im Onlineabruf",
+                "online-balance-confirmations.json": "Bestätigte Salden im Onlineabruf"}
+STATES = (("new", "Nur auf diesem PC", "kommt neu auf den Server"), ("changed", "Auf beiden, aber verschieden", "der Server bekommt die Fassung dieses PCs"),
+          ("gone", "Nur auf dem Server", "entfällt dort mit der Übertragung"))
+
+
+def _entry(item: SyncItem | None) -> dict | None:
+    if item is None:
+        return None
+    amount = de_number(item.amount, min_decimals=0 if item.unit == "Stück" else 2) + f" {item.unit}" if item.amount is not None else ""
+    return {"day": ".".join(reversed(item.day.split("-"))) if item.day else "", "kind": KIND_TEXT.get(item.kind, item.kind or ""), "text": item.text, "amount": amount}
+
+
+def details_view(details: SyncDetails | None) -> dict | None:
+    if details is None:
+        return None
+    areas = []
+    for area in details.areas:
+        groups = []
+        for state, title, effect in STATES:
+            count, shown = getattr(area, state), [found for found in area.differences if found.state == state]
+            entries = []
+            for found in shown:
+                here, there = _entry(found.pc), _entry(found.server)
+                entries.append({"entry": here or there or {"day": "", "kind": "", "text": "Eintrag ohne Angaben", "amount": ""},
+                                "other": there if here and there and here != there else None, "same_text": state == "changed" and here == there})
+            if count:
+                groups.append({"title": title, "effect": effect, "count": count, "entries": entries, "more": count - len(shown)})
+        areas.append({"key": area.key, "label": AREA_TEXT[area.key], "pc": de_number(str(area.pc)), "server": de_number(str(area.server)), "new": area.new,
+                      "changed": area.changed, "gone": area.gone, "total": area.total, "groups": groups})
+    return {"areas": areas, "different": [area for area in areas if area["total"]],
+            "settings": [SETTING_TEXT.get(name, name) for name in details.settings], "missing_documents": details.missing_documents,
+            "missing_size": f"{details.missing_bytes / 1e6:.1f}".replace(".", ",") if details.missing_bytes >= 1e5 else "unter 0,1"}
 
 
 def _when(value: str | None) -> str:
@@ -35,9 +82,11 @@ def register_server_sync(app, client, receiver, *, chrome):
         if job is None:
             return None
         found, chosen = job.comparison, client.groups()
+        details = details_view(found.details) if found is not None else None
+        counts = [] if found is None or details is not None else [   # sonst stehen die Anzahlen im Einzelvergleich
+            ("Buchungen", found.pc.events, found.server.events), ("Belege", found.pc.documents, found.server.documents)]
         rows = [] if found is None else [
-            ("Buchungen", found.pc.events, found.server.events), ("Belege", found.pc.documents, found.server.documents),
-            ("Letzter Import", _when(found.pc.last_import), _when(found.server.last_import)),
+            *counts, ("Letzter Import", _when(found.pc.last_import), _when(found.server.last_import)),
             ("Letzte Änderung", _when(found.pc.last_change), _when(found.server.last_change)),
             ("Rechencode", *(("gleich", "gleich") if found.same_code else (found.pc.commit, found.server.commit)))]
         percent = min(100, job.done_bytes * 100 // job.total_bytes) if job.total_bytes else None
@@ -45,6 +94,7 @@ def register_server_sync(app, client, receiver, *, chrome):
                 "foreign": [(LABELS.get(kind, "weitere Änderungen"), count) for kind, count in found.foreign] if found else [],
                 "groups": [(key, *GROUP_TEXT[key], f"{size / 1e6:.0f}" if size >= 5e5 else "unter 1", key in chosen)
                            for key, size in found.sizes if key != "auswertungen" or found.same_code] if found else [],
+                "details": details, "last_transfer": _when(found.last_transfer) if found and found.last_transfer else None,
                 "verified": job.verified, "percent": percent, "size": f"{job.total_bytes / 1e6:.0f}" if job.total_bytes else None,
                 "same_program": found is None or found.same_code}
 
@@ -117,6 +167,10 @@ def register_server_sync(app, client, receiver, *, chrome):
     def neu_server_sync_begin():
         return answered(lambda: receiver.begin(json.loads(uploaded()), request.form.get("stand", ""),
                                                json.loads(request.form.get("auswahl", "null"))))
+
+    @app.post("/neu/server-abgleich/empfang/einzelheiten")
+    def neu_server_sync_items():
+        return answered(lambda: receiver.items(json.loads(uploaded())))
 
     @app.post("/neu/server-abgleich/empfang/teil")
     def neu_server_sync_part():

@@ -15,8 +15,9 @@ import zlib
 from werkzeug.serving import make_server
 
 from portman_v10 import tray
-from portman_v10.application.server_sync import SyncError, checked_manifest, foreign_changes, is_local
-from portman_v10.infrastructure import server_sync_client as client_module, server_sync_receiver as receiver_module
+from portman_v10.application.contracts import AccountIdentifier, AccountInput
+from portman_v10.application.server_sync import MAX_ITEMS, SyncError, checked_manifest, compare_entries, foreign_changes, is_local
+from portman_v10.infrastructure import server_sync_client as client_module, server_sync_details, server_sync_receiver as receiver_module
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.server_sync_client import ServerConnection, ServerSyncClient, checked_address
 from portman_v10.infrastructure.server_sync_receiver import SyncReceiver, apply_pending, confirm, read_state, work_folder
@@ -39,6 +40,19 @@ def log_change(folder: Path, kind: str, entity: str, source: str | None = None) 
     with closing(SQLiteStore(folder / "v10.sqlite").connect()) as connection:
         connection.execute("INSERT INTO manual_change_log(data_revision,occurred_at,entity_type,entity_id,operation,after_json) VALUES(5,?,?,?,'create',?)",
                            ("2026-12-21 10:00:00", kind, entity, json.dumps({"source": source})))
+
+
+def add_account(folder: Path, name: str) -> str:
+    return SQLiteStore(folder / "v10.sqlite").save_account(AccountInput(name, "cash", "checking", "Testbank", "EUR", identifiers=(
+        AccountIdentifier("account_number", "Testbank", f"NR-{name}"),))).account_id
+
+
+def add_booking(folder: Path, event: str, account: str, amount: str, day: str = "2026-12-20", purpose: str = "Beispielzweck") -> None:
+    with closing(SQLiteStore(folder / "v10.sqlite").connect()) as connection:
+        connection.execute("INSERT INTO events(event_id,kind,booking_date,original_text,completeness,revision,purpose) VALUES(?,'CASH_BOOKING',?,?,'complete',1,?)",
+                           (event, day, purpose, purpose))
+        connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) VALUES(?,?,?,'EUR',?,?)",
+                           (f"p-{event}", event, account, amount, day))
 
 
 class Vault:
@@ -72,6 +86,9 @@ class RulesTests(unittest.TestCase):
         self.assertTrue(is_local("v10.vor-test.sqlite"))
         self.assertFalse(is_local("documents/a.pdf"))
         self.assertEqual(foreign_changes([["event", "1"], ["event", "2"], ["account", "3"]], [("event", "1")]), (("account", 1), ("event", 1)))
+
+    def test_entries_are_new_changed_or_gone(self):
+        self.assertEqual(compare_entries([["a", "1"], ["b", "1"], ["c", "1"]], [["b", "2"], ["c", "1"], ["d", "1"]]), (["a"], ["b"], ["d"]))
 
     def test_address_must_be_https_in_the_home_network(self):
         self.assertEqual(checked_address(" 192.168.1.50/ "), "https://192.168.1.50")
@@ -213,6 +230,65 @@ class ServerSyncTests(unittest.TestCase):
         self.assertIn("neu vergleichen", job.text)
         self.assertEqual((self.restarts, read_state(self.server)), ([], {}))
         self.assertFalse((work_folder(self.server) / "neu").exists())
+
+    def test_comparison_names_the_differing_entries(self):
+        account = add_account(self.pc, "Giro A")
+        add_booking(self.pc, "gleich", account, "10")
+        add_booking(self.pc, "anders", account, "20")
+        copytree(self.pc, self.server, dirs_exist_ok=True)
+        with closing(SQLiteStore(self.pc / "v10.sqlite").connect()) as connection:
+            connection.execute("UPDATE accounts SET name='Giro B' WHERE account_id=?", (account,))
+            connection.execute("UPDATE positions SET amount_decimal='21' WHERE event_id='anders'")
+            connection.execute("UPDATE accounts SET revision=revision+1")   # bloße Zählerstände sind kein Unterschied
+        add_booking(self.pc, "neu", account, "-5.5", purpose="Nur am PC")
+        add_booking(self.server, "fremd", account, "7", purpose="Nur am Server")
+        add_document(self.pc, "zusatz.pdf", b"%PDF" + b"x" * 996)
+        (self.pc / "haushalt.json").write_text('{"a": 1, "b": 2}', encoding="utf-8")
+        (self.server / "haushalt.json").write_text('{"b":2,"a":1}', encoding="utf-8")   # gleicher Inhalt, andere Schreibweise
+        (self.server / "zielschema.json").write_text("{}", encoding="utf-8")
+        (self.server / "kursmarken.json").write_text('{"x": 1}', encoding="utf-8")   # auf beiden Seiten, aber verschieden
+        self.start()
+        _client, job = self.compared()
+        details = job.comparison.details
+        areas = {area.key: area for area in details.areas}
+        events = areas["event"]
+        self.assertEqual((events.pc, events.server, events.new, events.changed, events.gone), (3, 3, 1, 1, 1))
+        found = {entry.state: entry for entry in events.differences}
+        self.assertEqual((found["new"].pc.amount, found["new"].pc.unit, found["new"].pc.day, found["new"].server), ("-5.5", "EUR", "2026-12-20", None))
+        self.assertEqual(found["new"].pc.text, "Giro B · Nur am PC")
+        self.assertEqual((found["changed"].pc.amount, found["changed"].server.amount), ("21", "20"))
+        self.assertEqual((found["gone"].pc, found["gone"].server.text), (None, "Giro A · Nur am Server"))
+        self.assertEqual((areas["account"].changed, areas["account"].total), (1, 1))
+        self.assertEqual((details.missing_documents, details.missing_bytes), (1, 1000))
+        self.assertEqual(details.settings, ("kursmarken.json", "zielschema.json"))
+
+    def test_comparison_works_with_a_server_that_does_not_list_entries(self):
+        self.start()
+        status = self.receiver.status
+        self.receiver.status = lambda: {key: value for key, value in status().items() if key != "einzelheiten"}
+        client, job = self.compared()
+        self.assertEqual((job.phase, job.comparison.details), ("bereit", None))
+        self.assertEqual(job.comparison.pc.documents, 2)
+        workflow = ImportWorkflow(SQLiteStore(self.pc / "v10.sqlite"), self.pc)
+        self.addCleanup(workflow.close)
+        text = create_app(workflow, server_sync=client).test_client().get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn("kann der Server erst vergleichen, wenn dort portman-aktualisieren gelaufen ist", text)
+        self.assertIn("Jetzt zum Server übertragen", text)   # übertragen geht trotzdem
+
+    def test_long_lists_are_cut_but_counted(self):
+        account = add_account(self.pc, "Giro A")
+        for number in range(MAX_ITEMS + 5):
+            add_booking(self.pc, f"e{number:03}", account, "1")
+        self.start()
+        events = self.compared()[1].comparison.details.areas[0]
+        self.assertEqual((events.new, len(events.differences)), (MAX_ITEMS + 5, MAX_ITEMS))
+
+    def test_only_known_areas_and_short_requests_are_answered(self):
+        store = SQLiteStore(self.pc / "v10.sqlite")
+        self.assertEqual(server_sync_details.items(store, server_sync_details.checked_request({"event": ["unbekannt"]})), {"event": {}})
+        for raw in ([], {"sqlite_master": ["x"]}, {"event": "x"}, {"event": [1]}, {"event": ["x"] * (2 * MAX_ITEMS + 1)}, {"event": ["x" * 201]}):
+            with self.subTest(raw=str(raw)[:40]), self.assertRaises(SyncError):
+                server_sync_details.checked_request(raw)
 
     def test_unselected_parts_stay_as_they_are_on_the_server(self):
         (self.server / "kursmarken.json").write_text('{"server": 1}', encoding="utf-8")
@@ -426,10 +502,15 @@ class ServerSyncTests(unittest.TestCase):
         self.assertEqual(browser.post("/neu/server-abgleich/vergleich", base_url=BASE, data={}).status_code, 403)
         self.assertEqual(post("/neu/server-abgleich/vergleich", adresse="http://192.168.1.50", kennwort="x").status_code, 400)
         log_change(self.server, "event", "e1")
+        add_booking(self.pc, "e2", add_account(self.pc, "Giro <A>"), "-1234.5", purpose="Beispielkauf")
         self.assertEqual(post("/neu/server-abgleich/vergleich", adresse=self.address, kennwort="geheim-123").status_code, 303)
         job = self.wait(sync, "bereit", "fehler")
         text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
         self.assertIn("1 Buchungen", text)
+        self.assertIn("Kontobuchung: Giro &lt;A&gt; · Beispielkauf", text)
+        self.assertIn("−1.234,50 EUR", text)
+        self.assertIn("Dem Server fehlt 1 Beleg (", text)
+        self.assertIn("Einstellungen mit anderem Inhalt: Kursmarken", text)
         self.assertIn("Was soll übertragen werden?", text)
         self.assertEqual(text.count('name="teil"'), 4)
         self.assertIn("Diese Änderungen auf dem Server verwerfen", text)

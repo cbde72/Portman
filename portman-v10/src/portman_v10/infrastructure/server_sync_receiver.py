@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from portman_v10.application.server_sync import (BATCH_BYTES, DATABASE, GROUPS, LOCAL_FILES, MAX_BATCH_SEGMENTS, SETTINGS, SyncError, checked_groups,
                                                  checked_manifest, group_of, is_local)
-from portman_v10.infrastructure import server_sync_profile as profile
+from portman_v10.infrastructure import server_sync_details as details, server_sync_profile as profile
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 logger = logging.getLogger("portman_v10.server_sync")
@@ -129,7 +129,12 @@ class SyncReceiver:
             base = 0
         return {"seite": asdict(profile.side(self.store, self.commit)), "schema": profile.supported_schema(self.store), "rechencode": self.code,
                 "stand": profile.change_key(self.store), "aenderungen": profile.change_rows(self.store, base),
-                "letzter": {"id": state.get("id"), "phase": state.get("phase"), "am": state.get("am")}}
+                "letzter": {"id": state.get("id"), "phase": state.get("phase"), "am": state.get("am")}, "einzelheiten": details.inventory(self.store)}
+
+    def items(self, wanted) -> dict:
+        """V10-438: Texte zu einzelnen Einträgen, damit der PC Abweichungen benennen kann."""
+        found = details.items(self.store, details.checked_request(wanted))
+        return {"eintraege": {area: {key: asdict(item) for key, item in entries.items()} for area, entries in found.items()}}
 
     def progress(self) -> dict:
         state = read_state(self.data_dir)

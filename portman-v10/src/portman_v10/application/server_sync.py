@@ -19,6 +19,9 @@ MAX_FILES = 50_000
 BATCH_BYTES = 24 * 1024 * 1024
 MAX_BATCH_SEGMENTS = 4000
 BLOCK_BYTES = 64 * 1024      # Datenbanken: gesendet werden nur Blöcke, die sich unterscheiden
+# Bereiche mit Einzelvergleich (V10-438) und wie viele Einträge je Bereich und Art die Seite nennt.
+AREAS = ("event", "document", "account", "instrument", "classification", "category", "rule", "exemption")
+MAX_ITEMS = 50
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
@@ -38,6 +41,47 @@ class SyncSide:
 
 
 @dataclass(frozen=True, slots=True)
+class SyncItem:
+    """Lesbare Angaben zu einem abweichenden Eintrag; kind, unit sind Kürzel für die Oberfläche."""
+    text: str
+    day: str | None = None
+    kind: str | None = None
+    amount: str | None = None
+    unit: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncDifference:
+    """state: new (nur PC), changed (beide, verschieden), gone (nur Server)."""
+    state: str
+    pc: SyncItem | None
+    server: SyncItem | None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncArea:
+    key: str
+    pc: int
+    server: int
+    new: int
+    changed: int
+    gone: int
+    differences: tuple[SyncDifference, ...]   # je Art höchstens MAX_ITEMS
+
+    @property
+    def total(self) -> int:
+        return self.new + self.changed + self.gone
+
+
+@dataclass(frozen=True, slots=True)
+class SyncDetails:
+    areas: tuple[SyncArea, ...]
+    settings: tuple[str, ...]       # Einstellungsdateien mit anderem Inhalt
+    missing_documents: int          # Belege, die dem Server fehlen
+    missing_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class SyncComparison:
     pc: SyncSide
     server: SyncSide
@@ -45,6 +89,8 @@ class SyncComparison:
     sizes: tuple[tuple[str, int], ...] = ()   # Größe je wählbarem Teil auf dem PC
     same_code: bool = False                   # gleicher Rechencode: vorberechnete Ergebnisse gelten auch auf dem Server
     server_result: str | None = None       # Ergebnis des letzten Abgleichs laut Server
+    last_transfer: str | None = None          # Zeitpunkt des letzten Abgleichs laut Server
+    details: SyncDetails | None = None        # None: Der Server liefert noch keine Einzelheiten
 
 
 @dataclass(slots=True)
@@ -116,5 +162,13 @@ def foreign_changes(server_rows, own_rows) -> tuple[tuple[str, int], ...]:
     return tuple(sorted(counts.items()))
 
 
-__all__ = ["BATCH_BYTES", "BLOCK_BYTES", "DATABASE", "GROUPS", "LOCAL_FILES", "MAX_BATCH_SEGMENTS", "RESULTS", "SETTINGS", "SyncComparison", "SyncError", "SyncJob",
-           "SyncSide", "checked_groups", "checked_manifest", "foreign_changes", "group_of", "is_local"]
+def compare_entries(own, server) -> tuple[list[str], list[str], list[str]]:
+    """Listen aus (Kennung, Prüfsumme) → Kennungen nur auf dem PC, auf beiden mit anderem Inhalt, nur auf dem Server."""
+    mine, theirs = {key: value for key, value in own}, {key: value for key, value in server}
+    return ([key for key in mine if key not in theirs], [key for key, value in mine.items() if theirs.get(key, value) != value],
+            [key for key in theirs if key not in mine])
+
+
+__all__ = ["AREAS", "BATCH_BYTES", "BLOCK_BYTES", "DATABASE", "GROUPS", "LOCAL_FILES", "MAX_BATCH_SEGMENTS", "MAX_ITEMS", "RESULTS", "SETTINGS", "SyncArea",
+           "SyncComparison", "SyncDetails", "SyncDifference", "SyncError", "SyncItem", "SyncJob", "SyncSide", "checked_groups", "checked_manifest",
+           "compare_entries", "foreign_changes", "group_of", "is_local"]

@@ -1395,6 +1395,11 @@ html:not(.js) .import-view .js-only { display: none; }
 /* Server-Abgleich (V10-404) */
 .sync-card { padding: 16px; margin-top: 16px; }
 .sync-table { margin: 8px 0; } .sync-table th[scope="row"] { text-align: left; font-weight: 400; } .sync-table td { white-space: normal; }
+.sync-table tbody th[scope="row"] { text-transform: none; letter-spacing: normal; font-size: var(--type-2); color: inherit; }
+.sync-table .sync-differs th[scope="row"], .sync-differs td { font-weight: 600; } .sync-table thead .num { text-align: right; }
+.sync-area { border-top: 1px solid var(--line, #d5dae2); padding: 8px 0; } .sync-area summary { cursor: pointer; } .sync-area > div { scroll-margin-top: 96px; }
+.sync-area h4 { margin: 12px 0 4px; } .sync-area h4 small { font-weight: 400; color: var(--text-3); } .sync-area small { color: var(--text-3); }
+.sync-area ul { list-style: none; margin: 0; padding: 0; } .sync-area li { padding: 4px 0; overflow-wrap: anywhere; } .sync-day, .sync-amount { font-variant-numeric: tabular-nums; white-space: nowrap; } .sync-amount { font-weight: 600; }
 .sync-view { padding: 16px 24px; } .sync-view > * { max-width: 860px; } .sync-view pre { overflow-x: auto; }
 .sync-view #abgleich-form .sync-check { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px; max-width: none; }
 .sync-view #abgleich-form .sync-check input { width: auto; flex: none; margin: 0; }
