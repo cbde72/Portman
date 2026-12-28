@@ -21,7 +21,7 @@
       <details class="tax-fold" id="an-tax-forecast-details">
         <summary>Berechnung je Fonds und Depot · {{ tax.forecast.lines }} Positionen</summary>
         <div class="card fee-table-wrap"><table class="fee-table">
-          <thead><tr><th>Fonds</th><th>Depot</th><th class="num">Bestand</th><th class="num">Kurs 1. Januar</th><th class="num">letzter Kurs</th><th class="num">Basiszins</th><th class="num">Vorabpauschale</th><th class="num">steuerpflichtig</th><th>Hinweise</th></tr></thead>
+          <thead><tr><th>Fonds</th><th>Depot</th><th class="num">Bestand</th><th class="num">Erster Kurs des Jahres</th><th class="num">letzter Kurs</th><th class="num">Basiszins</th><th class="num">Vorabpauschale</th><th class="num">steuerpflichtig</th><th>Hinweise</th></tr></thead>
           <tbody>{% for line in tax.forecast.details %}
             <tr><th scope="row"><a href="{{ line.instrument_url }}">{{ line.instrument }}</a></th><td>{{ line.depot }}</td>
               <td class="num">{{ line.units or "unbekannt" }}{% if line.weighted_units and line.weighted_units != line.units %}<span class="sub">gewichtet {{ line.weighted_units }}</span>{% endif %}</td><td class="num">{{ line.price_start or "unbekannt" }}</td>
@@ -72,14 +72,14 @@
       <td><span class="chip{% if check.alert %} chip-warn{% endif %}">{{ check.status }}</span> <a href="{{ check.document }}">Beleg</a>{% if check.implied %}<span class="sub">Bank rechnet mit Kurs 1.1. {{ check.implied }}</span>{% endif %}{% for reason in check.reasons %}<span class="sub">{{ reason }}</span>{% endfor %}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
-  <p class="note">Rechnung nach § 18 InvStG mit Kursen aus Belegen und Marktkursen, dem Basiszins aus der Tabelle unten und der bestätigten Teilfreistellung; nur Anzeige, keine Korrektur.</p>
+  <p class="note">Rechnung nach § 18 InvStG mit dem ersten und letzten Kurs des Jahres, dem Basiszins und der bestätigten Teilfreistellung. „Kursunterschied“: bis 1 % neben dem Beleg, weil die Bank mit dem Rücknahmepreis rechnet. Mitteilungen, die sich durch ein Storno aufheben, fehlen hier.</p>
   {% elif not checks.error %}<p class="section-sub" id="advance-tax-checks-empty">Keine Vorabpauschalen mit Zufluss {{ year }} belegt.</p>{% endif %}
 </section>
 {% endif %}
 {% if base_rates is defined and base_rates is not none %}
 <section class="weight-section" id="base-rates" aria-labelledby="base-rates-title">
   <h3 id="base-rates-title">Basiszins</h3>
-  <p class="section-sub">Ein Wert je Kalenderjahr laut BMF-Schreiben vom Januar. Fehlt ein Jahr, bleibt dessen Vorabpauschale unbekannt.</p>
+  <p class="section-sub">Ein Wert je Kalenderjahr laut BMF-Schreiben vom Januar. 2018 bis 2022 sind hinterlegt. Fehlt ein späteres Jahr, bleibt dessen Vorabpauschale unbekannt.</p>
   {% if base_rates %}<div class="card fee-table-wrap"><table class="fee-table" id="base-rate-list" data-no-sort>
     <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Basiszins</th><th scope="col">Quelle</th><th scope="col">Veröffentlicht</th><th scope="col" aria-label="Ändern"></th></tr></thead>
     <tbody>{% for rate in base_rates %}<tr id="base-rate-{{ rate.tax_year }}"><th scope="row">{{ rate.tax_year }}</th><td class="num">{{ rate.percent }}</td><td>{{ rate.source }}</td><td>{{ rate.published_on or "–" }}</td>

@@ -15,6 +15,7 @@ from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.realized import ZERO, DepotLotFifo, FifoLot
 
 SALE_KINDS = ("SELL", "REDEMPTION")
+_ACCOUNT_FEES = ("account_fee", "vl_contract_fee")  # Entgelt für Depot oder Vertrag, keine Verkaufskosten
 _ACTION_KINDS = ("capital_split", "capital_reverse_split", "capital_exchange", "capital_merger")
 
 
@@ -40,6 +41,7 @@ def _proceeds(connection, event_id: str, sale_positions: int):
         return None, None, None, None, None, "unknown", "Mehrere Wertpapiere in einem Vorgang; Gutschrift nicht aufteilbar."
     cash = connection.execute("SELECT currency,amount_decimal FROM positions WHERE event_id=? AND currency IS NOT NULL",
                               (event_id,)).fetchall()
+    fee_sale = False
     if not cash:
         # Eine Abrechnung mit Total 0,00 kann einen Stückabgang ohne Geldbuchung belegen.
         settlement = connection.execute(
@@ -47,6 +49,7 @@ def _proceeds(connection, event_id: str, sale_positions: int):
             "AND component_type='trade_value' AND component_subtype='settlement_amount'", (event_id,)).fetchall()
         if len(settlement) == 1 and settlement[0]["currency"] and _amount(settlement[0]["amount_decimal"]) == ZERO:
             cash = settlement
+            fee_sale = True
     currencies = {row["currency"] for row in cash}
     if not cash or len(currencies) != 1 or any(row["amount_decimal"] is None for row in cash):
         return None, None, None, None, None, "unknown", "Gutschrift fehlt oder liegt in mehreren Währungen vor."
@@ -61,6 +64,10 @@ def _proceeds(connection, event_id: str, sale_positions: int):
     sale_fees = None
     if fees and all(row["amount_decimal"] is not None and row["currency"] == currency for row in fees):
         sale_fees = sum((RationalAmount.from_decimal(row["amount_decimal"]) for row in fees), ZERO)
+    if fee_sale and sale_fees is not None and all(row["component_subtype"] in _ACCOUNT_FEES for row in fees):
+        # V10-431: Anteilsverkauf für ein Depot- oder Vertragsentgelt (FNZ). Ausgezahlt wird nichts, der Erlös ist das bezahlte
+        # Entgelt; es gehört nicht zu den Verkaufskosten. Ohne diese Regel zählte der ganze Einstand als Verlust.
+        credited, sale_fees = sale_fees, None
     if not taxes:
         withheld = [row for row in components if row["component_type"] == "other"]
         if len(withheld) == 1 and withheld[0]["currency"] == currency and _amount(withheld[0]["amount_decimal"]) == ZERO:
@@ -119,7 +126,10 @@ def _pair_operations(connection, account_id: str, instrument_id: str, sales):
         operations.append((_day(row["booking_date"]), 1, "remove", (row["lot_id"], row["allocation_quantity"])))
     for sale in sales:
         operations.append((sale["day"], 2, "sell", sale))
-    operations.sort(key=lambda item: (item[0], item[1], item[3]["position_id"] if item[2] == "sell" else item[3][0]))
+    # V10-431: Am selben Tag verkauft die Bank zuerst die ganzen Stücke, danach den Bruchteil (belegt durch die
+    # Bemessungsgrundlagen der ING-Abrechnungen).
+    operations.sort(key=lambda item: (item[0], item[1], item[2] == "sell" and item[3]["quantity"].denominator != 1,
+                                      item[3]["position_id"] if item[2] == "sell" else item[3][0]))
     return lots, operations
 
 

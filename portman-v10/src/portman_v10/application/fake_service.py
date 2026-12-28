@@ -2138,6 +2138,10 @@ class FakeService(OfflineOnlineService):
         self.get_instrument(instrument_id)
         return price_history(getattr(self, "daily_closes", {}).get(instrument_id, ()))
 
+    def get_price_developments(self, as_of, years, instrument_ids):
+        known = getattr(self, "price_developments", {})
+        return {key: known[key, years] for key in instrument_ids if (key, years) in known}
+
     def get_price_marks(self):
         return dict(getattr(self, "price_marks", {}))
 

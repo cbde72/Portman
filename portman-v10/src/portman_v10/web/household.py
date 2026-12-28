@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 
@@ -10,12 +11,12 @@ from flask import abort, flash, redirect, render_template, request, url_for
 
 from portman_v10.application import household as core
 from portman_v10.application.card_settlement import card_numbers
-from portman_v10.application.contracts import ApplicationError, AssignCashFlowCategory, CashFlowCategoryInput, CashFlowClassificationInput
+from portman_v10.application.contracts import ApplicationError, AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput, CashFlowClassificationInput
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.web import neu as neu_view
 from portman_v10.web.everyday import MONTHS
 
-VIEWS = (("monat", "Monat"), ("zuordnen", "Zuordnen"), ("budget", "Budget"), ("fixkosten", "Fixkosten"), ("jahre", "Jahre"), ("einstellungen", "Einstellungen"))
+VIEWS = (("monat", "Monat"), ("zuordnen", "Zuordnen"), ("kategorien", "Kategorien"), ("budget", "Budget"), ("fixkosten", "Fixkosten"), ("jahre", "Jahre"), ("einstellungen", "Konten"))
 KIND_LABELS = {"expense": "Ausgabe", "income": "Einnahme", "neutral": "Zählt nicht mit"}
 STATE_LABELS = {"ok": "im Rahmen", "knapp": "knapp", "ueber": "überschritten", "": "ohne Budget"}
 OPEN_LIMIT, ENTRY_LIMIT, TRANSFER_LIMIT = 60, 300, 30
@@ -123,6 +124,22 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
                 "suggested": sum(group.count for group in groups if group.suggestion and group.pattern), "start": f"{book.settings.start:%d.%m.%Y}",
                 "options": options(book), "pairs": pairs[:TRANSFER_LIMIT], "pair_count": len(pairs), "revision": book.data_revision}
 
+    def view_categories(book, today: date) -> dict:
+        """Kategorien mit Art und Regeln an einer Stelle (V10-430)."""
+        counts, active, removed = Counter(entry.category for entry in book.entries), {}, []
+        for rule in all_pages(workflow.list_cash_flow_category_rules):
+            row = {"id": rule.rule_id, "revision": rule.revision, "text": rule.search_pattern or rule.counterparty, "exact": not rule.search_pattern,
+                   "category": book.categories.get(rule.category_id, "")}
+            if rule.enabled:
+                active.setdefault(rule.category_id, []).append(row)
+            else:
+                removed.append(row)
+        rows = [{"id": item.category_id, "name": item.name, "revision": item.revision, "kind": book.kind(item.category_id),
+                 "kind_label": KIND_LABELS[book.kind(item.category_id)], "count": counts[item.category_id], "rules": active.get(item.category_id, ()),
+                 "url": url_for("transactions_page", category=item.category_id)} for item in all_pages(workflow.list_cash_flow_categories)]
+        return {"rows": sorted(rows, key=lambda row: row["name"].casefold()), "removed": removed, "kinds": tuple(KIND_LABELS.items()),
+                "options": options(book), "open": request.args.get("offen", "")}
+
     def view_budget(book, today: date) -> dict:
         start = selected_month(today)
         rows = core.budget_rows(book, core.month_view(book, start))
@@ -162,8 +179,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
         accounts = [item for item in all_pages(workflow.list_accounts) if item.kind == "cash" and (item.active or item.account_id in book.accounts)]
         return {"accounts": [{"id": item.account_id, "name": item.name, "bank": item.institution or "", "checked": item.account_id in book.accounts}
                              for item in sorted(accounts, key=lambda item: ((item.institution or "").casefold(), item.name.casefold()))],
-                "start": book.settings.start.isoformat(), "kinds": tuple(KIND_LABELS.items()),
-                "categories": [{**item, "kind": book.kind(item["id"])} for item in options(book)]}
+                "start": book.settings.start.isoformat()}
 
     @app.get("/neu/haushalt")
     def former_household_page():
@@ -177,7 +193,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
             view = "monat"
         try:
             book = workflow.get_household_book()
-            data = {"monat": view_month, "zuordnen": view_assign, "budget": view_budget, "fixkosten": view_fixed, "jahre": view_years,
+            data = {"monat": view_month, "zuordnen": view_assign, "kategorien": view_categories, "budget": view_budget, "fixkosten": view_fixed, "jahre": view_years,
                     "einstellungen": view_settings}[view](book, today)
         except ApplicationError as failure:
             error = failure.message
@@ -203,6 +219,12 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
                                planned=len(budgets), over=[row.name for row in budgets if row.state == "ueber"], close=[row.name for row in budgets if row.state == "knapp"],
                                top=[{"name": row.name, "amount": cell(row.amount), "url": url_for("household_page", kategorie=row.key) + "#hb-entries"} for row in top])
 
+    def revision_of(form) -> int:
+        try:
+            return int(form.get("revision", ""))
+        except ValueError:
+            raise ValueError("Der Datenstand fehlt.") from None
+
     def save(section: str) -> str:
         """Führt eine Eingabe aus und liefert die Erfolgsmeldung; Fehler als ValueError oder ApplicationError."""
         form, settings = request.form, workflow.get_household_settings()
@@ -220,10 +242,22 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
             saved = workflow.save_cash_flow_category(CashFlowCategoryInput(form.get("name", "").strip(), None))
             workflow.save_household_settings(replace(settings, kinds={**settings.kinds, saved.category_id: form.get("kind", "expense")}))
             return f"Kategorie „{saved.name}“ angelegt."
-        if section == "arten":
-            kinds = {key.removeprefix("art_"): value for key, value in form.items() if key.startswith("art_")}
-            workflow.save_household_settings(replace(settings, kinds={**settings.kinds, **kinds}))
-            return "Kategorien gespeichert."
+        if section == "kategorie":
+            category_id, name = form.get("category", ""), form.get("name", "").strip()
+            current = next((item for item in all_pages(workflow.list_cash_flow_categories) if item.category_id == category_id), None)
+            if current is None:
+                raise ValueError("Diese Kategorie gibt es nicht mehr.")
+            if name != current.name:
+                workflow.save_cash_flow_category(CashFlowCategoryInput(name, revision_of(form), category_id))
+            workflow.save_household_settings(replace(settings, kinds={**settings.kinds, category_id: form.get("kind", "expense")}))
+            return f"Kategorie „{name}“ gespeichert."
+        if section in ("regel-aus", "regel-an"):
+            rule = next((item for item in all_pages(workflow.list_cash_flow_category_rules) if item.rule_id == form.get("rule")), None)
+            if rule is None:
+                raise ValueError("Diese Regel gibt es nicht mehr.")
+            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(
+                rule.counterparty, rule.category_id, revision_of(form), rule.rule_id, section == "regel-an", rule.search_pattern))
+            return f"Regel „{rule.search_pattern or rule.counterparty}“ {'gilt wieder' if section == 'regel-an' else 'entfernt'}."
         if section == "budget":
             budgets = dict(settings.budgets)
             for key, value in form.items():
@@ -245,10 +279,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
             rules = tuple((group.pattern, ids[group.suggestion.casefold()]) for group in core.open_groups(book) if group.suggestion and group.pattern)
             return f"{workflow.save_household_rules(rules)} Regeln gespeichert."
         if section in ("umbuchung", "buchung"):
-            try:
-                revision = int(form.get("revision", ""))
-            except ValueError:
-                raise ValueError("Der Datenstand fehlt.") from None
+            revision = revision_of(form)
             if section == "umbuchung":
                 workflow.classify_cash_flow(CashFlowClassificationInput(form.get("out", ""), "internal_transfer", revision, form.get("in", "")))
                 return "Als Umbuchung bestätigt."
@@ -266,8 +297,10 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
         except ApplicationError as failure:
             problem = failure.message
         flash(problem or message, "haushalt-fehler" if problem else "haushalt-ok")
-        view = {"budget": "budget", "regel": "zuordnen", "vorschlaege": "zuordnen", "umbuchung": "zuordnen", "buchung": "monat"}.get(section, "einstellungen")
-        if section == "kategorien-anlegen" and not problem:
-            view = "zuordnen"
+        view = {"budget": "budget", "regel": "zuordnen", "vorschlaege": "zuordnen", "umbuchung": "zuordnen", "buchung": "monat", "konten": "einstellungen"}.get(section, "kategorien")
+        if section in ("kategorien-anlegen", "regel") and request.form.get("ansicht") in ("zuordnen", "kategorien"):
+            view = request.form["ansicht"]
         arguments = {key: value for key in ("monat", "kategorie") if (value := request.form.get(key))}
+        if view == "kategorien" and (opened := request.form.get("category")):
+            return redirect(url_for("household_page", ansicht=view, offen=opened, _anchor=f"hb-cat-{opened}"), code=303)
         return redirect(url_for("household_page", ansicht=view, **arguments), code=303)

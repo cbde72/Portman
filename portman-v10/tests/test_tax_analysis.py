@@ -146,6 +146,14 @@ class IncomeAndStockGainBankSumTests(unittest.TestCase):
         row = self._rows((), (), frozenset(), record)["stock_gains_reported"]
         self.assertEqual((row.portman, row.differs), (R(0), True), "kein Aktienverkauf im Depot → 0, Abweichung sichtbar")
 
+    def test_stock_losses_stay_in_their_pot(self):
+        """V10-431: Ein Überhang an Aktienverlusten mindert weder Zeile 7 noch Zeile 8 (§ 20 Abs. 6 EStG)."""
+        totals = (total("other", "assessment_basis", "70", 3),)
+        notices = (self._sale("gewinn", "aktie-a", "20"), self._sale("verlust", "aktie-b", "-50"))
+        rows = self._rows(totals, notices, frozenset({"aktie-a", "aktie-b"}), self._record(
+            ("income_after_loss_offset", "100", 7), ("stock_gains_reported", "0", 8)))
+        self.assertEqual((rows["income_after_loss_offset"].portman, rows["stock_gains_reported"].portman), (R(100), R(0)))
+
 
 if __name__ == "__main__":
     unittest.main()

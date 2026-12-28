@@ -84,7 +84,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
             ("/overview?date=2026-03-31&step=week", "Vermögen", ("Übersicht", "Depots", "Bestände", "Bestandsabgleich")),
             ("/performance", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne", "Haushaltsbuch")),
             ("/haushalt", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne", "Haushaltsbuch")),
-            ("/transactions", "Buchungen", ("Buchungen", "Überträge", "Offene Stückzahlen", "Kategorien")),
+            ("/transactions", "Buchungen", ("Buchungen", "Überträge", "Offene Stückzahlen")),
             ("/accounts", "Stammdaten", ("Konten &amp; Depots", "Wertpapiere")),
             ("/neu/onlineabruf?oberflaeche=klassisch", "Marktdaten", ("Onlineabruf", "Kurscache")),
             ("/neu/kurscache?oberflaeche=klassisch", "Marktdaten", ("Onlineabruf", "Kurscache")),

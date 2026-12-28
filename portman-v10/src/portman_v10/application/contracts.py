@@ -400,7 +400,7 @@ class AdvanceTaxCheck:
     """V10-219: Rückrechnung einer belegten Vorabpauschale (je Mitteilung, Fonds und Depot) gegen den Beleg.
 
     Berechnete Werte exakt (RationalAmount); None = unbekannt, Gründe in ``reasons``. ``units`` sind die Stücke am
-    Jahresende, ``weighted_units`` nach Zwölftelung. ``status``: match (≤ 0,01), rounding (≤ 0,10), deviation, unknown;
+    Jahresende, ``weighted_units`` nach Zwölftelung. ``status``: match (≤ 0,01), rounding (≤ 0,10), price (≤ 1 %), deviation, unknown;
     maßgeblich ist der Vergleich der Vorabpauschale, sonst der steuerpflichtige Betrag."""
     notice_id: str
     document_id: str
@@ -427,7 +427,7 @@ class AdvanceTaxCheck:
     stated_taxable: ExactValue | None
     advance_difference: RationalAmount | None
     taxable_difference: RationalAmount | None
-    status: Literal["match", "rounding", "deviation", "unknown"]
+    status: Literal["match", "rounding", "price", "deviation", "unknown"]
     reasons: tuple[str, ...]
     # Prüfhilfe: Jahresanfangskurs, mit dem die Bank laut Beleg gerechnet haben muss (nur ohne Deckel und Ausschüttung).
     implied_price_start: RationalAmount | None = None
@@ -4006,6 +4006,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_position_correlation(self, as_of: date, account_ids: tuple[str, ...] = (), years: int = 3): ...
     def get_instrument_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR"): ...
     def get_price_history(self, instrument_id: str): ...
+    # Kursentwicklung über N Jahre je Wertpapier (application/price_development.py); ohne Netzabruf
+    def get_price_developments(self, as_of: date, years: int, instrument_ids: tuple[str, ...]) -> dict: ...
     def get_price_marks(self) -> dict: ...
     def save_price_marks(self, instrument_id: str, value) -> None: ...
     def get_mark_quotes(self, instrument_ids: tuple[str, ...], today: date | None = None) -> dict: ...

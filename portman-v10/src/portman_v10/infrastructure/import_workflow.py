@@ -1,6 +1,7 @@
 """Persistenter, begrenzter Importjob ohne produktive Buchungsübernahme."""
 from calendar import monthrange
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import is_dataclass, replace
 import json
 import logging
@@ -2315,6 +2316,19 @@ class ImportWorkflow(OnlineServiceMixin):
                 if closes or error:
                     break
         return closes, error
+
+    def get_price_developments(self, as_of, years, instrument_ids):
+        """V10-429: Kursentwicklung über N Jahre; Datenstand = Datenrevision und Änderungszeit des Kurscaches."""
+        from portman_v10.infrastructure.price_development import build_price_developments
+
+        cache = self.store.path.parent / "market_cache.sqlite"
+        with closing(self.store.connect()) as connection:
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+        key = (as_of, years, tuple(instrument_ids), revision, cache.stat().st_mtime_ns if cache.exists() else None)
+        remembered = getattr(self, "_price_developments", None)
+        if remembered is None or remembered[0] != key:
+            remembered = self._price_developments = (key, build_price_developments(self, as_of, years, tuple(instrument_ids)))
+        return remembered[1]
 
     def get_price_marks(self):
         """V10-400: Kursmarken von Hand (untere und obere Grenze in EUR) je Wertpapier."""

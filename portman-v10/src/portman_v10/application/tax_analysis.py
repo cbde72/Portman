@@ -287,6 +287,16 @@ def stock_gains(overview: TaxYearOverview, stock_instrument_ids) -> TaxAmount | 
     return TaxAmount(total, "complete" if count else None, count)
 
 
+def _with_loss_rules(key: str, amount: RationalAmount | None, stock: TaxAmount | None) -> RationalAmount | None:
+    """V10-431: Aktienverluste mindern nur Aktiengewinne (§ 20 Abs. 6 EStG). Ein Verlustüberhang bleibt im Topf und steht
+    weder in Zeile 7 noch in Zeile 8; beide Zeilen werden nie negativ."""
+    if amount is None:
+        return None
+    if key == "income_after_loss_offset" and stock is not None and stock.amount is not None and stock.amount < ZERO:
+        amount = amount - stock.amount
+    return ZERO if key in ("income_after_loss_offset", STOCK_GAINS_KEY) and amount < ZERO else amount
+
+
 _STATE_KEYS = {"income_after_loss_offset": "income", "capital_gains_tax": "capital_gains_tax",
                "solidarity_surcharge": "solidarity_surcharge", "church_tax": "church_tax",
                "credited_foreign_tax": "credited_foreign_tax"}
@@ -416,6 +426,7 @@ def bank_sums(overview: TaxYearOverview, statements, refunds=None, stock_instrum
                 # Jahressummen-Abgleich (19.12.2026): Aktienverkäufe sind immer Depotbuchungen mit Steuerangaben; ohne
                 # sie ist Zeile 8 auch bei einer Bescheinigung je Kunde, die den Steuerbezug ganz abdeckt, belegt 0.
                 portman = (stock.amount if stock.status == "complete" else ZERO if stock.status is None else None)
+            portman = _with_loss_rules(value.key, portman, stock)
             note, explained = None, False
             if (comparable and id(record) not in partial and record.currency == "EUR" and sum_keys
                     and (not unsplit or value.key in INCOME_SUM_KEYS)):
@@ -475,7 +486,7 @@ def portman_sums(overview: TaxYearOverview, record, refunds=None, stock_instrume
             value = value - refunds[key]
         return value, None
 
-    rows = []
+    rows, stock_total = [], stock_gains(overview, stock_instrument_ids)
     for key, label in PORTMAN_ONLY_ROWS:
         value, note = None, None
         if key == "exemption_used":
@@ -483,7 +494,7 @@ def portman_sums(overview: TaxYearOverview, record, refunds=None, stock_instrume
             if value is None:
                 note = "Genutzter Sparer-Pauschbetrag des Steuerbezugs nicht belegt"
         elif key == STOCK_GAINS_KEY:
-            stock = stock_gains(overview, stock_instrument_ids)
+            stock = stock_total
             if stock is None or stock.status == "incomplete" or overview.truncated:
                 note = "Portman-Summe unvollständig: Anlageklassen fehlen oder ein Aktienverkauf nennt keine Bemessungsgrundlage in Euro"
             else:
@@ -497,6 +508,7 @@ def portman_sums(overview: TaxYearOverview, record, refunds=None, stock_instrume
                 if withheld.status == "complete" and withheld.amount == ZERO:
                     total = TaxAmount(ZERO, "complete", total.count or 1)
             value, note = amount(total, key)
+        value = _with_loss_rules(key, value, stock_total)
         rows.append(AnnualTaxComparison(key, label, None, None, value, False, note))
     if unsplit:
         total = combine(overview.totals, (*(part for key in BANK_SUM_KEYS for part in BANK_SUM_KEYS[key]), UNSPLIT_TAX_KEY))

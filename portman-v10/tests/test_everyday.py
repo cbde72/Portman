@@ -124,33 +124,49 @@ class EverydayPageTests(unittest.TestCase):
         return response.get_data(as_text=True)
 
     def _post(self, **data):
-        self._get("/neu/ueberblick")
+        self._get("/neu/analyse?tab=ueberblick")
         with self.client.session_transaction(base_url=BASE_URL) as session:
             token = session["v10_csrf_token"]
         return self.client.post("/neu/ueberblick/einstellungen", data={"_csrf_token": token, **data}, base_url=BASE_URL, headers={"Origin": BASE_URL},
                                 follow_redirects=True).get_data(as_text=True)
 
     def test_hints_name_terms_and_failed_checks_do_not_hide_the_rest(self):
-        self.assertIn('id="ev-no-hints"', self._get("/neu/ueberblick"))
+        self.assertIn('id="ev-no-hints"', self._get("/neu/analyse?tab=ueberblick"))
         self.assertEqual(self._get("/neu/ueberblick/anzahl").strip(), "")
         self.workflow.save_cash_terms({self.cash.account_id: CashTerms(Decimal(3), None, self.today + timedelta(days=5))})
         with patch.object(ImportWorkflow, "get_exemption_plan", side_effect=ApplicationError(ErrorCode.NOT_FOUND, "defekt")), \
                 patch("portman_v10.infrastructure.everyday.build_exemption_plan", side_effect=ApplicationError(ErrorCode.NOT_FOUND, "defekt")):
-            html = self._get("/neu/ueberblick")
+            html = self._get("/neu/analyse?tab=ueberblick")
         self.assertIn("Festgeld A: Laufzeit läuft in 5 Tagen aus", html)
         self.assertIn("Nicht prüfbar: Freistellungsaufträge.", html)
         self.assertIn("1 Hinweis, davon 1 dringend", self._get("/neu/ueberblick/anzahl"))
+        self.assertIn('href="/neu/analyse?tab=ueberblick"', self._get("/neu/ueberblick/anzahl"))
         page = self._get("/neu")
         self.assertIn('hx-get="/neu/ueberblick/anzahl"', page[page.index('<footer class="statusbar">'):], "Hinweise in der Statuszeile")
         self.assertEqual(page.count('hx-get="/neu/ueberblick/anzahl"'), 1)
 
+    def test_overview_is_an_analysis_tab_and_former_addresses_lead_there(self):
+        html = self._get("/neu/analyse?tab=ueberblick&ansicht=ziel")
+        rail = html[html.index('<nav class="rail"'):html.index("</nav>")]
+        self.assertNotIn(">Überblick<", rail)
+        self.assertRegex(html, r'<a class="tab is-active"[^>]*>Überblick</a>')
+        self.assertRegex(html, r'<a class="subtab is-active"[^>]*>Sparziel</a>')
+        self.assertNotIn('id="an-filter"', html, "Depot und Stichtag wirken im Überblick nicht")
+        self.assertIn('id="ev-no-hints"', self._get("/neu/analyse?tab=ueberblick&ansicht=unsinn"))
+        for former, target in (("/neu/ueberblick", "/neu/analyse?tab=ueberblick"),
+                               ("/neu/ueberblick?ansicht=ziel", "/neu/analyse?tab=ueberblick&ansicht=ziel"),
+                               ("/neu/ueberblick?ansicht=monat&monat=2026-11", "/neu/analyse?tab=ueberblick&ansicht=monat&monat=2026-11"),
+                               ("/neu/ueberblick?ansicht=freistellung", "/neu/steuern?ansicht=freistellung")):
+            response = self.client.get(former, base_url=BASE_URL)
+            self.assertEqual((response.status_code, response.headers["Location"]), (302, target))
+
     def test_month_shows_change_and_rejects_future_and_nonsense(self):
         day = self.today - timedelta(days=1)
-        html = self._get(f"/neu/ueberblick?ansicht=monat&monat={day:%Y-%m}")
+        html = self._get(f"/neu/analyse?tab=ueberblick&ansicht=monat&monat={day:%Y-%m}")
         self.assertIn("1.000,00\xa0€", html)
         self.assertIn("Keine Erträge gebucht.", html)
-        self._get("/neu/ueberblick?ansicht=monat&monat=2026-13", 400)
-        self.assertIn("Der Monat liegt in der Zukunft.", self._get("/neu/ueberblick?ansicht=monat&monat=2999-01"))
+        self._get("/neu/analyse?tab=ueberblick&ansicht=monat&monat=2026-13", 400)
+        self.assertIn("Der Monat liegt in der Zukunft.", self._get("/neu/analyse?tab=ueberblick&ansicht=monat&monat=2999-01"))
 
     def test_exemption_page_uses_orders_and_saved_allowance(self):
         self.assertIn("Noch kein Steuerbezug angelegt", self._get("/neu/steuern?ansicht=freistellung"))

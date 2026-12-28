@@ -1,0 +1,80 @@
+{# Reiter „Überblick“ der Portfolioanalyse (V10-428, vorher eigene Seite): Hinweise, Monat und Sparziel für das ganze Vermögen. #}
+{% macro amount(cell) %}<span{% if cell.tone %} class="{{ cell.tone }}"{% endif %}>{{ cell.text }}</span>{% if cell.partial %}<sup title="Teilbetrag, einzelne Werte fehlen">*</sup>{% endif %}{% endmacro %}
+{% macro kpi(label, cell, title="") %}<div class="kpi"{% if title %} title="{{ title }}"{% endif %}><dt>{{ label }}</dt><dd>{{ amount(cell) }}</dd></div>{% endmacro %}
+{% macro here(key, month=none) %}{{ url_for("neu_analysis_page", tab="ueberblick", ansicht=key, monat=month, date=as_of_input, step=step, depot=selected_depot or none) }}{% endmacro %}
+{% set view, data = overview.view, overview.data %}
+<div class="everyday-view" id="an-overview">
+  <nav class="subtabs" aria-label="Bereiche des Überblicks">
+  {% for key, label in overview.views %}<a class="subtab{% if key == view %} is-active{% endif %}" href="{{ here(key) }}"{% if key == view %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  {% for kind, message in get_flashed_messages(with_categories=true, category_filter=["ueberblick-ok", "ueberblick-fehler"]) %}<p class="{{ 'alert' if kind == 'ueberblick-fehler' else 'notice' }}" role="status">{{ message }}</p>{% endfor %}
+
+  {% if view == "hinweise" and data %}
+  <h2 class="section-title">Hinweise</h2>
+  {% if data.rows %}
+  <ul class="hint-list" id="ev-hints">{% for row in data.rows %}
+    <li class="card hint-row{% if row.urgent %} is-urgent{% endif %}"><div><strong>{{ row.title }}</strong>{% if row.urgent %} <span class="chip chip-warn">dringend</span>{% endif %}<p>{{ row.text }}</p></div><a class="btn" href="{{ row.link }}">{{ row.action }}</a></li>
+  {% endfor %}</ul>
+  {% elif not data.failed %}<div class="card empty" id="ev-no-hints"><p class="empty-title">Zurzeit ist nichts zu tun.</p></div>{% endif %}
+  {% if data.failed %}<p class="alert" role="alert">Nicht prüfbar: {{ data.failed|join(", ") }}.</p>{% endif %}
+  <p class="note">Geprüft werden Laufzeiten (45 Tage im Voraus), Freistellungsaufträge, Zielgewichte, ausgebliebene Dividenden im Vergleich zum Vorjahr und Konten ohne neue Buchungen.{% if not data.targets_set %} Für die Zielgewichte sind noch keine <a href="{{ url_for('neu_analysis_page', tab='ziele') }}#an-classes">Ziele gespeichert</a>.{% endif %}</p>
+
+  {% elif view == "monat" and data %}
+  <div class="section-head"><h2 class="section-title">{{ data.title }}{% if data.running %} <span class="chip">bis {{ data.until }}</span>{% endif %}</h2>
+    <div class="date-nav"><a class="btn" href="{{ here('monat', data.previous) }}" aria-label="Vorheriger Monat">‹</a>
+      {% if data.next %}<a class="btn" href="{{ here('monat', data.next) }}" aria-label="Nächster Monat">›</a>{% endif %}</div></div>
+  <dl class="kpis card" id="ev-month">
+    {{ kpi("Gesamtvermögen", data.wealth) }}{{ kpi("Veränderung", data.wealth_change) }}
+    {{ kpi("Cash", data.cash) }}{{ kpi("Veränderung Cash", data.cash_change) }}
+    <div class="kpi"><dt>Rendite der Depots</dt><dd>{% if data.ratio %}{{ data.ratio.text }}&nbsp;%{% if data.ratio_partial %}<sup title="Nur für einen Teil des Bestands berechenbar">*</sup>{% endif %}{% else %}–{% endif %}</dd></div>
+  </dl>
+  <div class="everyday-grid">
+    <section class="card"><h3>Depots</h3><dl class="everyday-lines">
+      {% for key, label in (("capital_gains", "Kursgewinne, noch gehalten"), ("realized_capital_gains", "Kursgewinne, verkauft"), ("earnings", "Erträge")) %}{% if key in data.parts %}<div><dt>{{ label }}</dt><dd>{{ amount(data.parts[key]) }}</dd></div>{% endif %}{% endfor %}
+      {% for key, label in (("fees", "Gebühren"), ("taxes", "Steuern")) %}{% if key in data.costs %}<div><dt>{{ label }}, abgezogen</dt><dd>{{ amount(data.costs[key]) }}</dd></div>{% endif %}{% endfor %}
+      {% if data.parts.neutral_transfers %}<div><dt>Ein- und Auszahlungen</dt><dd>{{ amount(data.parts.neutral_transfers) }}</dd></div>{% endif %}
+      {% if not data.parts and not data.costs %}<div><dt>Kein Depot vorhanden</dt><dd>–</dd></div>{% endif %}
+    </dl></section>
+    <section class="card" id="ev-income"><h3>Dividenden und Zinsen</h3>
+      <p class="note">Dividenden {{ amount(data.dividends) }} · Zinsen {{ amount(data.interest) }}, brutto, alle Konten</p>
+      {% if data.income %}<div class="fee-table-wrap"><table class="fee-table"><tbody>{% for row in data.income %}<tr><td>{{ row.day }}</td><td>{{ row.name }}<span class="sub">{{ row.kind }}</span></td><td class="num">{{ amount(row.amount) }}</td></tr>{% endfor %}</tbody></table></div>
+      {% else %}<p>Keine Erträge gebucht.</p>{% endif %}</section>
+    <section class="card" id="ev-missing"><h3>Fehlt vermutlich noch</h3>
+      {% if data.missing or data.stale %}<ul class="everyday-missing">
+        {% for row in data.missing %}<li><strong>{{ row.name }}</strong>: Dividende um den {{ row.day }}, im Vorjahr {{ amount(row.amount) }}</li>{% endfor %}
+        {% for row in data.stale %}<li><strong>{{ row.name }}</strong>: letzte Buchung oder letzter Report am {{ row.day }}</li>{% endfor %}</ul>
+      {% else %}<p>Nichts Auffälliges.</p>{% endif %}</section>
+  </div>
+  <p class="note">Vermögen und Cash nur in Euro, * = einzelne Werte fehlen. Die Veränderung enthält auch Gehalt, Ausgaben und Überträge.</p>
+
+  {% elif view == "ziel" and data %}
+  <h2 class="section-title">Sparziel</h2>
+  <form method="post" action="{{ url_for('neu_everyday_save') }}" class="card goal-form" id="ev-goal"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="ziel">
+    <label>Zielbetrag in €<input class="input" name="target" inputmode="decimal" required value="{{ data.form.target }}" placeholder="100.000"></label>
+    <label>Sparrate im Monat in €<input class="input" name="monthly" inputmode="decimal" value="{{ data.form.monthly }}" placeholder="0"></label>
+    <label>Angenommene Rendite, % im Jahr<input class="input" name="rate" inputmode="decimal" required value="{{ data.form.rate }}"></label>
+    <label>Inflation, % im Jahr<input class="input" name="inflation" inputmode="decimal" value="{{ data.form.inflation }}"></label>
+    <label>Ausgangswert<select class="select" name="basis"><option value="wealth">Gesamtvermögen</option><option value="depots"{% if data.form.basis == "depots" %} selected{% endif %}>nur Depots</option></select></label>
+    <label>Wunschtermin (optional)<input class="input" type="date" name="until" value="{{ data.form.until }}"></label>
+    <button class="btn btn-primary">Berechnen und speichern</button>
+  </form>
+  {% if data.projection %}{% set p = data.projection %}
+  <dl class="kpis card" id="ev-projection">
+    <div class="kpi kpi-main"><dt>Ziel erreicht</dt><dd>{{ "bereits heute" if p.done else p.reached or "nicht in 60 Jahren" }}</dd></div>
+    <div class="kpi"><dt>Heute</dt><dd>{{ p.start.text }}{% if p.incomplete %}<sup title="Einzelne Werte fehlen">*</sup>{% endif %}</dd></div>
+    {% if p.real and not p.done %}<div class="kpi"><dt>Ziel in heutiger Kaufkraft</dt><dd>{{ p.real.text }}</dd></div>{% endif %}
+    {% if p.needed %}<div class="kpi"><dt>Nötige Sparrate bis {{ p.until }}</dt><dd>{{ p.needed.text }}</dd></div>{% endif %}
+  </dl>
+  <figure class="card return-chart cap-chart"><figcaption class="cap-legend"><span>Linie: Vermögen mit Rendite</span><span>Fläche: ohne Rendite</span></figcaption>
+    <svg viewBox="-20 0 {{ p.chart.width + 100 }} {{ p.chart.height }}" role="img" aria-label="Hochrechnung des Vermögens bis zum Ziel">
+      {% for tick in p.chart.ticks %}<line x1="0" x2="{{ p.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ p.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+      <path d="{{ p.chart.area_path }}" class="cap-area"/><path d="{{ p.chart.invested_path }}" class="cap-invested"/><path d="{{ p.chart.value_path }}" class="cap-value"/>
+      {% for label in p.chart.labels %}<text x="{{ label.x }}" y="{{ p.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+      {% for hit in p.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ p.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.value.text }} · ohne Rendite {{ hit.invested.text }}</title></rect>{% endfor %}
+    </svg></figure>
+  <div class="card fee-table-wrap"><table class="fee-table" data-no-sort><thead><tr><th scope="col">Rendite im Jahr</th><th scope="col" class="num">Ziel erreicht</th></tr></thead><tbody>{% for row in p.scenarios %}<tr><td>{{ row.rate }} %</td><td class="num">{{ row.reached }}</td></tr>{% endfor %}</tbody></table></div>
+  <form method="post" action="{{ url_for('neu_everyday_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="ziel-entfernen"><button class="btn">Sparziel entfernen</button></form>
+  {% endif %}
+  <p class="note">Rechnung mit gleichbleibender Rendite und Sparrate, vor Steuern. Tatsächliche Kurse schwanken; das Ergebnis ist keine Zusage.</p>
+  {% endif %}
+</div>

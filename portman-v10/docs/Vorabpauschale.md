@@ -8,7 +8,7 @@ Stand 14. Dezember 2026. Konzept und Entscheidungen E1–E4 vom 21. November 202
 
 Umgesetzt in `application/advance_tax.py` (reine Rechenregel, exakte Brüche `RationalAmount`; gerundet wird erst in der Anzeige). Je Fonds und Depot, je Anteil gerechnet und mit dem Bestand multipliziert:
 
-1. **Basisertrag** = Rücknahmepreis am Jahresanfang × Basiszins × 0,7. Basiszins 0 oder negativ → keine Vorabpauschale.
+1. **Basisertrag** = erster Rücknahmepreis des Jahres × Basiszins × 0,7. Basiszins 0 oder negativ → keine Vorabpauschale.
 2. **Deckel:** höchstens der Mehrbetrag = Preis Jahresende − Preis Jahresanfang + Ausschüttungen im Jahr; bei Wertverlust keine Vorabpauschale.
 3. **Vorabpauschale** = gedeckelter Basisertrag − Ausschüttungen im Jahr, mindestens 0.
 4. **Zwölftelung:** je vollem Monat vor dem Erwerbsmonat ein Zwölftel weniger. Die Stücke am Jahresende werden nach FIFO den jüngsten Tranchen zugeordnet; nur Tranchen, die am Jahresende bestehen (Split-Tranchen zählen ab Splittag, durch eine Kapitalmaßnahme ersetzte nicht mehr).
@@ -24,7 +24,7 @@ Umgesetzt in `application/advance_tax.py` (reine Rechenregel, exakte Brüche `Ra
 | Größe | Quelle in V10 | Besonderheiten |
 |---|---|---|
 | Stücke am Jahresende, Erwerbsmonate | Bestandsindex, FIFO-Tranchen mit Anschaffungsdatum | Splits: Kurs und Ausschüttungen je Stück vor dem Split werden auf die Stücke am Jahresende umgerechnet; unbekanntes Verhältnis → unbekannt |
-| Kurs Jahresanfang / Jahresende | dieselbe Kursermittlung wie Kapital/Rendite (Performance-Brücke): Reportkurse, Abrechnungen, lokaler Kurscache | Fremdwährung mit EZB-Referenzkurs des Kurstags (höchstens 7 Tage zurück). Widersprechen sich Kurse am Stichtag, gilt der eindeutige gedruckte Kurs aus dem letzten Depotauszug dieses Depots (Hinweis „laut Depotauszug dieses Depots“); sonst unbekannt |
+| Kurs Jahresanfang / Jahresende | Jahresanfang seit V10-431: erster Schlusskurs ab 1. Januar aus dem lokalen Kurscache, sonst der letzte Kurs des Vorjahres. Jahresende: dieselbe Kursermittlung wie Kapital/Rendite (Performance-Brücke): Reportkurse, Abrechnungen, lokaler Kurscache | Fremdwährung mit EZB-Referenzkurs des Kurstags (höchstens 7 Tage zurück). Widersprechen sich Kurse am Stichtag, gilt der eindeutige gedruckte Kurs aus dem letzten Depotauszug dieses Depots (Hinweis „laut Depotauszug dieses Depots“); sonst unbekannt |
 | Basiszins | Tabelle je Jahr, gepflegt auf der Seite „Steuern“ (Reiter „Vorabpauschale“) | im Profil 2023–2026 gepflegt (BMF-Werte); fehlendes Jahr → unbekannt |
 | Ausschüttungen im Jahr | Ertragsbuchungen je Wertpapier und Depot, brutto | ohne Bruttokomponente der eindeutige „Ertrag brutto“ der Steuermitteilung; Wiederanlagen ohne Geldbuchung (Deka-Bericht, FNZ) haben keinen belegten Bruttobetrag → unbekannt |
 | Teilfreistellungsquote | Fondsmerkmal je Wertpapier (`save_fund_characteristic`), vorgeschlagen aus den Belegen, vom Nutzer bestätigt | im Profil für 29 Fonds bestätigt; ohne Bestätigung bleibt der steuerpflichtige Betrag unbekannt |

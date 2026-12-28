@@ -1,6 +1,6 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
 from bisect import bisect_right
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
 from datetime import datetime
@@ -10138,6 +10138,7 @@ class SQLiteStore:
                 message = "Für dieses Suchmuster besteht bereits eine Regel" if search_pattern else "Für diese Gegenpartei besteht bereits eine Regel"
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, message) from error
             data_revision = self._bump_metadata_revision(connection)
+            released = connection.execute("SELECT DISTINCT event_id,import_id FROM event_category_assignments WHERE rule_id=?", (rule_id,)).fetchall()
             connection.execute("DELETE FROM event_category_assignments WHERE rule_id=?", (rule_id,))
             if value.enabled:
                 candidate_events = connection.execute(
@@ -10167,6 +10168,10 @@ class SQLiteStore:
                             (uuid4().hex, event["event_id"], winning_rule["category_id"], import_id,
                              winning_rule["rule_id"], data_revision, datetime.now().astimezone().isoformat()),
                         )
+            # V10-430: Buchungen, die diese Regel nicht mehr trifft, übernimmt die nächste passende Regel.
+            for event_id, import_id in released:
+                if connection.execute("SELECT 1 FROM event_category_assignments WHERE event_id=? AND source_kind='rule'", (event_id,)).fetchone() is None:
+                    self._apply_category_rule_to_event(connection, event_id, import_id)
             after = {"rule_id": rule_id, "counterparty": counterparty or search_pattern, "counterparty_key": counterparty_key,
                      "category_id": value.category_id, "enabled": value.enabled, "revision": revision}
             self._record_manual_change(connection, data_revision, "cash_flow_category_rule", rule_id,
@@ -13010,6 +13015,12 @@ class SQLiteStore:
                                        "update" if before else "create", before, dict(saved))
             return self._base_rate_from_row(saved)
 
+    def _base_rates_by_year(self) -> dict[int, BaseRate]:
+        """Gepflegte Basiszinsen, ergänzt um die veröffentlichten Werte abgeschlossener Jahre (V10-431)."""
+        from portman_v10.application.advance_tax import PUBLISHED_BASE_RATES
+        published = {year: BaseRate(year, ExactValue(rate), "BMF (veröffentlicht)", None, 0) for year, rate in PUBLISHED_BASE_RATES.items()}
+        return {**published, **{rate.tax_year: rate for rate in self.list_base_rates()}}
+
     def list_base_rates(self) -> tuple[BaseRate, ...]:
         connection = self.connect()
         try:
@@ -13025,7 +13036,7 @@ class SQLiteStore:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Bestandsindex ist veraltet und muss neu aufgebaut werden")
 
     def _advance_tax_inputs(self, connection, prices, instrument_id: str, depot_id: str, year: int, currency: str,
-                            until: date | None = None, overviews: dict | None = None):
+                            until: date | None = None, overviews: dict | None = None, closes=None):
         """V10-219/220: Eingangsgrößen der Vorabpauschale eines Kalenderjahres für Fonds und Depot (nur lesend).
 
         Liefert (Stücke Jahresende, im Jahr erworbene Tranchen, Kurs Jahresanfang, Kurs Jahresende, Ausschüttungen je
@@ -13152,6 +13163,8 @@ class SQLiteStore:
                 if price.day < day - timedelta(days=31):
                     reasons.append(f"Kurs zum {day.isoformat()} stammt vom {price.day.isoformat()}")
                 points.append(price)
+        if closes is not None and currency == "EUR":
+            points = self._first_price_of_year(closes, instrument_id, year, year_end, points, reasons)
         distributions, distributions_known = RationalAmount(0), True
         for event in connection.execute(
                 "SELECT DISTINCT e.event_id,e.booking_date FROM events e JOIN event_instrument_attributions a ON a.event_id=e.event_id "
@@ -13187,6 +13200,23 @@ class SQLiteStore:
         return (units, None if undated else tuple(lots), points[0], points[1],
                 distributions if distributions_known else None, reasons)
 
+    def _first_price_of_year(self, closes, instrument_id: str, year: int, year_end: date, points: list, reasons: list) -> list:
+        """V10-431: § 18 InvStG rechnet mit dem ersten Rücknahmepreis des Jahres, nicht mit dem letzten des Vorjahres. Der
+        Kurscache liefert ihn, sofern er mit den Portman-Kursen dieses Fonds zusammenpasst; sonst bleiben diese bestehen."""
+        from portman_v10.application.advance_tax import START_PRICE_DAYS
+        from portman_v10.application.price_development import same_scale
+        from portman_v10.infrastructure.performance_bridge import _Price
+        instrument = self.get_instrument(instrument_id)
+        first = closes.first(instrument, date(year, 1, 1), START_PRICE_DAYS, year_end)
+        known = next((point for point in (points[1], points[0]) if point is not None), None)
+        if first is None or known is None:
+            return points
+        beside = closes.last(instrument, known.day, 7, year_end)
+        if beside is None or not same_scale(beside[1], known.price, RationalAmount(11, 10)):
+            return points
+        reasons[:] = [reason for reason in reasons if not reason.startswith(f"Kurs zum {date(year - 1, 12, 31).isoformat()}")]
+        return [_Price(first[1], "EUR", first[0], "cache"), points[1]]
+
     def forecast_advance_tax(self, as_of: date):
         """V10-220: Vorabpauschale des Kalenderjahres von ``as_of`` (Zufluss am ersten Werktag des Folgejahres).
 
@@ -13195,9 +13225,11 @@ class SQLiteStore:
         from portman_v10.application.advance_tax import (
             advance_per_unit, expected_tax_without_church_tax, taxable_after_partial_exemption, weighted_units)
         from portman_v10.application.contracts import AdvanceTaxForecast, AdvanceTaxForecastLine, AdvanceTaxForecastSubject
+        from portman_v10.infrastructure.cached_closes import CachedCloses
         from portman_v10.infrastructure.performance_bridge import _PriceBook
+        from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
         year = as_of.year
-        rates = {rate.tax_year: rate for rate in self.list_base_rates()}
+        rates = self._base_rates_by_year()
         base_rate = rates.get(year)
         accounts, cursor = {}, None
         while True:
@@ -13207,13 +13239,14 @@ class SQLiteStore:
             if cursor is None:
                 break
         self.repair_stale_balance_index()
-        connection = self.connect()
+        connection, stack = self.connect(), ExitStack()
         try:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             self._require_current_balance_index(connection, revision)
             funds = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments WHERE asset_type IN ('ETF','fund')")}
             prices = _PriceBook(connection)
+            closes = stack.enter_context(CachedCloses(self.path.parent, SplitPriceAdjuster(connection)))
             overviews: dict = {}
             lines = []
             # Prüfbefund B6 (30. November 2026): Zeilenauswahl aus derselben Transaktion wie die Stückbestände.
@@ -13223,7 +13256,7 @@ class SQLiteStore:
                         or not RationalAmount(0) < RationalAmount.from_decimal(line.value.text)):
                     continue
                 units, lots, start, estimate, distributions, reasons = self._advance_tax_inputs(
-                    connection, prices, line.instrument_id, line.account_id, year, "EUR", until=as_of, overviews=overviews)
+                    connection, prices, line.instrument_id, line.account_id, year, "EUR", until=as_of, overviews=overviews, closes=closes)
                 reasons = list(reasons)
                 if base_rate is None:
                     reasons.append(f"Basiszins {year} nicht gepflegt")
@@ -13249,6 +13282,7 @@ class SQLiteStore:
                     taxable_after_partial_exemption(estimated_total, quota_value) if estimated_total is not None and quota_value is not None else None,
                     tuple(dict.fromkeys(reasons))))
         finally:
+            stack.close()
             connection.close()
         subjects = []
         assigned: dict[str, list[str]] = {}
@@ -13346,22 +13380,36 @@ class SQLiteStore:
     def recalculate_advance_tax(self, tax_year: int):
         """V10-219: Rückrechnung aller belegten Vorabpauschalen mit Zufluss im Steuerjahr (Kalenderjahr = Zuflussjahr − 1)."""
         from portman_v10.application.advance_tax import (
-            advance_per_unit, compare, taxable_after_partial_exemption, weighted_units)
+            advance_per_unit, compare, reversed_notices, taxable_after_partial_exemption, weighted_units, within_price_tolerance)
         from portman_v10.application.contracts import AdvanceTaxCheck, AdvanceTaxRecalculation
+        from portman_v10.infrastructure.cached_closes import CachedCloses
         from portman_v10.infrastructure.performance_bridge import _PriceBook
-        rates = {rate.tax_year: rate for rate in self.list_base_rates()}
+        from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
+        rates = self._base_rates_by_year()
         self.repair_stale_balance_index()
-        connection = self.connect()
+        connection, stack = self.connect(), ExitStack()
         try:
             connection.execute("BEGIN")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             self._require_current_balance_index(connection, revision)
             prices = _PriceBook(connection)
+            closes = stack.enter_context(CachedCloses(self.path.parent, SplitPriceAdjuster(connection)))
             overviews: dict = {}
             checks = []
-            for row in connection.execute(
-                    "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id",
-                    (tax_year,)).fetchall():
+            notices = connection.execute(
+                "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id",
+                (tax_year,)).fetchall()
+
+            def stated(row):
+                values = {item.get("kind"): item.get("amount") for item in json.loads(row["components_json"])
+                          if item.get("category") == "tax_detail"}
+                amount = values.get("advance_before_partial_exemption") or values.get("assessment_basis") or values.get("taxable_amount")
+                return RationalAmount.from_decimal(amount) if amount is not None else None
+            cancelled = reversed_notices([(row["notice_id"], (row["instrument_id"], row["depot_account_id"], row["accrual_date"][:4]),
+                                           stated(row)) for row in notices])
+            for row in notices:
+                if row["notice_id"] in cancelled:   # V10-431: Mitteilung und Storno heben sich auf
+                    continue
                 accrual = date.fromisoformat(row["accrual_date"])
                 year = accrual.year - 1
                 details = {item.get("kind"): item for item in json.loads(row["components_json"]) if item.get("category") == "tax_detail"}
@@ -13376,7 +13424,7 @@ class SQLiteStore:
                     reasons.append("Depot der Mitteilung nicht zugeordnet")
                 else:
                     units, lots, start, end, distributions, found = self._advance_tax_inputs(
-                        connection, prices, row["instrument_id"], depot_id, year, currency, overviews=overviews)
+                        connection, prices, row["instrument_id"], depot_id, year, currency, overviews=overviews, closes=closes)
                     reasons.extend(found)
                 base_rate = rates.get(year)
                 if base_rate is None:
@@ -13395,6 +13443,15 @@ class SQLiteStore:
                 advance_difference, advance_status = compare(advance, stated_advance)
                 taxable_difference, taxable_status = compare(taxable, stated_taxable)
                 status = advance_status if advance_status != "unknown" else taxable_status
+                capped = per_unit is not None and per_unit.advance != per_unit.base_yield
+                if status == "deviation":
+                    if within_price_tolerance(*((advance_difference, stated_advance) if advance_status != "unknown"
+                                                else (taxable_difference, stated_taxable))):
+                        status = "price"
+                    elif capped and distributions == RationalAmount(0):
+                        reasons.append("Wertzuwachs des Jahres begrenzt die Vorabpauschale: Schon kleine Kursunterschiede wirken hier stark")
+                    elif distributions is not None and RationalAmount(0) < distributions:
+                        reasons.append("Ausschüttungen zehren den Basisertrag weitgehend auf: Schon kleine Kursunterschiede wirken hier stark")
                 if stated_advance is None and stated_taxable is None:
                     reasons.append("Beleg nennt weder Vorabpauschale noch Bemessungsgrundlage")
                 implied = None
@@ -13414,6 +13471,7 @@ class SQLiteStore:
                     ExactValue(stated_taxable) if stated_taxable is not None else None,
                     advance_difference, taxable_difference, status, tuple(dict.fromkeys(reasons)), implied))
         finally:
+            stack.close()
             connection.close()
         return AdvanceTaxRecalculation(tax_year, tuple(checks), revision)
 

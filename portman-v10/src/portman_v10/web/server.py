@@ -21,13 +21,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
+from portman_v10.application.price_development import YEARS as DEVELOPMENT_YEARS
 from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import (
     ApplicationError, BackgroundService, BackgroundSettingsInput, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
     ResolveUnknownQuantities, RollbackSelection, Search, TransactionPage, UnknownQuantityEntry,
 )
 from portman_v10.domain.values import ExactValue, canonical_decimal
-from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryInput, CashFlowCategoryRuleInput
+from portman_v10.application.contracts import AssignCashFlowCategory, CashFlowCategoryRuleInput
 from portman_v10.application.contracts import ClearCashFlowClassificationInput
 from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS, TRANSFER_PAIR_WINDOW_DAYS
 from portman_v10.application.contracts import AssignDocument, DismissDocumentAssignment, ReleaseDocumentAssignments
@@ -4664,6 +4665,18 @@ def create_app(
         return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"], "day": day_total,
                 "data_revision": data_revision}
 
+    def development_years() -> int:
+        """Zeitraum der Spalte „Kursentwicklung“: Auswahl der Seite, sonst die zuletzt auf diesem Gerät gewählte."""
+        chosen = request.args.get("entwicklung") or request.cookies.get("v10_entwicklung")
+        return next((years for years in DEVELOPMENT_YEARS if str(years) == chosen), DEVELOPMENT_YEARS[0])
+
+    def development_view(item, years: int) -> dict:
+        """Kursentwicklung (V10-429) aus application/price_development; nur Formatierung."""
+        if item is None or item.ratio is None:
+            return {"ratio": None, "start": None, "title": f"Unbekannt: {item.reason}" if item is not None else "Unbekannt"}
+        return {"ratio": neu_view.percent_view(item.ratio), "start": f"{item.start:%d.%m.%Y}",
+                "title": f"Kurs in Euro vom {item.end:%d.%m.%Y} gegenüber {item.start:%d.%m.%Y}, ohne Dividenden, unabhängig vom Kaufdatum"}
+
     def day_change_view(items) -> dict:
         """Gewinn zum Vortag (V10-407) aus application/day_change; nur Formatierung."""
         from portman_v10.application.day_change import day_change
@@ -4939,7 +4952,12 @@ def create_app(
         detail = neu_position_view(as_of, step, requested_depot, pos, view) if pos else None
         if detail is None:
             pos = ""  # Position am Stichtag nicht im Bestand: Detailbereich bleibt zu
-        rows = view["rows"]
+        years, developments = development_years(), {}
+        try:
+            developments = workflow.get_price_developments(as_of, years, tuple(row["instrument_id"] for row in view["rows"]))
+        except ApplicationError as failure:
+            error = error or failure.message
+        rows = tuple({**row, "development": development_view(developments.get(row["instrument_id"]), years)} for row in view["rows"])
         selected = next((item for item in depots if item.account_id == requested_depot), None)
         depot_arg = {"depot": requested_depot} if requested_depot else {}
         response = make_response(render_template(
@@ -4948,7 +4966,9 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS,
             depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"], day_total=view["day"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
-            detail=detail, pos=pos, data_revision=view["data_revision"],
+            detail=detail, pos=pos, data_revision=view["data_revision"], years=years,
+            year_links=tuple((value, url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos), entwicklung=value))
+                             for value in DEVELOPMENT_YEARS),
             export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
@@ -4957,6 +4977,9 @@ def create_app(
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
+        if "entwicklung" in request.args:
+            # Reine Anzeigeauswahl je Gerät, wie der Schalter X-Ray.
+            response.set_cookie("v10_entwicklung", str(years), max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
         return response
 
     @app.get("/neu/abgleich")
@@ -5182,7 +5205,7 @@ def create_app(
         """Seite „Banken“ entfernt (V10-424): Ihr Inhalt steht in „Konten & Depots“; alte Lesezeichen führen dorthin."""
         return redirect(url_for("accounts_page", **{key: request.args[key] for key in ("date", "step", "move") if key in request.args}))
 
-    ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
+    ANALYSIS_TABS = (("ueberblick", "Überblick"), ("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("netto", "Kosten"), ("trades", "Trades"), ("steuern", "Steuern"),
                      ("ziele", "Ist & Soll"), ("korrelation", "Korrelation"), ("vorschau", "Vorschau"))
     # V10-426: Ist-Stand, Rebalancing und Zielschema sind der Reiter „Ist & Soll“; alte Adressen öffnen den passenden Abschnitt.
@@ -6195,6 +6218,8 @@ def create_app(
         if tab == "netto" and "verkauf" in request.args:  # V10-427: Verkaufssimulation steht jetzt im Reiter Steuern
             return redirect(url_for("neu_analysis_page", **{**request.args.to_dict(), "tab": "steuern"}) + "#an-sale")
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
+        overview = everyday_view(request.args.get("ansicht")) if tab == "ueberblick" else None
+        error = error or (overview["error"] if overview else None)
         move = request.args.get("move")
         if move in {"previous", "next", "today"}:
             as_of = today if move == "today" else shift(as_of, step, -1 if move == "previous" else 1)
@@ -6510,7 +6535,7 @@ def create_app(
                 ("branche", "Branche"), ("region", "Region"), ("land", "Land"), ("groesse", "Unternehmensgröße"))
         link = ANALYSIS_LINKS.get(tab)
         response = app.make_response(render_template(
-            "neu/analyse.html", xray_on=xray_on, xray_error=xray_error, xray_pending=xray_on and not xray_load, look_dims=look_dims, tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
+            "neu/analyse.html", overview=overview, xray_on=xray_on, xray_error=xray_error, xray_pending=xray_on and not xray_load, look_dims=look_dims, tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
             dim=dim, dims=tuple((key, label, True) for key, label in dims),
             asset_section=asset_section, further_section=further.get(dim),
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
@@ -6603,9 +6628,7 @@ def create_app(
         shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)
 
     from portman_v10.web.everyday import register_everyday
-    register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS,
-                      chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
-                                      "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+    everyday_view = register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS)
 
     from portman_v10.web.server_sync import register_server_sync
     register_server_sync(app, server_sync, sync_receiver, chrome=lambda: {
@@ -8426,18 +8449,6 @@ def create_app(
             if not cursor:
                 return tuple(sorted(items, key=lambda value: value.name.casefold())), revision
 
-    def all_rules():
-        """V10-73: alle Gegenparteiregeln in Kernreihenfolge; leer, solange der Kern keine Lesefunktion bietet."""
-        if not hasattr(workflow, "list_cash_flow_category_rules"):
-            return None
-        items, cursor = [], None
-        while True:
-            page = workflow.list_cash_flow_category_rules(cursor, 500)
-            items.extend(page.items)
-            cursor = page.next_cursor
-            if not cursor:
-                return tuple(items)
-
     def category_label(item) -> dict | None:
         name = getattr(item, "category_name", None)
         if not name:
@@ -8446,28 +8457,9 @@ def create_app(
         return {"name": name, "source_code": source or "", "source": CATEGORY_SOURCE_LABELS.get(source, source or "")}
 
     def safe_back(value: str, fallback: str) -> str:
-        """Nur Buchungsdetail oder Kategorienseite als Rücksprung (kein offener Redirect)."""
-        allowed = value.startswith(("/transactions/", "/categories")) and "//" not in value and "\\" not in value and "?" not in value
+        """Nur das Buchungsdetail als Rücksprung (kein offener Redirect)."""
+        allowed = value.startswith("/transactions/") and "//" not in value and "\\" not in value and "?" not in value
         return value if allowed else fallback
-
-    def render_categories(*, error=None, status=200, form_name="", rule_counterparty="", rule_category="", rule_pattern=""):
-        categories, revision, rules = (), None, None
-        if categories_available():
-            try:
-                categories, revision = all_categories()
-                rules = all_rules()
-            except ApplicationError as failure:
-                error = error or failure.message
-        names = {item.category_id: item.name for item in categories}
-        rule_rows = None if rules is None else tuple(
-            {"rule": rule, "category": names.get(rule.category_id, "Unbekannte Kategorie")} for rule in rules)
-        return render_template(
-            "categories.html", available=categories_available(), categories=categories, data_revision=revision, error=error,
-            rules=rule_rows,
-            saved=request.args.get("saved"), rule_saved=request.args.get("rule_saved"), form_name=form_name,
-            rule_counterparty=rule_counterparty, rule_category=rule_category,
-            csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
-            branch=branch, commit=commit, profile=profile), status
 
     def render_unknown_quantities(*, error=None, status=200, saved=None):
         """Nutzerentscheidung 29.11.2026: Käufe ohne belegte Stückzahl; nachgetragen wird nur über resolve_unknown_quantities."""
@@ -8790,48 +8782,22 @@ def create_app(
 
     @app.get("/categories")
     def categories_page():
-        return render_categories(rule_counterparty=request.args.get("counterparty", "").strip())
-
-    @app.post("/categories")
-    def save_category():
-        if not categories_available():
-            return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
-        name = request.form.get("name", "").strip()
-        category_id = request.form.get("category_id", "").strip() or None
-        try:
-            expected = int(request.form["expected_revision"]) if category_id else None
-            saved = workflow.save_cash_flow_category(CashFlowCategoryInput(name, expected, category_id))
-        except (KeyError, ValueError):
-            return render_categories(error="Kategorie nicht gespeichert: Name fehlt oder Revision ungültig.", status=400, form_name=name)
-        except ApplicationError as failure:
-            stale = failure.code == ErrorCode.STALE_REVISION
-            message = "Die Kategorie wurde inzwischen geändert; bitte neu laden." if stale else failure.message
-            return render_categories(error=f"Kategorie nicht gespeichert: {message}", status=409 if stale else 400, form_name=name)
-        return redirect(url_for("categories_page", saved=saved.name), code=303)
+        """Adresse bis V10-429; Kategorien und Regeln stehen im Haushaltsbuch."""
+        return redirect(url_for("household_page", ansicht="kategorien"))
 
     @app.post("/categories/rules")
     def save_category_rule():
+        """Regel für genau diesen Empfänger aus dem Buchungsdetail."""
         if not categories_available():
-            return render_categories(error="Kategorien sind im Datenkern noch nicht verfügbar.", status=501)
-        counterparty = request.form.get("counterparty", "").strip()
-        search_pattern = request.form.get("search_pattern", "").strip()
-        category_id = request.form.get("category_id", "").strip()
-        rule_id = request.form.get("rule_id", "").strip() or None
+            abort(501, description="Kategorien sind im Datenkern noch nicht verfügbar.")
         back = safe_back(request.form.get("return_to", ""), url_for("categories_page"))
-        retry = {} if rule_id else {"rule_counterparty": counterparty, "rule_category": category_id, "rule_pattern": search_pattern}
         try:
-            expected = int(request.form["expected_revision"]) if rule_id else None
-            enabled = request.form.get("enabled") == "1" if rule_id else True
-            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(counterparty, category_id, expected, rule_id, enabled, search_pattern or None))
-        except (KeyError, ValueError):
-            return render_categories(error="Regel nicht gespeichert: Gegenpartei oder Suchmuster und Kategorie angeben.", status=400, **retry)
-        except ApplicationError as failure:
-            stale = failure.code == ErrorCode.STALE_REVISION
-            message = "Die Regel wurde inzwischen geändert; bitte neu laden." if stale else failure.message
-            return render_categories(error=f"Regel nicht gespeichert: {message}", status=409 if stale else 400, **retry)
-        separator = "&" if "?" in back else "?"
-        outcome = "changed" if rule_id else "1"
-        return redirect(f"{back}{separator}rule_saved={outcome}", code=303)  # Gegenpartei nicht in die URL
+            workflow.save_cash_flow_category_rule(CashFlowCategoryRuleInput(
+                request.form.get("counterparty", "").strip(), request.form.get("category_id", "").strip(), None))
+        except (ApplicationError, ValueError) as failure:
+            reason = failure.message if isinstance(failure, ApplicationError) else "Empfänger und Kategorie angeben."
+            return redirect(f"{back}?{urlencode({'category_error': f'Regel nicht gespeichert: {reason}'})}", code=303)
+        return redirect(f"{back}?rule_saved=1", code=303)  # Gegenpartei nicht in die URL
 
     @app.post("/transactions/<event_id>/category")
     def assign_category(event_id: str):
@@ -9192,7 +9158,8 @@ def create_app(
             return redirect(f"{target}&{urlencode({'manual_error': message})}", code=303)
         return redirect(f"{target}&{urlencode({'manual_ok': 'Anfangsstand gespeichert.'})}", code=303)
 
-    ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "danger"),
+    ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"),
+                            "price": ("Kursunterschied", "warn"), "deviation": ("Abweichung", "danger"),
                             "unknown": ("unbekannt", "warn")}
 
     LOSS_OFFSET_POTS = (("STOCK_LOSSES", "Verluste Aktien"), ("STOCK_GAINS", "Gewinne Aktien"), ("STOCK_BALANCE", "Saldo Aktien"),
@@ -9338,7 +9305,7 @@ def create_app(
             "taxable": plain_euro(check.taxable), "stated_taxable": exact_money(check.stated_taxable, "EUR"),
             "difference": plain_euro(check.advance_difference if check.advance_difference is not None else check.taxable_difference, True),
             "implied": unit(check.implied_price_start) if check.implied_price_start is not None else None,
-            "status": ADVANCE_CHECK_STATUS[check.status][0], "alert": check.status not in ("match", "rounding"),
+            "status": ADVANCE_CHECK_STATUS[check.status][0], "alert": check.status not in ("match", "rounding", "price"),
             "reasons": check.reasons, "document": url_for("open_document", document_id=check.document_id),
         } for check in result.checks)}
 

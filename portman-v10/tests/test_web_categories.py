@@ -1,3 +1,4 @@
+from contextlib import closing
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -13,10 +14,11 @@ from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 
 BASE_URL = "http://127.0.0.1:8765"
+PAGE = "/haushalt?ansicht=kategorien"
 
 
 class WebCategoryTests(unittest.TestCase):
-    """V10-65: Kategorien pflegen, manuell zuordnen, Gegenparteiregel anlegen – alles über den Anwendungsvertrag."""
+    """V10-430: Reiter „Kategorien“ im Haushaltsbuch und Zuordnung im Buchungsdetail, alles über den Anwendungsvertrag."""
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -30,8 +32,8 @@ class WebCategoryTests(unittest.TestCase):
         self.workflow = ImportWorkflow(self.store, data_dir)
         self.addCleanup(self.workflow.close)
         self.client = create_app(self.workflow, profile="test-web").test_client()
-        self.token = re.search(r'name="_csrf_token" value="([^"]+)"', self._get("/categories")).group(1)
-        self.headers = {"Origin": BASE_URL, "Referer": f"{BASE_URL}/categories"}
+        self.token = re.search(r'name="_csrf_token" value="([^"]+)"', self._get(PAGE)).group(1)
+        self.headers = {"Origin": BASE_URL, "Referer": f"{BASE_URL}/haushalt"}
 
     def _get(self, path, status=200):
         response = self.client.get(path, base_url=BASE_URL)
@@ -41,28 +43,37 @@ class WebCategoryTests(unittest.TestCase):
     def _post(self, path, **data):
         return self.client.post(path, base_url=BASE_URL, headers=self.headers, data={"_csrf_token": self.token, **data})
 
+    def _save(self, **data):
+        """Eingabe der Haushaltsbuchseite und die danach gezeigte Seite."""
+        response = self._post("/haushalt/speichern", **data)
+        self.assertEqual(response.status_code, 303)
+        return self._get(response.headers["Location"].replace(BASE_URL, ""))
+
+    def _rule(self):
+        return self.workflow.list_cash_flow_category_rules().items[0]
+
     def _category(self, name="Energie"):
-        self.assertEqual(self._post("/categories", name=name).status_code, 303)
+        self._save(section="kategorie-neu", name=name, kind="expense")
         return next(item for item in self.workflow.list_cash_flow_categories().items if item.name == name)
 
-    def test_create_and_rename_with_revision(self):
-        html = self._get("/categories")
-        self.assertIn("Noch keine Kategorien", html)
-        self.assertIn('href="/categories"', html, "Navigation")
-        created = self._post("/categories", name="Energie")
-        self.assertEqual(created.status_code, 303)
-        listing = self.client.get(created.headers["Location"], base_url=BASE_URL).get_data(as_text=True)
-        self.assertIn("Kategorie gespeichert: Energie", listing)
+    def test_create_rename_and_kind_with_revision(self):
+        self.assertIn("Noch keine Kategorien", self._get(PAGE))
+        old = self.client.get("/categories", base_url=BASE_URL)
+        self.assertEqual((old.status_code, old.headers["Location"].replace(BASE_URL, "")), (302, PAGE), "alte Adresse führt zum Reiter")
+        listing = self._save(section="kategorie-neu", name="Energie", kind="expense")
+        self.assertIn("Kategorie „Energie“ angelegt.", listing)
         category = self.workflow.list_cash_flow_categories().items[0]
         self.assertIn(f'href="/transactions?category={category.category_id}"', listing)
+        self.assertNotIn("Revision</th>", listing)
 
-        renamed = self._post("/categories", name="Strom", category_id=category.category_id, expected_revision=str(category.revision))
-        self.assertEqual(renamed.status_code, 303)
+        renamed = self._save(section="kategorie", category=category.category_id, name="Strom", kind="neutral", revision=str(category.revision))
+        self.assertIn("Kategorie „Strom“ gespeichert.", renamed)
+        self.assertIn(f'id="hb-cat-{category.category_id}" open', renamed, "die bearbeitete Kategorie bleibt offen")
+        self.assertEqual(self.workflow.get_household_settings().kinds[category.category_id], "neutral")
+        stale = self._save(section="kategorie", category=category.category_id, name="Gas", kind="expense", revision=str(category.revision))
+        self.assertIn('class="alert"', stale)
         self.assertEqual(self.workflow.list_cash_flow_categories().items[0].name, "Strom")
-        stale = self._post("/categories", name="Gas", category_id=category.category_id, expected_revision=str(category.revision))
-        self.assertEqual(stale.status_code, 409)
-        self.assertIn("inzwischen geändert", stale.get_data(as_text=True))
-        self.assertEqual(self.workflow.list_cash_flow_categories().items[0].name, "Strom")
+        self.assertEqual(self.workflow.get_household_settings().kinds[category.category_id], "neutral", "bei veraltetem Stand nichts gespeichert")
 
     def test_manual_assignment_shows_in_detail_list_and_filter_and_can_be_removed(self):
         category = self._category()
@@ -114,50 +125,46 @@ class WebCategoryTests(unittest.TestCase):
                           return_to=f"/transactions/{self.event_id}")
         self.assertEqual(rule.status_code, 303)
         self.assertTrue(rule.headers["Location"].endswith(f"/transactions/{self.event_id}?rule_saved=1"), "Gegenpartei nicht in der URL")
-        duplicate = self._post("/categories/rules", counterparty="stadtwerke  nord", category_id=category.category_id)
-        self.assertEqual(duplicate.status_code, 400)
-        self.assertIn("bereits eine Regel", duplicate.get_data(as_text=True))
+        duplicate = self._post("/categories/rules", counterparty="stadtwerke  nord", category_id=category.category_id,
+                               return_to=f"/transactions/{self.event_id}")
+        self.assertEqual(duplicate.status_code, 303)
+        self.assertIn("category_error=Regel+nicht+gespeichert", duplicate.headers["Location"])
+        self.assertEqual(len(self.workflow.list_cash_flow_category_rules().items), 1)
 
-    def test_rule_list_change_category_disable_and_stale_revision(self):
-        """V10-73: Regeln werden gelistet; Kategorie/Aktiv-Status nur mit erwarteter Revision änderbar."""
-        energy, water = self._category(), self._category("Wasser")
-        self.assertIn('id="rule-empty"', self._get("/categories"))
-        self.assertEqual(self._post("/categories/rules", counterparty="Stadtwerke Nord", category_id=energy.category_id).status_code, 303)
-        rule = self.workflow.list_cash_flow_category_rules().items[0]
+    def test_rule_can_be_removed_and_used_again_only_with_current_revision(self):
+        energy = self._category()
+        self._post("/categories/rules", counterparty="Stadtwerke Nord", category_id=energy.category_id)
+        rule = self._rule()
+        self.assertIn("Empfänger „Stadtwerke Nord“", self._get(PAGE))
 
-        html = self._get("/categories")
-        row = html[html.index(f'id="rule-{rule.rule_id}"'):html.index("</tr>", html.index(f'id="rule-{rule.rule_id}"'))]
-        self.assertIn("<td>Stadtwerke Nord</td>", row)
-        self.assertIn("<td>Energie</td>", row)
-        self.assertIn('data-enabled="1"', row)
-        self.assertIn(f'name="expected_revision" value="{rule.revision}"', row)
+        removed = self._save(section="regel-aus", rule=rule.rule_id, category=energy.category_id, revision=str(rule.revision))
+        self.assertIn("Regel „Stadtwerke Nord“ entfernt.", removed)
+        self.assertIn('id="hb-removed"', removed)
+        self.assertFalse(self._rule().enabled)
+        self.assertIn('class="alert"', self._save(section="regel-an", rule=rule.rule_id, revision=str(rule.revision)), "alter Stand")
+        self.assertFalse(self._rule().enabled)
+        again = self._save(section="regel-an", rule=rule.rule_id, revision=str(self._rule().revision))
+        self.assertNotIn('id="hb-removed"', again)
+        self.assertTrue(self._rule().enabled)
 
-        changed = self._post("/categories/rules", rule_id=rule.rule_id, expected_revision=str(rule.revision),
-                             counterparty=rule.counterparty, category_id=water.category_id)  # Häkchen fehlt → deaktiviert
-        self.assertEqual(changed.status_code, 303)
-        self.assertIn("Regel geändert.", self._get(changed.headers["Location"].replace(BASE_URL, "")))
-        current = self.workflow.list_cash_flow_category_rules().items[0]
-        self.assertEqual((current.category_id, current.enabled, current.revision), (water.category_id, False, rule.revision + 1))
-        self.assertIn('data-enabled="0"', self._get("/categories"))
+    def test_same_text_moves_the_rule_and_a_removed_rule_leaves_the_next_match(self):
+        """V10-430: Text erneut speichern stellt die Regel um; fällt die längere weg, gilt die kürzere wieder."""
+        with closing(self.store.connect()) as connection, connection:
+            connection.execute("UPDATE events SET original_text='Lastschrift Stadtwerke Nord Strom' WHERE event_id=?", (self.event_id,))
+        energy, home = self._category("Energie"), self._category("Wohnen")
 
-        stale = self._post("/categories/rules", rule_id=rule.rule_id, expected_revision=str(rule.revision),
-                           counterparty=rule.counterparty, category_id=energy.category_id, enabled="1")
-        self.assertEqual(stale.status_code, 409)
-        self.assertIn("inzwischen geändert", stale.get_data(as_text=True))
-        self.assertEqual(self.workflow.list_cash_flow_category_rules().items[0].category_id, water.category_id)
-
-    def test_multiple_search_patterns_can_be_saved_for_one_category(self):
-        category = self._category("Energie")
-        first = self._post("/categories/rules", search_pattern="Fund Purchase", category_id=category.category_id)
-        second = self._post("/categories/rules", search_pattern="SEARCH-001", category_id=category.category_id)
-        self.assertEqual((first.status_code, second.status_code), (303, 303))
-        patterns = {rule.search_pattern for rule in self.workflow.list_cash_flow_category_rules().items if rule.search_pattern}
-        self.assertEqual(patterns, {"Fund Purchase", "SEARCH-001"})
-        html = self._get("/categories")
-        self.assertIn("Gegenpartei / Suchmuster", html)
-        self.assertIn("Fund Purchase", html)
-        duplicate = self._post("/categories/rules", search_pattern="fund purchase", category_id=category.category_id)
-        self.assertEqual(duplicate.status_code, 400)
+        def current():
+            return self.store.get_transaction(self.event_id).summary.category_name
+        self._save(section="regel", ansicht="kategorien", pattern="Stadtwerke Nord", category=energy.category_id)
+        self._save(section="regel", ansicht="kategorien", pattern="Stadtwerke", category=home.category_id)
+        self.assertEqual(current(), "Energie", "der längere Text zählt")
+        rule = next(item for item in self.workflow.list_cash_flow_category_rules().items if item.search_pattern == "Stadtwerke Nord")
+        self._save(section="regel-aus", rule=rule.rule_id, category=energy.category_id, revision=str(rule.revision))
+        self.assertEqual(current(), "Wohnen")
+        page = self._save(section="regel", ansicht="kategorien", pattern="stadtwerke", category=energy.category_id)
+        self.assertIn(f'id="hb-cat-{energy.category_id}" open', page)
+        self.assertEqual(current(), "Energie")
+        self.assertEqual(len(self.workflow.list_cash_flow_category_rules().items), 2, "umgestellt, nicht doppelt")
 
     def test_foreign_return_path_is_not_followed(self):
         category = self._category()
@@ -166,7 +173,7 @@ class WebCategoryTests(unittest.TestCase):
         self.assertIn("/categories?rule_saved=1", response.headers["Location"])
 
     def test_writes_require_session_token(self):
-        response = self.client.post("/categories", base_url=BASE_URL, headers=self.headers, data={"name": "Ohne"})
+        response = self.client.post("/haushalt/speichern", base_url=BASE_URL, headers=self.headers, data={"section": "kategorie-neu", "name": "Ohne"})
         self.assertEqual(response.status_code, 403)
         self.assertEqual(self.workflow.list_cash_flow_categories().items, ())
 

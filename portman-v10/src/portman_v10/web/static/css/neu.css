@@ -215,6 +215,8 @@ html:not(.nav-wide) .nav-count { position: absolute; left: 26px; top: 3px; min-w
 .segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .segmented span { display: block; padding: 5px 11px; border-radius: 8px; font-size: var(--type-2); font-weight: 500; color: var(--text-2); }
 .segmented input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.segmented a { padding: 3px 10px; border-radius: 8px; font-size: var(--type-2); font-weight: 500; color: var(--text-2); text-decoration: none; }
+.segmented a[aria-current] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
 .segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .search-btn { color: var(--text-3); min-width: 124px; justify-content: flex-start; }
 .search-btn kbd { margin-left: auto; }
@@ -368,7 +370,8 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 }
 @media (max-width: 980px) {
   .work.has-pane .holdings [data-label="Kursdatum"], .work.has-pane .holdings thead th:nth-child(5),
-  .work.has-pane .holdings [data-label="Zum Vortag"], .work.has-pane .holdings thead th:nth-child(6) { display: none; }
+  .work.has-pane .holdings [data-label="Zum Vortag"], .work.has-pane .holdings thead th:nth-child(6),
+  .work.has-pane .holdings [data-development], .work.has-pane .holdings thead th:nth-child(7) { display: none; }
 }
 /* Handy: Navigation unten, Positionen als Karten, Detailbereich als Blatt */
 @media (max-width: 760px) {
@@ -1351,6 +1354,12 @@ html:not(.js) .import-view .js-only { display: none; }
 .hb-state.is-knapp { color: var(--warn); } .hb-state.is-ueber { color: var(--neg); font-weight: 600; }
 .hb-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .hb-inline .select { min-width: 150px; max-width: 220px; flex: 0 1 auto; } .hb-new { margin-bottom: 12px; }
 .household-view .input { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; min-width: 0; width: 180px; box-sizing: border-box; } .household-view .hb-amount { width: 110px; text-align: right; }
+.hb-rule { margin-bottom: 18px; } .hb-rule .section-title { margin-top: 0; }
+.hb-cats { padding-block: 4px; } .hb-cats > * { padding: 10px 0; border-bottom: 1px solid var(--border); } .hb-cats > :last-child { border-bottom: 0; }
+.hb-cats summary { cursor: pointer; } .hb-cats summary .sub { margin-left: 10px; } .hb-cat-body { padding: 10px 0 6px; } .hb-cat-new, .hb-new { margin: 0; }
+.hb-rules { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0 0 12px; padding: 0; } .hb-rules form { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--surface-2); font-size: var(--type-2); overflow-wrap: anywhere; }
+.hb-remove { min-width: 26px; min-height: 26px; border: 0; border-radius: 999px; background: none; color: var(--text-2); font: inherit; cursor: pointer; } .hb-remove:hover { background: var(--surface); color: var(--text); }
+.hb-removed { margin-top: 16px; } .hb-removed summary { cursor: pointer; margin-bottom: 8px; }
 .hb-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px 16px; } .hb-checks .sub { color: var(--text-3); font-size: var(--type-2); }
 .hb-gap { margin-top: 16px; } .hb-group th { padding-top: 20px; } #hb-entries { scroll-margin-top: 16px; }
 #db-household:empty { display: none; }

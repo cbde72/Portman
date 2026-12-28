@@ -292,7 +292,6 @@ BACKGROUND_JOB_STATE = {"queued": "wartet", "running": "liest ein", "needs_revie
 
 NEU_NAV = (
     ("Vermögen", (("neu_dashboard_page", "Dashboard", "pie"),
-                  ("neu_everyday_page", "Überblick", "calendar"),
                   ("neu_depot_holdings_page", "Depotbestand", "layers"),
                   ("neu_analysis_page", "Portfolioanalyse", "pie"),
                   ("neu_dividends_page", "Dividenden", "grid"),

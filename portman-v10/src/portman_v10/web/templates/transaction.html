@@ -74,7 +74,7 @@
   {% if category %}
     <h2 id="category">Kategorie</h2>
     {% if category.saved %}<p class="notice" role="status">Kategorie gespeichert.</p>{% endif %}
-    {% if category.rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert; Buchungen mit genau dieser Gegenpartei erhalten den Vorschlag.</p>{% endif %}
+    {% if category.rule_saved %}<p class="notice" role="status" id="rule-saved">Regel gespeichert. Sie gilt für alle Buchungen mit genau diesem Empfänger.</p>{% endif %}
     {% if category.error %}<p class="error" role="alert">{{ category.error }}</p>{% endif %}
     {% if not category.has_cash %}
       <p>Kategorien gelten nur für Vorgänge mit Geldposition.</p>
@@ -106,7 +106,7 @@
           </form>
         {% endif %}
       {% else %}
-        <p>Noch keine Kategorien. <a href="{{ url_for('categories_page') }}">Kategorie anlegen</a></p>
+        <p>Noch keine Kategorien. <a href="{{ url_for('household_page', ansicht='kategorien') }}">Kategorie anlegen</a></p>
       {% endif %}
     {% endif %}
   {% endif %}

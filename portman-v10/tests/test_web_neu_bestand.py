@@ -115,6 +115,26 @@ class NeuBestandPageTests(unittest.TestCase):
         page, _core = self._get(f"/neu/wertpapier/{self.instrument.instrument_id}?date=2026-03-31")
         self.assertIn("+42,00", unescape(page.get_data(as_text=True)).split('id="sec-day"')[1].split("</div>")[0])
 
+    def test_price_development_column_and_remembered_period(self):
+        from portman_v10.application.price_development import PriceDevelopment
+        key = self.instrument.instrument_id
+
+        def developments(_self, as_of, years, ids):
+            return {item: PriceDevelopment(RationalAmount(years, 4), as_of, date(2026 - years, 3, 31), as_of) if item == key
+                    else PriceDevelopment(None, as_of, reason="kein Kurs von damals im Kurscache") for item in ids}
+        with patch("portman_v10.infrastructure.import_workflow.ImportWorkflow.get_price_developments", developments):
+            html = unescape(self._get("/neu/bestand?date=2026-03-31")[0].get_data(as_text=True))
+            cells = [part.split("</td>")[0] for part in html.split("data-development")[1:]]
+            self.assertEqual(len(cells), 2)
+            self.assertIn("+25,00", cells[0])
+            self.assertIn("seit 31.03.2025", cells[0])
+            self.assertIn("kein Kurs von damals", cells[1])
+            self.assertIn("–", cells[1], "ohne Kurs unbekannt, nie 0")
+            chosen = unescape(self._get("/neu/bestand?date=2026-03-31&entwicklung=3")[0].get_data(as_text=True))
+            self.assertIn("+75,00", chosen.split("data-development")[1].split("</td>")[0])
+            again = unescape(self._get("/neu/bestand?date=2026-03-31&entwicklung=7")[0].get_data(as_text=True))
+            self.assertIn("Kurs 1\u00a0J</th>", again, "unbekannter Zeitraum: ein Jahr")
+
     def test_all_depots_show_positions_and_core_totals_in_german_notation(self):
         response, core = self._get("/neu/bestand?date=2026-03-31")
         self.assertEqual(response.status_code, 200)

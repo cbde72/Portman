@@ -151,7 +151,7 @@ class HouseholdPageTests(unittest.TestCase):
         self.assertIn("150\u00a0% · überschritten", html)
         self.assertIn("Budget überschritten", self._get("/neu/haushalt/kachel"))
         self.assertIn("keine gültige Zahl", self._post(section="budget", **{f"budget_{food}": "viel"}))
-        for view in ("monat", "zuordnen", "budget", "fixkosten", "jahre", "einstellungen"):
+        for view in ("monat", "zuordnen", "kategorien", "budget", "fixkosten", "jahre", "einstellungen"):
             self.assertNotIn('role="alert"', self._get(f"/haushalt?ansicht={view}"))
         self.assertIn('id="hb-entries"', self._get(f"/haushalt?kategorie={food}"))
         self._get("/haushalt?monat=2026-13", 400)

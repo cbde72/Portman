@@ -149,6 +149,31 @@ class RealizedGainsTests(RealizedGainsFixture):
         gain = self._gains()["sell-zero"]
         self.assertEqual((gain.status, gain.proceeds, gain.cost, gain.result), ("known", R(0), R(10), R(-10)))
 
+    def test_shares_sold_for_an_account_fee_yield_the_paid_fee(self):
+        """V10-431: FNZ verkauft Anteile für das Depotentgelt; ausgezahlt wird nichts, der Erlös ist das bezahlte Entgelt."""
+        self._lot("lot-a", date(2025, 1, 10), "1", "10")
+        self._report("r1", "2025-12-31", "1")
+        day = date(2026, 6, 1)
+        self.store.save_event(PersistedEventInput(
+            EventInput("sell-fee", "SELL", day),
+            (PositionInput("sell-fee-qty", self.depot.account_id, day,
+                           instrument_id=self.fund.instrument_id, quantity=ExactValue("-1")),),
+            (ComponentInput("sell-fee-1", "fee", ExactValue("12"), "EUR", "vl_contract_fee"),
+             ComponentInput("sell-fee-2", "trade_value", ExactValue("0"), "EUR", "settlement_amount"),
+             ComponentInput("sell-fee-3", "tax", ExactValue("0"), "EUR", "CAPITAL_GAINS_TAX"))))
+        gain = self._gains()["sell-fee"]
+        self.assertEqual((gain.status, gain.proceeds, gain.cost, gain.result, gain.sale_fees), ("known", R(12), R(10), R(2), None))
+
+    def test_whole_shares_are_sold_before_the_fraction_of_the_same_day(self):
+        """V10-431: Reihenfolge der Bank am selben Tag, unabhängig von der Kennung der Buchung."""
+        self._lot("lot-a", date(2025, 1, 10), "2", "100")
+        self._lot("lot-b", date(2025, 3, 10), "0.5", "50")
+        self._report("r1", "2025-12-31", "2.5")
+        self._sale("a-bruchteil", date(2026, 6, 1), "40", "0.5", ())
+        self._sale("b-ganz", date(2026, 6, 1), "160", "2", ())
+        gains = self._gains()
+        self.assertEqual((gains["b-ganz"].cost, gains["a-bruchteil"].cost), (R(100), R(50)))
+
     def test_year_and_depot_filter(self):
         self._lot("lot-a", date(2024, 1, 10), "10", "1000")
         self._sale("sell-2025", date(2025, 6, 1), "290", "2")

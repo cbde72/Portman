@@ -120,8 +120,8 @@ zur jeweils anderen, wenn möglich zur passenden Seite.</p>
   <tbody>
     <tr><td>Dashboard</td><td>Vermögen, Rendite und Kapital auf einen Blick</td></tr>
     <tr><td>Onlineabruf</td><td>Umsätze und Stände online von der Bank holen (TAN/Freigabe durch dich)</td></tr>
-    <tr><td>Depotbestand</td><td>Bestand je Depot und Wertpapier am Stichtag</td></tr>
-    <tr><td>Portfolioanalyse</td><td>Reiter Gewichtung, Rendite, Wertpapiere, Kapital, Gebühren, Kosten, Trades, Steuern (Übersicht und Vorschau), Ist &amp; Soll (Bausteine, Anlageklassen, eigene Regeln, Betrag verteilen), Korrelation, Vorschau</td></tr>
+    <tr><td>Depotbestand</td><td>Bestand je Depot und Wertpapier am Stichtag, mit Veränderung zum Vortag und Kursentwicklung über 1, 3 oder 5 Jahre</td></tr>
+    <tr><td>Portfolioanalyse</td><td>Reiter Überblick (Hinweise, Monat, Sparziel; ganzes Vermögen), Gewichtung, Rendite, Wertpapiere, Kapital, Gebühren, Kosten, Trades, Steuern (Übersicht und Vorschau), Ist &amp; Soll (Bausteine, Anlageklassen, eigene Regeln, Betrag verteilen), Korrelation, Vorschau</td></tr>
     <tr><td>Steuern</td><td>Reiter Übersicht, Freistellung, Verlusttöpfe, Vorabpauschale, Belege &amp; Abgleich, Einstellungen</td></tr>
     <tr><td>Kurscache</td><td>Lokale Kursreihen und Wechselkurse abrufen und prüfen</td></tr>
     <tr><td>Optimierung</td><td>Portfolio-Optimierung auf Basis der Kursreihen</td></tr>
@@ -135,7 +135,7 @@ zur jeweils anderen, wenn möglich zur passenden Seite.</p>
   <tbody>
     <tr><td>Vermögen</td><td>Übersicht, Depots, Bestände, Bestandsabgleich</td></tr>
     <tr><td>Auswertungen</td><td>Performance, Erträge, Zahlungen, Realisierte Gewinne, Haushaltsbuch</td></tr>
-    <tr><td>Buchungen</td><td>Buchungen, Überträge, Offene Stückzahlen, Kategorien</td></tr>
+    <tr><td>Buchungen</td><td>Buchungen, Überträge, Offene Stückzahlen</td></tr>
     <tr><td>Import</td><td>Import, Importe, Belege</td></tr>
     <tr><td>Steuern</td><td>dieselbe Seite „Steuern“ wie in der neuen Oberfläche</td></tr>
     <tr><td>Stammdaten</td><td>Konten &amp; Depots (mit Summe je Bank und Beständen zum Stichtag), Wertpapiere</td></tr>
@@ -280,7 +280,7 @@ Anschaffungskosten bzw. Verkaufsergebnis nach FIFO, Kategorie und Zahlungsstrom-
   <li><strong>Freistellung:</strong> Auftrag, Verbrauch und freier Betrag je Bank; der Bankstand („laut Bank“) steht getrennt und wird nie aufaddiert.
   Darunter der Vorschlag, wie sich der Pauschbetrag im nächsten Jahr verteilen lässt.</li>
   <li><strong>Verlusttöpfe:</strong> fortgeschriebene und belegte Stände, Abweichung, Anfangsstand setzen, Verrechnungsläufe der Bank.</li>
-  <li><strong>Vorabpauschale:</strong> Prognose für den nächsten Januar, Rückrechnung der Mitteilungen gegen den Beleg, Basiszins.
+  <li><strong>Vorabpauschale:</strong> Prognose für den nächsten Januar, Rückrechnung der Mitteilungen gegen den Beleg, Basiszins. „Kursunterschied“ heißt: bis 1 % neben dem Beleg, kein Fehler.
   Details: <a href="../Vorabpauschale.md">Vorabpauschale.md</a>.</li>
   <li><strong>Belege &amp; Abgleich:</strong> Steuern nach Monaten, Steuerart und Wertpapier, Abgleich mit der Bank, Jahressummen laut Bank und Portman, alle Einzelwerte.</li>
 </ul>
@@ -295,9 +295,10 @@ jede Änderung steht im Protokoll. Bei Verkäufen, deren Erlös die Bank für De
 (z. B. FNZ „Verkauf wegen Vorabpauschale“ oder VL-Entgelt), ist nichts nachzutragen: Gebühr bzw. Steuer stehen schon im Beleg.</p>
 
 <h2 id="kategorien">14. Kategorien und Regeln</h2>
-<p><strong>Kategorien</strong>: eigene Kategorien anlegen und umbenennen. Eine <em>Gegenparteiregel</em> ordnet Buchungen
-mit exakt dieser Gegenpartei künftig einer Kategorie zu; anlegen auch direkt aus einer Buchung mit
-<span class="btn">Regel anlegen</span>.</p>
+<p>Unter <strong>Haushaltsbuch</strong> → <strong>Kategorien</strong> stehen alle Kategorien mit ihrer Art und ihren Regeln. Eine Regel
+ordnet jede Buchung, die den angegebenen Text enthält, einer Kategorie zu, auch ältere. Passen mehrere Regeln, zählt der längste Text.
+Eine Regel änderst du, indem du denselben Text mit der neuen Kategorie speicherst. Mit × entfernst du sie. In einer einzelnen Buchung
+kannst du die Kategorie von Hand wählen oder mit <span class="btn">Regel anlegen</span> alle Buchungen dieses Empfängers zuordnen.</p>
 
 <h2 id="ruecknahme">15. Rücknehmen und Löschen</h2>
 <div class="table-wrap"><table>

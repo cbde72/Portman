@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from portman_v10.application.advance_tax import (
-    advance_per_unit, compare, month_factor, taxable_after_partial_exemption, weighted_units,
+    advance_per_unit, compare, month_factor, reversed_notices, taxable_after_partial_exemption, weighted_units,
+    within_price_tolerance,
 )
 from portman_v10.application.contracts import (
     BaseRateInput, ExchangeRateInput, ExemptionOrderInput, FundCharacteristicInput, MarketPriceInput, SecurityDeliveryInput,
@@ -59,6 +60,15 @@ class AdvanceTaxRuleTest(unittest.TestCase):
         self.assertEqual(compare(R(1008, 100), "10")[1], "rounding")
         self.assertEqual(compare(R(11), "10")[1], "deviation")
         self.assertEqual(compare(None, "10"), (None, "unknown"))
+
+    def test_price_tolerance_and_cancelled_notices(self):
+        self.assertTrue(within_price_tolerance(R(-9, 10), "100"))
+        self.assertFalse(within_price_tolerance(R(11, 10), "100"))
+        self.assertFalse(within_price_tolerance(None, "100"))
+        self.assertFalse(within_price_tolerance(R(1), None))
+        self.assertEqual(reversed_notices((("a", "x", R(5)), ("b", "x", R(-5)), ("c", "x", R(6)))), {"a", "b"})
+        self.assertEqual(reversed_notices((("a", "x", R(5)), ("b", "y", R(-5)), ("c", "x", None))), set())
+        self.assertEqual(reversed_notices((("a", "x", R(5)), ("b", "x", R(-5)), ("c", "x", R(5)))), {"a", "b"}, "neue Mitteilung bleibt")
 
 
 class AdvanceTaxFixture(unittest.TestCase):
@@ -139,6 +149,44 @@ class AdvanceTaxRecalculationTest(AdvanceTaxFixture):
         self.assertIn("Basiszins 2025 nicht gepflegt", check.reasons)
         self.assertIn("Teilfreistellungsquote nicht bestätigt", check.reasons)
         self.assertEqual(self.store.recalculate_advance_tax(2025).checks, ())
+
+
+class AdvanceTaxFirstPriceTest(AdvanceTaxFixture):
+    """V10-431: erster Kurs des Jahres aus dem lokalen Kurscache, Basiszinsen früherer Jahre, Kursunterschiede."""
+
+    def _cache(self, *values):
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        with workflow.market_data_cache().connection() as db:
+            db.executemany("INSERT INTO observations VALUES('price','LU0274208692','yahoo','EUR','close',?,?,'2026-01-05')", values)
+
+    def test_first_price_of_the_year_comes_from_the_cache(self):
+        self._prepare()
+        self._cache(("2024-12-30", "100"), ("2025-01-02", "100.5"), ("2025-12-31", "110"))
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.price_start, check.price_start_date), (R(1005, 10), date(2025, 1, 2)))
+        self.assertEqual(check.status, "price", "0,5 % Kursunterschied ist kein Fehler")
+
+    def test_cache_of_another_scale_or_without_early_price_is_not_used(self):
+        self._prepare()
+        self._cache(("2025-01-02", "10100"), ("2025-12-31", "11000"))
+        self.assertEqual(self.store.recalculate_advance_tax(2026).checks[0].price_start, R(100))
+
+    def test_missing_start_price_is_filled(self):
+        fund = self._prepare()
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM market_prices WHERE instrument_id=? AND as_of='2024-12-31'", (fund.instrument_id,))
+        self.assertEqual(self.store.recalculate_advance_tax(2026).checks[0].status, "unknown")
+        self._cache(("2025-01-02", "100"), ("2025-12-30", "109"))
+        check, = self.store.recalculate_advance_tax(2026).checks
+        self.assertEqual((check.status, check.reasons), ("match", ()))
+
+    def test_published_base_rates_yield_to_own_entries(self):
+        self.assertEqual(self.store.list_base_rates(), (), "die Tabelle zeigt nur eigene Eingaben")
+        self.assertEqual(self.store._base_rates_by_year()[2020].rate, ExactValue("0.0007"))
+        self.store.save_base_rate(BaseRateInput(2020, ExactValue("0.001"), "eigene Eingabe", None, None))
+        self.assertEqual(self.store._base_rates_by_year()[2020].rate, ExactValue("0.001"))
+        self.assertNotIn(2025, self.store._base_rates_by_year())
 
 
 class AdvanceTaxInputCorrectionTest(AdvanceTaxFixture):
@@ -263,7 +311,8 @@ class AdvanceTaxStatedGrossTest(AdvanceTaxFixture):
         check, = self.store.recalculate_advance_tax(2026).checks
         # 14 € auf 14 Stück = 1 € je Anteil: Basisertrag 1,771 − 1 = 0,771 je Anteil.
         self.assertEqual(check.advance_per_unit, R(771, 1000))
-        self.assertFalse(any("Ausschüttung" in reason for reason in check.reasons), check.reasons)
+        self.assertFalse(any("Ausschüttung vom" in reason for reason in check.reasons), check.reasons)
+        self.assertTrue(any("zehren den Basisertrag" in reason for reason in check.reasons), "Hinweis bei Abweichung")
 
     def test_conflicting_stated_gross_income_stays_unknown(self):
         fund = self._prepare()

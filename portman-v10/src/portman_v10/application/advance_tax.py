@@ -46,6 +46,31 @@ def month_factor(acquired: date, year: int) -> RationalAmount:
 
 NO_ADVANCE_YEARS = frozenset({2021, 2022})  # negativer Basiszins laut BMF: keine Vorabpauschale
 FIRST_ADVANCE_YEAR = 2018
+# Vom BMF veröffentlichte Basiszinsen abgeschlossener Jahre (§ 18 Abs. 4 InvStG); eine eigene Eingabe hat Vorrang.
+PUBLISHED_BASE_RATES = {2018: "0.0087", 2019: "0.0052", 2020: "0.0007", 2021: "-0.0045", 2022: "-0.0005"}
+START_PRICE_DAYS = 10          # so lange nach Neujahr gilt ein Kurs als erster Kurs des Jahres
+PRICE_TOLERANCE = RationalAmount(1, 100)
+
+
+def within_price_tolerance(difference: RationalAmount | None, stated: str | None) -> bool:
+    """Abweichung bis 1 % des belegten Betrags: Börsenschlusskurs statt Rücknahmepreis der Fondsgesellschaft."""
+    if difference is None or stated is None:
+        return False
+    amount = RationalAmount.from_decimal(stated)
+    return difference * difference < (amount * PRICE_TOLERANCE) * (amount * PRICE_TOLERANCE)
+
+
+def reversed_notices(amounts) -> set[str]:
+    """Kennungen von Mitteilungen, die sich gegenseitig aufheben (Storno). ``amounts``: (Kennung, Gruppe, Betrag oder None)."""
+    known, result = [(key, group, amount) for key, group, amount in amounts if amount is not None and amount != ZERO], set()
+    for key, group, amount in known:
+        if not amount < ZERO:
+            continue
+        match = next((other for other, other_group, value in known
+                      if other_group == group and other not in result and value == ZERO - amount), None)
+        if match is not None:
+            result |= {key, match}
+    return result
 
 
 def allocate_to_lots(total: RationalAmount, lots, year: int) -> dict[str, RationalAmount]:

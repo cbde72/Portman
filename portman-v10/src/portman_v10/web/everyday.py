@@ -1,4 +1,4 @@
-"""Seite „Überblick“ (V10-388): Hinweise, Monat und Sparziel. Nur Anzeige und Eingabe, Werte aus dem Kern."""
+"""Reiter „Überblick“ der Portfolioanalyse (V10-388, V10-428): Hinweise, Monat und Sparziel. Nur Anzeige und Eingabe, Werte aus dem Kern."""
 
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ def amount_cell(euro, value, signed=False) -> dict:
     return {"text": view["text"] + "\u00a0€" if view else "–", "tone": _tone(amount) if signed else "", "partial": not complete and view is not None}
 
 
-def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, chrome) -> None:
+def register_everyday(app, workflow, *, all_pages, euro, number, class_labels):
+    """Liefert die Ansicht des Reiters: ``overview(ansicht)`` → Bereich, Bereichsliste, Daten und Meldung."""
     def cell(value, signed=False) -> dict:
         return amount_cell(euro, value, signed)
 
@@ -136,20 +137,22 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
             "chart": {**chart, "hits": [{**hit, "value": cell(hit["value"]), "invested": cell(hit["invested"])} for hit in chart["hits"]]}}
         return result
 
-    @app.get("/neu/ueberblick")
-    def neu_everyday_page():
-        view = request.args.get("ansicht", "hinweise")
-        if view == "freistellung":  # seit V10-427 auf der Seite „Steuern“
-            return redirect(url_for("neu_tax_page", ansicht="freistellung"))
-        if view not in dict(VIEWS):
-            view = "hinweise"
+    def overview(view: str | None) -> dict:
+        view = view if view in dict(VIEWS) else "hinweise"
         data, error = None, None
         try:
             data = {"hinweise": hints_view, "monat": month_view, "ziel": goal_view}[view](date.today())
         except ApplicationError as failure:
             error = failure.message
-        return render_template("neu/ueberblick.html", active="neu_everyday_page", view=view, views=VIEWS, data=data, error=error,
-                               settings=workflow.get_everyday_settings(), **chrome())
+        return {"view": view, "views": VIEWS, "data": data, "error": error}
+
+    @app.get("/neu/ueberblick")
+    def former_everyday_page():
+        """Die Seite ist seit V10-428 ein Reiter der Portfolioanalyse; alte Lesezeichen führen dorthin."""
+        if request.args.get("ansicht") == "freistellung":  # seit V10-427 auf der Seite „Steuern“
+            return redirect(url_for("neu_tax_page", ansicht="freistellung"))
+        return redirect(url_for("neu_analysis_page", tab="ueberblick",
+                                **{key: request.args[key] for key in ("ansicht", "monat") if key in request.args}))
 
     @app.get("/neu/ueberblick/anzahl")
     def neu_everyday_count():
@@ -192,4 +195,6 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
             return redirect(url_for("neu_tax_page", ansicht="freistellung", manual_error=problem,
                                     manual_ok=None if problem else "Pauschbetrag gespeichert."), code=303)
         flash(problem or "Gespeichert.", "ueberblick-fehler" if problem else "ueberblick-ok")
-        return redirect(url_for("neu_everyday_page", ansicht="ziel"), code=303)
+        return redirect(url_for("neu_analysis_page", tab="ueberblick", ansicht="ziel"), code=303)
+
+    return overview
