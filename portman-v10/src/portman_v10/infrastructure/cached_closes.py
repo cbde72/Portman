@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from portman_v10.application.optimization_comparison import market_symbol
@@ -19,6 +20,7 @@ class CachedCloses:
         self._path, self._splits = Path(folder) / CACHE_NAME, splits
         self._cache = self._context = self._db = None
         self._ends: dict[str, date | None] = {}
+        self._rates: dict[tuple[date, date], dict] = {}
 
     def __enter__(self):
         if self._path.exists():
@@ -52,6 +54,17 @@ class CachedCloses:
         value = self._splits.adjust(instrument.instrument_id, RationalAmount.from_decimal(format(row["value"], "f")),
                                     self._ends[symbol], units_on)
         return (date.fromisoformat(row["day"]), value) if value is not None else None
+
+    def adjusted(self, instrument, start: date, end: date) -> list[tuple[date, Decimal]]:
+        """Alle Schlusskurse des Zeitraums, um Splits und Ausschüttungen bereinigt (Maßstab des letzten Cachetags)."""
+        symbol = market_symbol(instrument) if self._db is not None else None
+        if not symbol:
+            return []
+        try:
+            rows = self._cache.eur_series(symbol, start, end, _db=self._db, _rates=self._rates.setdefault((start, end), {}))
+        except ValueError:             # keine gültige Kennung oder mehrere Währungen im Cache
+            return []
+        return [(date.fromisoformat(row["day"]), row["value"]) for row in rows if row["value"] is not None]
 
     def last(self, instrument, until: date, days: int, units_on: date) -> tuple[date, RationalAmount] | None:
         """Letzter Schlusskurs bis ``until``, höchstens ``days`` Tage davor."""

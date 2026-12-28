@@ -1,11 +1,11 @@
-"""Kurse für die Kursentwicklung (V10-429), nur lesend und ohne Netzabruf.
+"""Kurse für Kursentwicklung (V10-429) und Volatilität (V10-435), nur lesend und ohne Netzabruf.
 
 Anfangskurs: Schlusskurs aus dem lokalen Kurscache (splitbereinigt, in EUR). Endkurs: letzter gespeicherter Kurs der
 Portman-Datenbank; ist der Kurscache neuer, dessen Schlusskurs."""
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 
 from portman_v10.application.price_development import (
     END_LOOKBACK_DAYS, START_LOOKBACK_DAYS, PriceDevelopment, months_before, price_development)
@@ -43,4 +43,14 @@ def build_price_developments(service, as_of: date, periods: tuple[int, ...],
             for key in instrument_ids}
 
 
-__all__ = ["build_price_developments"]
+def build_volatilities(service, as_of: date, instrument_ids: tuple[str, ...]) -> dict:
+    from portman_v10.application.volatility import END_LOOKBACK_DAYS as LATEST, MONTHS, price_volatility
+    from portman_v10.infrastructure.cached_closes import CachedCloses
+
+    start = months_before(as_of, MONTHS) - timedelta(days=LATEST)
+    with CachedCloses(service.store.path.parent, None) as closes:
+        return {instrument.instrument_id: price_volatility(as_of, closes.adjusted(instrument, start, as_of))
+                for instrument in service.store.get_instruments(instrument_ids)}
+
+
+__all__ = ["build_price_developments", "build_volatilities"]

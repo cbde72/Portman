@@ -49,7 +49,11 @@
             <dt>Kurs, Kursdatum</dt><dd>Letzter bekannter Bewertungskurs aus Report, Abrechnung oder Kurs-API und dessen Datum.</dd>
             <dt>Kurs-API</dt><dd>„Aktuelle Kurse abrufen“ verwendet heutige Yahoo-Onlinekurse mit Kurszeitpunkt; bei fehlender aktueller Notierung den letzten belegten Schlusskurs. Kurswert = Bestand × Kurs (Fremdwährung ÷ EZB-Kurs des Kurstags), berechnet; der Reportwert steht im Detailbereich.</dd>
             <dt>Zum Vortag</dt><dd>Letzter gegenüber vorletztem Kurs der Kurs-API × heutige Stückzahl, in Euro (Fremdwährung mit dem EZB-Kurs des jeweiligen Tages). Höchstens 7 Tage alt; bei Käufen dazwischen zählt der volle Bestand.</dd>
-            <dt>Kursentwicklung</dt><dd>Kurs des Wertpapiers in Euro am Stichtag gegenüber dem Kurs vor 3 Monaten (3 M) bis 10 Jahren (10 J), ohne Dividenden und unabhängig davon, wann du gekauft hast. Die Kurse von damals stammen aus dem <a href="{{ url_for('neu_market_cache') }}">Kurscache</a>; fehlen sie dort, steht „–“. Die Schalter über der Tabelle blenden einzelne Spalten aus und ein, das Gerät merkt sich die Wahl.</dd>
+            <dt>Kursentwicklung</dt><dd>Kurs des Wertpapiers in Euro am Stichtag gegenüber dem Kurs vor 3 Monaten (3 M) bis 10 Jahren (10 J), ohne Dividenden und unabhängig davon, wann du gekauft hast. Die Kurse von damals stammen aus dem <a href="{{ url_for('neu_market_cache') }}">Kurscache</a>; fehlen sie dort, steht „–“. </dd>
+            <dt>Vola</dt><dd>Volatilität: Schwankung der Tageskurse in Euro in den letzten 12 Monaten, auf ein Jahr hochgerechnet. Je höher, desto unruhiger der Kurs. Einzelne Fehlkurse im Kurscache zählen nicht.</dd>
+            <dt>IZF p. a.</dt><dd>Interner Zinsfuß: Zinssatz pro Jahr, mit dem deine Käufe, Verkäufe und Erträge den heutigen Wert ergeben. Zeitpunkt und Höhe deiner Käufe zählen mit. Erst ab einem Jahr Haltedauer.</dd>
+            <dt>TTWROR</dt><dd>Zeitgewichtete Rendite deiner gesamten Haltezeit, unabhängig von Zeitpunkt und Höhe der Käufe; darunter der Wert pro Jahr. „ab MM.JJJJ“: Davor fehlen Kurse oder Belege. Gleiche Werte wie auf der Seite des Wertpapiers.</dd>
+            <dt>Spalten</dt><dd>Die Schalter über der Tabelle blenden Kursentwicklung, Vola, IZF und TTWROR einzeln aus und ein, das Gerät merkt sich die Wahl.</dd>
             <dt>Wertentwicklung</dt><dd>Gewinn oder Verlust deiner Position seit dem Kauf. Prozent und Betrag beziehen sich auf die Stückzahl zum Bewertungsstichtag.</dd>
             <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
             <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen (aufsteigend, absteigend, dann wieder wie zuvor), unbekannte Werte am Ende.</dd>
@@ -78,7 +82,7 @@
       <dt>Zum Vortag</dt>
       <dd>{{ amount(day_total.gain) }}{% if day_total.ratio %} <span class="kpi-percent">{{ amount(day_total.ratio, "pill") }}</span>{% endif %}{% if day_total.missing %} <span class="chip chip-warn" title="Wertpapiere ohne zwei aktuelle Kurse; die Summe enthält nur die übrigen">ohne {{ day_total.missing }}</span>{% endif %}</dd>
     </div>{% endif %}
-    <div class="kpi" id="nb-development"><dt>Kursentwicklung</dt><dd><span class="segmented">{% for period in period_links %}<a href="{{ period.url }}" hx-get="{{ period.url }}" hx-target="#holdings-view" hx-swap="outerHTML" hx-indicator="#holdings-view"{% if period.shown %} aria-current="true"{% endif %} title="Spalte „Kurs gegenüber dem vor {{ period.long }}“ {{ 'ausblenden' if period.shown else 'einblenden' }}">{{ period.label }}</a>{% endfor %}</span></dd></div>
+    <div class="kpi" id="nb-columns"><dt>Spalten</dt><dd><span class="segmented">{% for column in column_links %}<a href="{{ column.url }}" hx-get="{{ column.url }}" hx-target="#holdings-view" hx-swap="outerHTML" hx-indicator="#holdings-view"{% if column.shown %} aria-current="true"{% endif %} title="Spalte „{{ column.long }}“ {{ 'ausblenden' if column.shown else 'einblenden' }}">{{ column.label }}</a>{% endfor %}</span></dd></div>
     <div class="kpi"><dt class="visually-hidden">Positionen</dt><dd>{{ rows|length }} {{ "Position" if rows|length == 1 else "Positionen" }}</dd></div>
     {% if not selected %}<div class="kpi"><dt class="visually-hidden">Depots</dt><dd>{{ depot_count }} {{ "Depot" if depot_count == 1 else "Depots" }}</dd></div>{% endif %}
     <div class="kpi"><dt>Stand</dt><dd><span class="eyebrow">{% if selected %}{{ selected.name }}{% if not selected.active %} <span class="chip">deaktiviert</span>{% endif %}{% else %}Alle Depots{% endif %}</span> · {{ as_of_text }}</dd></div>
@@ -88,6 +92,7 @@
     <div class="table-area" id="nb-table-area">
     {% if rows %}
       <table class="holdings" id="nb-holdings-table" aria-label="Positionen">
+        {% if metrics_url %}<caption class="visually-hidden" id="nb-metrics-load" hx-get="{{ metrics_url }}" hx-trigger="load" hx-target="#nb-holdings-table" hx-select="#nb-holdings-table" hx-swap="outerHTML">IZF und TTWROR werden berechnet</caption>{% endif %}
         <thead><tr>
           <th scope="col">Wertpapier</th>
           <th scope="col" class="r">Stücke</th>
@@ -97,12 +102,14 @@
           {% for period in periods %}<th scope="col" class="r dev" title="Kurs gegenüber dem vor {{ period.long }}">{{ period.label }}</th>
           {% endfor %}          <th scope="col" class="r price-day">Kursdatum</th>
           <th scope="col" class="r">Wertentwicklung</th>
+          {% for key, short, long in metric_columns %}<th scope="col" class="r metric" title="{{ {"vola": "Schwankung der Tageskurse in 12 Monaten, auf ein Jahr hochgerechnet", "izf": "Interner Zinsfuß deiner Position mit allen Käufen, Verkäufen und Erträgen", "ttwror": "Rendite des Wertpapiers während deiner Haltezeit, unabhängig von Zeitpunkt und Höhe der Käufe"}[key] }}">{{ short if key == "vola" else long }}</th>
+          {% endfor %}
         </tr></thead>
         <tbody>
           {% for row in rows %}
           {% if loop.first or row.group != loop.previtem.group %}
           {% set group_size = rows|selectattr("group", "equalto", row.group)|list|length %}
-          <tr class="group-row" data-group="{{ row.group }}" data-group-head><th colspan="{{ 7 + periods|length }}" scope="colgroup">{{ "Aktien" if row.group == 0 else "ETF, Fonds & Sonstige" }} <span>{{ group_size }}</span></th></tr>
+          <tr class="group-row" data-group="{{ row.group }}" data-group-head><th colspan="{{ 7 + periods|length + metric_columns|length }}" scope="colgroup">{{ "Aktien" if row.group == 0 else "ETF, Fonds & Sonstige" }} <span>{{ group_size }}</span></th></tr>
           {% endif %}
           <tr class="row" data-group="{{ row.group }}" data-id="{{ row.instrument_id }}" tabindex="-1" aria-selected="{{ 'true' if row.instrument_id == pos else 'false' }}"
               data-instrument-url="{{ row.instrument_url }}" data-transactions-url="{{ row.transactions_url }}"
@@ -144,6 +151,9 @@
               {% elif row.gain_from_bookings == "last_trade" %}<span class="sub" title="Kurswert zum Kurs der letzten Abrechnung minus FIFO-Einstand des Bestands, ohne Gebühren">aus Buchungen</span>
               {% elif row.gain_from_bookings == "valuation" %}<span class="sub" title="Stückzahl am Stichtag × letzter Kurs minus FIFO-Einstand">aus Buchungen</span>
               {% elif row.gain_from_bookings %}<span class="sub" title="Kurswert minus FIFO-Einstand ohne Gebühren, jeweils für die Stücke laut Report ({{ row.report_as_of }})">aus Buchungen</span>{% endif %}</td>
+            {% for item in row.metrics %}<td class="r metric" data-label="{{ item.label }}" data-metric="{{ item.key }}" title="{{ item.title }}" data-sort-value="{{ item.value.sort if item.value else '' }}">{% if item.waiting %}<span class="num unknown">…</span>{% else %}{{ amount(item.value, "" if item.key == "vola" else "pill") }}{% endif %}
+              {% for note in item.notes %}<span class="sub">{{ note }}</span>{% endfor %}</td>
+            {% endfor %}
           </tr>
           {% endfor %}
         </tbody>

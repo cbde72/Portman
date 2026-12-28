@@ -1,11 +1,14 @@
 """V10-429: Kursentwicklung über 3 Monate bis 10 Jahre aus dem Kurscache, ohne Netzabruf."""
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from statistics import stdev
 import unittest
 
 from portman_v10.application.contracts import InstrumentInput
 from portman_v10.application.price_development import months_before, price_development
+from portman_v10.application.volatility import price_volatility
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -29,6 +32,37 @@ class RuleTests(unittest.TestCase):
         self.assertIn("passen nicht zusammen", other_scale.reason)
 
 
+class VolatilityTests(unittest.TestCase):
+    def _closes(self, values, step=1):
+        return [(TODAY - timedelta(days=step * (len(values) - 1 - index)), Decimal(value)) for index, value in enumerate(values)]
+
+    def test_known_series_is_scaled_with_the_counted_price_days(self):
+        # Abwechselnd +10 % und zurück: 365 Kurstage im Jahr (Krypto), von Hand nachgerechnet mit statistics.stdev.
+        closes = self._closes(["100", "105"] * 150)
+        found = price_volatility(TODAY, closes)
+        changes = [float(b / a) for (_x, a), (_y, b) in zip(closes, closes[1:])]
+        self.assertAlmostEqual(found.ratio.numerator / found.ratio.denominator, stdev(changes) * 365 ** 0.5, places=8)
+        weekdays = price_volatility(TODAY, self._closes(["100", "105"] * 90, step=2))
+        self.assertLess(weekdays.ratio, found.ratio, "weniger Kurstage pro Jahr, kleinere Hochrechnung")
+        self.assertEqual(price_volatility(TODAY, self._closes(["100"] * 200)).ratio, RationalAmount(0))
+
+    def test_single_wrong_price_is_left_out_but_a_lasting_move_counts(self):
+        quiet = ["100", "101"] * 100
+        clean = price_volatility(TODAY, self._closes(quiet))
+        wrong = price_volatility(TODAY, self._closes(quiet[:80] + ["118"] + quiet[80:]))
+        self.assertEqual(wrong.skipped, 1)
+        self.assertLess(wrong.ratio, clean.ratio * RationalAmount(11, 10))
+        crash = price_volatility(TODAY, self._closes(quiet[:100] + ["80", "81"] * 50))
+        self.assertEqual(crash.skipped, 0)
+        self.assertLess(clean.ratio * RationalAmount(3, 2), crash.ratio)
+
+    def test_short_old_or_broken_series_stay_unknown(self):
+        self.assertIn("halbes Jahr", price_volatility(TODAY, self._closes(["100", "101"] * 50)).reason)
+        self.assertIn("aktuellen", price_volatility(TODAY + timedelta(days=60), self._closes(["100", "101"] * 150)).reason)
+        self.assertIn("aktuellen", price_volatility(TODAY, []).reason)
+        self.assertIn("Bruch", price_volatility(TODAY, self._closes(["1"] * 100 + ["20"] * 100)).reason)
+
+
 class CacheTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -48,8 +82,19 @@ class CacheTests(unittest.TestCase):
     def _development(self, months=12, as_of=TODAY):
         return self.workflow.get_price_developments(as_of, (months,), (self.instrument,))[self.instrument][months]
 
+    def test_volatility_uses_adjusted_closes_in_euro(self):
+        days = [(TODAY - timedelta(days=index)).isoformat() for index in range(250)]
+        self._prices("USD", *((day, "110" if index % 2 else "100") for index, day in enumerate(days)), basis="adjusted")
+        self._prices("EUR", *((day, "1") for day in days), kind="price", instrument="US0000000001")
+        self.assertIsNone(self.workflow.get_volatilities(TODAY, (self.instrument,))[self.instrument].ratio, "ohne Wechselkurs unbekannt")
+        self._prices("EUR", *((day, "1.1" if index % 2 else "1") for index, day in enumerate(days)), kind="fx", instrument="USD",
+                     provider="ecb", basis="per_eur")
+        found = self.workflow.get_volatilities(TODAY, (self.instrument,))[self.instrument]
+        self.assertEqual(found.ratio, RationalAmount(0), "Kurs und Wechselkurs heben sich auf")
+
     def test_missing_cache_is_unknown_and_not_created(self):
         self.assertIsNone(self._development().ratio)
+        self.assertIsNone(self.workflow.get_volatilities(TODAY, (self.instrument,))[self.instrument].ratio)
         self.assertFalse((self.folder / "market_cache.sqlite").exists())
 
     def test_last_close_before_the_anniversary_and_new_cache_data(self):

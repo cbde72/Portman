@@ -2294,12 +2294,13 @@ class ImportWorkflow(OnlineServiceMixin):
                             lambda: build_period_returns(self.store, date_to, tuple(account_ids), currency, progress,
                                                          date_from=date_from))
 
-    def get_instrument_returns(self, as_of, account_ids=(), currency="EUR"):
-        """V10-399: TTWROR, IZF und Gewinn je Wertpapier seit dem ersten Kauf, auch für verkaufte."""
+    def get_instrument_returns(self, as_of, account_ids=(), currency="EUR", *, only_ready=False):
+        """V10-399: TTWROR, IZF und Gewinn je Wertpapier seit dem ersten Kauf, auch für verkaufte.
+        only_ready: nicht rechnen; None, wenn kein aktuelles Ergebnis gespeichert ist (V10-435)."""
         from portman_v10.infrastructure.performance_bridge import build_instrument_returns
 
         return self._stored("wertpapier-renditen", (as_of, tuple(account_ids), currency),
-                            lambda: build_instrument_returns(self.store, as_of, tuple(account_ids), currency))
+                            None if only_ready else lambda: build_instrument_returns(self.store, as_of, tuple(account_ids), currency))
 
     def get_price_history(self, instrument_id):
         """V10-401: Tagesschlusskurse in EUR vom Datenserver mit gleitenden Durchschnitten und Höchststand."""
@@ -2318,16 +2319,29 @@ class ImportWorkflow(OnlineServiceMixin):
         return closes, error
 
     def get_price_developments(self, as_of, periods, instrument_ids):
-        """V10-429: Kursentwicklung je Zeitraum (Monate); Datenstand = Datenrevision und Änderungszeit des Kurscaches."""
+        """V10-429: Kursentwicklung je Zeitraum (Monate)."""
         from portman_v10.infrastructure.price_development import build_price_developments
 
+        return self._from_closes("entwicklung", (as_of, tuple(periods), tuple(instrument_ids)),
+                                 lambda: build_price_developments(self, as_of, tuple(periods), tuple(instrument_ids)))
+
+    def get_volatilities(self, as_of, instrument_ids):
+        """V10-435: Volatilität p. a. aus den Tageskursen der letzten 12 Monate im Kurscache."""
+        from portman_v10.infrastructure.price_development import build_volatilities
+
+        return self._from_closes("volatilitaet", (as_of, tuple(instrument_ids)),
+                                 lambda: build_volatilities(self, as_of, tuple(instrument_ids)))
+
+    def _from_closes(self, name, params, build):
+        """Jüngstes Ergebnis aus dem Kurscache merken; Datenstand = Datenrevision und Änderungszeit des Kurscaches."""
         cache = self.store.path.parent / "market_cache.sqlite"
         with closing(self.store.connect()) as connection:
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
-        key = (as_of, tuple(periods), tuple(instrument_ids), revision, cache.stat().st_mtime_ns if cache.exists() else None)
-        remembered = getattr(self, "_price_developments", None)
+        key = (*params, revision, cache.stat().st_mtime_ns if cache.exists() else None)
+        known = self.__dict__.setdefault("_close_results", {})
+        remembered = known.get(name)
         if remembered is None or remembered[0] != key:
-            remembered = self._price_developments = (key, build_price_developments(self, as_of, tuple(periods), tuple(instrument_ids)))
+            remembered = known[name] = (key, build())
         return remembered[1]
 
     def get_price_marks(self):
@@ -2480,10 +2494,10 @@ class ImportWorkflow(OnlineServiceMixin):
 
         Ein veraltetes, vom Hintergrund gepflegtes Ergebnis wird nur bei einem äußeren Aufruf gezeigt (Nutzerentscheidung:
         alter Stand mit Hinweis), nie als Baustein einer frischen Rechnung und nie im Vorberechnungslauf. Gespeichert wird
-        nur, wenn sich der Datenstand während der Rechnung nicht geändert hat."""
+        nur, wenn sich der Datenstand während der Rechnung nicht geändert hat. compute=None: nur nachsehen, sonst None."""
         results = self.results
         if results is None:
-            return compute()
+            return compute() if compute else None
         state = self._result_local
         depth = getattr(state, "depth", 0)
         refresh = getattr(state, "refresh", None)  # Vorberechnungslauf: Menge der dabei aktuellen Schlüssel
@@ -2525,6 +2539,8 @@ class ImportWorkflow(OnlineServiceMixin):
                     if getattr(state, "reused", None) is not None:
                         state.reused.add(key)
                 return self._at_result_revision(hit.value, stamp)
+        if compute is None:
+            return None
         # Nur einen Stand gleicher Rechenversion zeigen: Nach einer Codeänderung können gespeicherte Dataclasses andere
         # Felder haben; pickle setzt die alten Werte dann feldweise verschoben ein (15.12.2026, /neu/analyse).
         if (allow_stale and not archive_day and hit is not None and depth == 0 and refresh is None and hit.precomputed and self.serve_stale_results

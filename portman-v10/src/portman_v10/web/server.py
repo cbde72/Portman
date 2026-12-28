@@ -4668,13 +4668,45 @@ def create_app(
         return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"], "day": day_total,
                 "data_revision": data_revision}
 
-    def development_periods() -> tuple[int, ...]:
-        """Spalten „Kursentwicklung“ (Monate): Auswahl der Seite, sonst die zuletzt auf diesem Gerät gewählte, sonst alle.
-        „0“ blendet alle aus."""
-        chosen = request.args.get("zeitraeume") or request.cookies.get("v10_kurszeitraeume") or ""
+    metric_columns = {"vola": ("Vola", "Volatilität p. a."), "izf": ("IZF", "IZF p. a."), "ttwror": ("TTWROR", "TTWROR")}
+    optional_columns = (*map(str, DEVELOPMENT_PERIODS), *metric_columns)
+
+    def chosen_columns() -> tuple[str, ...]:
+        """Wählbare Spalten im Depotbestand (Kursentwicklung in Monaten, Volatilität, IZF, TTWROR): Auswahl der Seite, sonst
+        die zuletzt auf diesem Gerät gewählte, sonst alle. „0“ blendet alle aus."""
+        chosen = request.args.get("spalten") or request.cookies.get("v10_bestandsspalten") or ""
         values = set(chosen.split(","))
-        found = tuple(months for months in DEVELOPMENT_PERIODS if str(months) in values)
-        return found if found or values == {"0"} else DEVELOPMENT_PERIODS
+        found = tuple(column for column in optional_columns if column in values)
+        return found if found or values == {"0"} else optional_columns
+
+    def volatility_view(item) -> dict:
+        """Volatilität (V10-435) aus application/volatility; nur Formatierung."""
+        if item is None or item.ratio is None:
+            return {"key": "vola", "label": "Volatilität", "value": None, "title": f"Unbekannt: {item.reason if item else 'kein Kurs'}"}
+        value = {**neu_view.percent_view(item.ratio), "tone": ""}
+        skipped = f", {item.skipped} Fehlkurs{'e' if item.skipped > 1 else ''} weggelassen" if item.skipped else ""
+        return {"key": "vola", "label": "Volatilität", "value": {**value, "text": value["text"].lstrip("+")},
+                "title": f"Schwankung der Tageskurse in Euro vom {item.start:%d.%m.%Y} bis {item.end:%d.%m.%Y}, auf ein Jahr hochgerechnet{skipped}"}
+
+    def return_views(line, waiting: bool) -> dict:
+        """IZF und TTWROR (V10-399) aus application/instrument_returns; nur Formatierung. waiting: wird nachgeladen."""
+        from portman_v10.web.security_page import PROBLEMS
+
+        def view(key, label, ratio, title, *notes):
+            return {"key": key, "label": label, "value": neu_view.percent_view(ratio), "title": title, "waiting": waiting,
+                    "notes": tuple(note for note in notes if note)}
+        if line is None or line.since is None:
+            reason = "wird berechnet" if waiting else f"Unbekannt: {PROBLEMS.get(line.problem, 'nicht bewertbar') if line else 'keine Berechnung'}"
+            return {"izf": view("izf", "IZF p. a.", None, reason), "ttwror": view("ttwror", "TTWROR", None, reason)}
+        gap = "" if line.complete else f". Davor oder danach nicht berechenbar: {PROBLEMS.get(line.problem, 'Lücke')}"
+        period = f"{line.since:%d.%m.%Y} bis {line.until:%d.%m.%Y}, nach Gebühren und Steuern{gap}"
+        since = None if line.complete else f"ab {line.since:%m.%Y}"
+        until = None if line.current else f"bis {line.until:%m.%Y}"
+        annual = neu_view.percent_view(line.ttwror_annual)
+        short = "Unter einem Jahr gehalten, daher kein Jahreswert. " if line.irr is None and line.ttwror_annual is None else ""
+        return {"izf": view("izf", "IZF p. a.", line.irr, f"{short}{period}", since, until),
+                "ttwror": view("ttwror", "TTWROR", line.ttwror, f"Gesamter Zeitraum {period}",
+                               f"{annual['text']}\u00a0% p.\u00a0a." if annual else None, since, until)}
 
     def period_view(months: int) -> dict:
         years = months // 12
@@ -4964,13 +4996,27 @@ def create_app(
         detail = neu_position_view(as_of, step, requested_depot, pos, view) if pos else None
         if detail is None:
             pos = ""  # Position am Stichtag nicht im Bestand: Detailbereich bleibt zu
-        periods, developments = development_periods(), {}
+        columns = chosen_columns()
+        periods, metrics = tuple(months for months in DEVELOPMENT_PERIODS if str(months) in columns), tuple(key for key in metric_columns if key in columns)
+        ids, developments, volatilities, returns, waiting = tuple(row["instrument_id"] for row in view["rows"]), {}, {}, {}, False
         try:
-            developments = workflow.get_price_developments(as_of, periods, tuple(row["instrument_id"] for row in view["rows"]))
+            developments = workflow.get_price_developments(as_of, periods, ids)
+            if "vola" in metrics:
+                volatilities = workflow.get_volatilities(as_of, ids)
+            if ids and {"izf", "ttwror"} & set(metrics):
+                # Noch nicht berechnet: Die Seite erscheint sofort, die Tabelle lädt sich mit kennzahlen=1 nach.
+                found = workflow.get_instrument_returns(as_of, (requested_depot,) if requested_depot else (), "EUR",
+                                                        only_ready=request.args.get("kennzahlen") != "1")
+                waiting = found is None
+                returns = {key: line for line in found.lines for key in line.instrument_ids} if found is not None else {}
         except ApplicationError as failure:
             error = error or failure.message
+
+        def metric_views(instrument_id):
+            views = {"vola": volatility_view(volatilities.get(instrument_id)), **return_views(returns.get(instrument_id), waiting)}
+            return tuple(views[key] for key in metrics)
         rows = tuple({**row, "developments": tuple(development_view(developments.get(row["instrument_id"], {}).get(months), months)
-                                                         for months in periods)} for row in view["rows"])
+                                                         for months in periods), "metrics": metric_views(row["instrument_id"])} for row in view["rows"])
         selected = next((item for item in depots if item.account_id == requested_depot), None)
         depot_arg = {"depot": requested_depot} if requested_depot else {}
         response = make_response(render_template(
@@ -4980,10 +5026,14 @@ def create_app(
             depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"], day_total=view["day"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
             detail=detail, pos=pos, data_revision=view["data_revision"], periods=tuple(map(period_view, periods)),
-            period_links=tuple({**period_view(months), "shown": months in periods, "url": url_for(
+            metric_columns=tuple((key, *metric_columns[key]) for key in metrics),
+            metrics_url=url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos), kennzahlen="1") if waiting else None,
+            column_links=tuple({**({"label": metric_columns[column][0], "long": metric_columns[column][1]} if column in metric_columns else
+                                   {"label": period_view(int(column))["label"], "long": f"Kurs gegenüber dem vor {period_view(int(column))['long']}"}),
+                                "shown": column in columns, "url": url_for(
                 "neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos),
-                zeitraeume=",".join(str(value) for value in DEVELOPMENT_PERIODS if (value in periods) != (value == months)) or "0")}
-                for months in DEVELOPMENT_PERIODS),
+                spalten=",".join(value for value in optional_columns if (value in columns) != (value == column)) or "0")}
+                for column in optional_columns),
             export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
@@ -4992,9 +5042,9 @@ def create_app(
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
-        if "zeitraeume" in request.args:
+        if "spalten" in request.args:
             # Reine Anzeigeauswahl je Gerät, wie der Schalter X-Ray.
-            response.set_cookie("v10_kurszeitraeume", ",".join(map(str, periods)) or "0", max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
+            response.set_cookie("v10_bestandsspalten", ",".join(columns) or "0", max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
         return response
 
     @app.get("/neu/abgleich")

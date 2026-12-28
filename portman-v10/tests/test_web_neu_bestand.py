@@ -134,15 +134,53 @@ class NeuBestandPageTests(unittest.TestCase):
             self.assertIn("gegenüber 31.03.2025", cells[1])
             self.assertIn("kein Kurs von damals", cells[5])
             self.assertIn("–", cells[5], "ohne Kurs unbekannt, nie 0")
-            self.assertIn('colspan="12"', html)
+            self.assertIn('colspan="15"', html)
             for label in ("3\u00a0M", "10\u00a0J"):
                 self.assertIn(f"{label}</th>", html)
-            html, cells = page("&zeitraeume=12,120")
+            html, cells = page("&spalten=12,120")
             self.assertEqual(len(cells), 4)
             self.assertIn('colspan="9"', html)
+            self.assertNotIn("data-metric=", html)
             self.assertEqual(len(page()[1]), 4, "Auswahl gemerkt")
-            self.assertEqual(len(page("&zeitraeume=0")[1]), 0)
-            self.assertEqual(len(page("&zeitraeume=7")[1]), 10, "unbekannter Zeitraum: alle")
+            html, cells = page("&spalten=0")
+            self.assertEqual((len(cells), html.count("data-metric=")), (0, 0))
+            html, cells = page("&spalten=7")
+            self.assertEqual((len(cells), html.count("data-metric=")), (10, 6), "unbekannte Spalte: alle")
+
+    def test_metric_columns_come_last_and_missing_returns_are_loaded_afterwards(self):
+        from portman_v10.application.instrument_returns import InstrumentReturn, InstrumentReturns
+        from portman_v10.application.volatility import PriceVolatility
+        key, calls = self.instrument.instrument_id, []
+        line = InstrumentReturn((key,), True, False, True, "price", date(2024, 1, 31), self.as_of, ttwror=RationalAmount(21, 100),
+                                ttwror_annual=RationalAmount(1, 10), irr=RationalAmount(-5, 100))
+        volatility = {key: PriceVolatility(RationalAmount(2278, 10000), date(2025, 3, 31), date(2026, 3, 30), 1)}
+
+        def returns(_self, as_of, accounts=(), currency="EUR", *, only_ready=False):
+            calls.append((accounts, only_ready))
+            return None if only_ready else InstrumentReturns(as_of, currency, accounts, 4, (line,))
+
+        def page(query=""):
+            html = unescape(self._get("/neu/bestand?date=2026-03-31" + query)[0].get_data(as_text=True))
+            return html, [part.split("</td>")[0] for part in html.split("data-metric=")[1:]]
+        with (patch.object(ImportWorkflow, "get_instrument_returns", returns),
+              patch.object(ImportWorkflow, "get_volatilities", lambda _self, as_of, ids: volatility)):
+            html, cells = page()
+            self.assertEqual([cell.split('"')[1] for cell in cells], ["vola", "izf", "ttwror"] * 2)
+            self.assertLess(html.index('data-label="Wertentwicklung"'), html.index('data-metric="vola"'))
+            self.assertIn("22,78", cells[0])
+            self.assertNotIn("+22,78", cells[0], "Schwankung hat kein Vorzeichen")
+            self.assertIn("1 Fehlkurs weggelassen", cells[0])
+            self.assertIn("–", cells[3], "ohne Kurse unbekannt, nie 0")
+            self.assertIn("…", cells[1])
+            self.assertIn('id="nb-metrics-load" hx-get="/neu/bestand?date=2026-03-31&step=month&kennzahlen=1"', html)
+            html, cells = page(f"&kennzahlen=1&depot={self.depot_a.account_id}")
+            self.assertNotIn("nb-metrics-load", html, "kein zweites Nachladen")
+            self.assertIn("−5,00", cells[1])
+            for text in ("+21,00", "+10,00\u00a0% p.\u00a0a.", "ab 01.2024", "Kurs fehlt oder ist zu alt"):
+                self.assertIn(text, cells[2])
+            self.assertEqual(calls, [((), True), ((self.depot_a.account_id,), False)])
+            page("&spalten=vola")
+            self.assertEqual(len(calls), 2, "ausgeblendet: keine Rechnung")
 
     def test_all_depots_show_positions_and_core_totals_in_german_notation(self):
         response, core = self._get("/neu/bestand?date=2026-03-31")
@@ -413,7 +451,7 @@ class NeuBestandPageTests(unittest.TestCase):
         html = unescape(response.get_data(as_text=True))
         table = html[html.index('id="nb-holdings-table"'):html.index("</table>")]
         heads = re.findall(r'<th scope="col"[^>]*>([^<]+)</th>', table)
-        self.assertEqual(heads[-2:], ["Kursdatum", "Wertentwicklung"])
+        self.assertEqual(heads[-5:], ["Kursdatum", "Wertentwicklung", "Vola", "IZF p. a.", "TTWROR"])
         cells = self._cells(html, "Kursdatum")
         self.assertCountEqual(cells, ['<span class="num" title="Kursdatum laut Report">30.03.2026</span>',
                                       '<span class="num unknown" title="nicht belegt">–</span>'])

@@ -362,12 +362,23 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 .toast { position: fixed; left: 50%; bottom: 44px; z-index: 70; transform: translateX(-50%); padding: 9px 16px; border-radius: 9px; background: var(--text); color: var(--bg); font-size: var(--type-2); opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.is-on { opacity: 1; }
 
-/* Kursentwicklung: bis zu fünf schmale Spalten; neben dem Detailbereich nur bei viel Platz */
+/* Kursentwicklung und Kennzahlen (Vola, IZF, TTWROR): schmale Spalten; neben dem Detailbereich nur bei viel Platz */
 #nb-holdings-table td, #nb-holdings-table th { padding-inline: 8px; }
-#nb-holdings-table .dev { padding-inline: 3px; white-space: nowrap; }
-.holdings .dev .pill { padding-inline: 5px; font-size: var(--type-2); }
+#nb-holdings-table .dev, #nb-holdings-table .metric { padding-inline: 3px; white-space: nowrap; }
+.holdings .dev .pill, .holdings .metric .pill { padding-inline: 5px; font-size: var(--type-2); }
 .holdings .entry-basis { max-width: 9.5rem; margin-left: auto; white-space: normal; }
-@media (max-width: 1700px) { .work.has-pane .holdings .dev { display: none; } }
+@media (max-width: 1700px) { .work.has-pane .holdings .dev, .work.has-pane .holdings .metric { display: none; } }
+@media (max-width: 760px) { #nb-columns .segmented { flex-wrap: wrap; } }
+@media (min-width: 761px) and (max-width: 1700px) {
+  /* 15 Spalten bei 1440 px ohne seitliches Rollen: Unterzeilen umbrechen, engere Abstände (V10-435) */
+  #nb-holdings-table td, #nb-holdings-table th { padding-inline: 5px; }
+  #nb-holdings-table .dev, #nb-holdings-table .metric { padding-inline: 2px; }
+  #nb-holdings-table td .sub { max-width: 6.6rem; margin-left: auto; white-space: normal; }
+  #nb-holdings-table td[data-label="Kaufwert"] { min-width: 8.4rem; }
+  #nb-holdings-table td[data-label="Kaufwert"] .sub { max-width: 8.4rem; }
+  #nb-holdings-table .security { min-width: 205px; }
+  #nb-holdings-table thead th { white-space: normal; }
+}
 /* Schmale Fenster */
 @media (max-width: 1180px) {
   .pane { width: 360px; }
