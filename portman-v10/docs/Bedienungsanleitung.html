@@ -119,10 +119,10 @@ zur jeweils anderen, wenn möglich zur passenden Seite.</p>
   <thead><tr><th>Menüpunkt</th><th>Wofür</th></tr></thead>
   <tbody>
     <tr><td>Dashboard</td><td>Vermögen, Rendite und Kapital auf einen Blick</td></tr>
-    <tr><td>Banken</td><td>Konten und Depots je Bank mit Ständen</td></tr>
     <tr><td>Onlineabruf</td><td>Umsätze und Stände online von der Bank holen (TAN/Freigabe durch dich)</td></tr>
     <tr><td>Depotbestand</td><td>Bestand je Depot und Wertpapier am Stichtag</td></tr>
-    <tr><td>Portfolioanalyse</td><td>Reiter Gewichtung, Rendite, Kapital, Gebühren, Trades, Steuern</td></tr>
+    <tr><td>Portfolioanalyse</td><td>Reiter Gewichtung, Rendite, Wertpapiere, Kapital, Gebühren, Kosten, Trades, Steuern (Übersicht und Vorschau), Ist &amp; Soll (Bausteine, Anlageklassen, eigene Regeln, Betrag verteilen), Korrelation, Vorschau</td></tr>
+    <tr><td>Steuern</td><td>Reiter Übersicht, Freistellung, Verlusttöpfe, Vorabpauschale, Belege &amp; Abgleich, Einstellungen</td></tr>
     <tr><td>Kurscache</td><td>Lokale Kursreihen und Wechselkurse abrufen und prüfen</td></tr>
     <tr><td>Optimierung</td><td>Portfolio-Optimierung auf Basis der Kursreihen</td></tr>
     <tr><td>Zum Server</td><td>Überträgt den Stand dieses PCs auf den Portman-Server, nach einem Vergleich beider Stände; nur vom PC zum Server</td></tr>
@@ -133,11 +133,12 @@ zur jeweils anderen, wenn möglich zur passenden Seite.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Bereich</th><th>Menüpunkte</th></tr></thead>
   <tbody>
-    <tr><td>Vermögen</td><td>Übersicht, Depots, Bestände, Erträge, Performance, Zahlungen, Realisierte Gewinne</td></tr>
+    <tr><td>Vermögen</td><td>Übersicht, Depots, Bestände, Bestandsabgleich</td></tr>
+    <tr><td>Auswertungen</td><td>Performance, Erträge, Zahlungen, Realisierte Gewinne, Haushaltsbuch</td></tr>
     <tr><td>Buchungen</td><td>Buchungen, Überträge, Offene Stückzahlen, Kategorien</td></tr>
     <tr><td>Import</td><td>Import, Importe, Belege</td></tr>
-    <tr><td>Steuern</td><td>Steuern (Steuerbezüge, Freistellungsaufträge, Jahresübersicht, Vorabpauschale, Basiszins)</td></tr>
-    <tr><td>Stammdaten</td><td>Konten &amp; Depots, Wertpapiere</td></tr>
+    <tr><td>Steuern</td><td>dieselbe Seite „Steuern“ wie in der neuen Oberfläche</td></tr>
+    <tr><td>Stammdaten</td><td>Konten &amp; Depots (mit Summe je Bank und Beständen zum Stichtag), Wertpapiere</td></tr>
     <tr><td>Hilfe</td><td>Doku (diese Seite)</td></tr>
   </tbody>
 </table></div>
@@ -262,33 +263,30 @@ Anschaffungskosten bzw. Verkaufsergebnis nach FIFO, Kategorie und Zahlungsstrom-
 </ul>
 
 <h2 id="steuern">13. Freistellung und Steuern</h2>
-<h3>Einrichten (bisherige Oberfläche, Seite „Steuern“)</h3>
+<p>Alles zu Steuern steht auf der Seite <strong>„Steuern“</strong> im Menü. Oben wählst du Jahr und Bank.</p>
+<h3>Einrichten</h3>
 <ol class="steps">
-  <li><span class="btn">Steuerbezug anlegen</span>: Bank-/Inhaberbezug, Bezeichnung, zugehörige Konten und Depots; Haken „Keine Kirchensteuerpflicht“, wenn zutreffend
-  (fehlt im Beleg eine KiSt-Angabe, gilt sie dann als 0).</li>
-  <li>Je Steuerjahr den <strong>Freistellungsauftrag</strong> erfassen. Ohne Auftrag des Folgejahres bleibt die erwartete Steuer der Vorabpauschalen-Prognose unbekannt.</li>
-  <li>Abschnitt „Basiszins der Vorabpauschale“: einmal im Jahr den BMF-Wert eintragen (<span class="btn">Basiszins anlegen</span>, Jahr, Basiszins in %, Quelle, Veröffentlicht).</li>
+  <li>Reiter „Einstellungen“ → <span class="btn">Neuer Steuerbezug</span>: Bank, Inhaber, zugehörige Konten und Depots; Haken „Keine Kirchensteuerpflicht“, wenn zutreffend
+  (fehlt im Beleg eine KiSt-Angabe, gilt sie dann als 0). Darunter legst du je Bank fest, ob Portman die Verlusttöpfe fortschreibt.</li>
+  <li>Reiter „Freistellung“ → <span class="btn">Auftrag eintragen</span>: je Steuerjahr und Bank. Ohne Auftrag für das Folgejahr gilt in der Prognose der bisherige weiter.</li>
+  <li>Reiter „Vorabpauschale“, Abschnitt „Basiszins“: einmal im Jahr den BMF-Wert eintragen (Jahr, Basiszins in %, Quelle, Datum).</li>
   <li>Teilfreistellungsquote je Fonds auf der Wertpapierseite bestätigen (Vorschlag aus den Belegen). Erst bestätigt fließt sie in die Rechnung.</li>
 </ol>
-<h3>Was die Seite „Steuern“ zeigt</h3>
+<h3>Die Reiter</h3>
 <ul>
-  <li><strong>Freistellungsaufträge</strong> je Bank-/Inhaberbezug: Auftrag, Verbraucht (Summe der belegten Einzelverbräuche), Verfügbar, Quellenstand, Status
-  („vollständig“ oder „unbekannt“, wenn ein Verbrauch nicht belegt ist). Der Bankstand („laut Bank“) steht getrennt und wird nie aufaddiert.</li>
-  <li>Je Steuerbezug und Monat die Steuerbelege (Bemessungsgrundlage, Freistellung genutzt, KapESt, Soli, Quellensteuer) und die Vorabpauschalen
-  (Bemessungsgrundlage vor Verlustverrechnung, Freistellung genutzt, steuerpflichtiger Rest).</li>
-  <li><strong>Abgleich mit dem Jahresstand der Bank</strong> und „Jahressummen laut Bank“ aus Jahressteuerbescheinigungen (Baader, comdirect, Deka, FNZ); Abweichungen werden markiert.</li>
-  <li><strong>Verlustverrechnung und Topfstände</strong> je Bank.</li>
-  <li><strong>Vorabpauschale:</strong> Prognose des laufenden Jahres (Obergrenze, Schätzung, steuerpflichtig, erwartete Steuer, Belastungskonto) und Rückrechnung
-  belegter Jahre gegen den Beleg. Details: <a href="../Vorabpauschale.md">Vorabpauschale.md</a>.</li>
+  <li><strong>Übersicht:</strong> gezahlte Steuern, Erträge, Freistellung und Verlusttöpfe je Bank. „Offene Punkte“ nennt, was zu tun ist, und führt dorthin.
+  Bei „Erträge ohne Steuerbeleg“ öffnet <span class="btn">N offen</span> das Fenster „Daten nachtragen“; dort je Ertrag „Keine Steuer einbehalten“ bestätigen oder aufheben.
+  Bis dahin ist die Steuer dieses Ertrags unbekannt.</li>
+  <li><strong>Freistellung:</strong> Auftrag, Verbrauch und freier Betrag je Bank; der Bankstand („laut Bank“) steht getrennt und wird nie aufaddiert.
+  Darunter der Vorschlag, wie sich der Pauschbetrag im nächsten Jahr verteilen lässt.</li>
+  <li><strong>Verlusttöpfe:</strong> fortgeschriebene und belegte Stände, Abweichung, Anfangsstand setzen, Verrechnungsläufe der Bank.</li>
+  <li><strong>Vorabpauschale:</strong> Prognose für den nächsten Januar, Rückrechnung der Mitteilungen gegen den Beleg, Basiszins.
+  Details: <a href="../Vorabpauschale.md">Vorabpauschale.md</a>.</li>
+  <li><strong>Belege &amp; Abgleich:</strong> Steuern nach Monaten, Steuerart und Wertpapier, Abgleich mit der Bank, Jahressummen laut Bank und Portman, alle Einzelwerte.</li>
 </ul>
-<h3>Neue Oberfläche: Portfolioanalyse → Reiter „Steuern“</h3>
-<ul>
-  <li>Filter Steuerbezug und Stichtag (Steuerjahr = Jahr des Stichtags).</li>
-  <li>Kacheln: Einbehaltene Steuern, Erträge brutto, Freistellung verbraucht, Anrechenbare Quellensteuer, Steuer auf Vorabpauschalen und
-  <strong>Erträge ohne Steuerbeleg</strong>: Ein Klick auf <span class="btn">N offen</span> öffnet „Daten nachtragen“; dort je Ertrag
-  „Keine Steuer einbehalten“ bestätigen oder aufheben. Bis dahin ist die Steuer dieses Ertrags unbekannt und der Ertrag zählt als unvollständig.</li>
-  <li>Tabellen: Freistellungsaufträge, Steuern nach Monaten, Aufteilung nach Steuerart, Steuern nach Wertpapier, Prognose der Vorabpauschale je Bank, Abgleich mit der Bank.</li>
-</ul>
+<h3>Portfolioanalyse → Reiter „Steuern“</h3>
+<p>Kurzfassung für die Geldanlage: Übersicht des Jahres, Tax Drag (wie viel Rendite die Steuern kosten), erwartete Steuern im nächsten Jahr mit der Vorabpauschale im Januar,
+unrealisierte Gewinne je Tranche und Verkaufssimulation. Bei gewähltem Depot gilt die Übersicht für den Steuerbezug, zu dem es gehört.</p>
 <h3>Trades ohne Geldbuchung (Reiter „Trades“)</h3>
 <p>Fehlt einem Kauf oder Verkauf die Geldbuchung (z. B. Sparplan bei FNZ), zeigt die Tabelle „unvollständig“, „unbekannt“ oder „Abrechnung“
 (gedruckter Betrag des Belegs). Ein Klick öffnet „Daten nachtragen“: Betrag ohne Vorzeichen übernehmen, ändern, löschen oder rückgängig machen;

@@ -66,7 +66,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
 
     def test_classic_navigation_has_eight_areas_and_switches_in_new_tab(self):
         for path, target in (("/", "/neu"), ("/overview", "/neu"), ("/performance", "/neu/analyse?tab=rendite"),
-                             ("/tax", "/neu/analyse?tab=steuern"), ("/depots", "/neu/banken"), ("/accounts", "/neu/banken")):
+                             ("/depots", "/neu/bestand"), ("/accounts", "/neu")):
             with self.subTest(path=path):
                 html = self.client.get(path, base_url=BASE_URL).get_data(as_text=True)
                 nav = html[html.index('<nav class="app-nav"'):html.index("</nav>")]
@@ -82,7 +82,8 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
         for path, group, labels in (
             ("/", "Import", ("Import", "Importe", "Belege")),
             ("/overview?date=2026-03-31&step=week", "Vermögen", ("Übersicht", "Depots", "Bestände", "Bestandsabgleich")),
-            ("/performance", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne")),
+            ("/performance", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne", "Haushaltsbuch")),
+            ("/haushalt", "Auswertungen", ("Performance", "Erträge", "Zahlungen", "Realisierte Gewinne", "Haushaltsbuch")),
             ("/transactions", "Buchungen", ("Buchungen", "Überträge", "Offene Stückzahlen", "Kategorien")),
             ("/accounts", "Stammdaten", ("Konten &amp; Depots", "Wertpapiere")),
             ("/neu/onlineabruf?oberflaeche=klassisch", "Marktdaten", ("Onlineabruf", "Kurscache")),
@@ -98,12 +99,25 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
         html = self.client.get("/neu/abgleich?date=2026-03-31&step=week&oberflaeche=klassisch", base_url=BASE_URL).get_data(as_text=True)
         self.assertIn('aria-label="Reiter Vermögen"', html)
         self.assertIn('href="/overview?date=2026-03-31&amp;step=week"', html)
-        # V10-422: „Banken“ ist in der bisherigen Oberfläche Teil von „Konten & Depots“; alte Lesezeichen führen dorthin.
-        moved = self.client.get("/neu/banken?date=2026-03-31&step=week&move=previous&oberflaeche=klassisch", base_url=BASE_URL)
-        self.assertEqual((moved.status_code, moved.headers["Location"]), (302, "/accounts?date=2026-03-24&step=week"))
-        normal = self.client.get("/neu/banken", base_url=BASE_URL).get_data(as_text=True)
-        self.assertNotIn("classic-tabs", normal)
-        self.assertNotIn("classic-rail", normal)
+        # V10-427: Die zentrale Seite „Steuern“ gehört zu beiden Oberflächen.
+        html = self.client.get("/neu/steuern?oberflaeche=klassisch", base_url=BASE_URL).get_data(as_text=True)
+        self.assertRegex(html, r'<a class="nav-item classic-area is-active" href="/neu/steuern\?oberflaeche=klassisch"')
+        self.assertIn('id="ui-switch" href="/neu/steuern"', html)
+        # V10-424: Die Seite „Banken“ ist entfernt, ihr Inhalt steht in „Konten & Depots“; alte Lesezeichen führen dorthin.
+        for old, new in (("/neu/banken", "/accounts"), ("/neu/banken?date=2026-03-31&step=week&oberflaeche=klassisch", "/accounts?date=2026-03-31&step=week")):
+            moved = self.client.get(old, base_url=BASE_URL)
+            self.assertEqual((moved.status_code, moved.headers["Location"]), (302, new))
+
+    def test_household_book_belongs_to_the_classic_surface(self):
+        """V10-425: eigene Adresse, bisherige Navigation ohne Zusatz in der Adresse; alte Lesezeichen leiten um."""
+        html = self.client.get("/haushalt?ansicht=budget", base_url=BASE_URL).get_data(as_text=True)
+        self.assertIn("classic-rail", html)
+        self.assertEqual(self.SWITCH.findall(html), ["/neu"])
+        self.assertIn("Zur neuen Oberfläche", html)
+        tabs = html[html.index('aria-label="Reiter Auswertungen"'):]
+        self.assertIn('<a href="/haushalt" aria-current="page">Haushaltsbuch</a>', tabs)
+        moved = self.client.get("/neu/haushalt?ansicht=budget&monat=2026-03&fremd=1", base_url=BASE_URL)
+        self.assertEqual((moved.status_code, moved.headers["Location"]), (302, "/haushalt?ansicht=budget&monat=2026-03"))
 
     def test_new_navigation_has_only_new_pages_and_switches_in_new_tab(self):
         for path in ("/neu/", "/neu", "/neu/hintergrund"):
@@ -115,6 +129,7 @@ class WebLayoutAndScriptPolicyTests(unittest.TestCase):
                 links = re.findall(r'<a class="[^"]*" href="([^"]+)"', rail)
                 self.assertGreaterEqual(len(links), 8)
                 self.assertTrue(all(link.startswith("/neu") for link in links), links)
+                self.assertFalse({"/neu/banken", "/neu/haushalt", "/haushalt"} & set(links), links)
                 self.assertEqual(self.SWITCH.findall(html), ["/overview"])
                 self.assertIn('<span class="label">Zur bisherigen Oberfläche</span>', html)
                 self.assertNotIn("data-classic", html)

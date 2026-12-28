@@ -1,4 +1,4 @@
-"""Analyse-Reiter „Ist-Stand“ (V10-390): Anzeige und Eingabe der eigenen Regeln; alle Werte kommen aus dem Kern."""
+"""Analyse-Reiter „Ist & Soll“, Anlageklassen und eigene Regeln (V10-390, V10-426): Anzeige und Eingabe der eigenen Regeln; alle Werte kommen aus dem Kern."""
 
 from __future__ import annotations
 
@@ -95,12 +95,12 @@ def register_portfolio_check(app, workflow, *, state, all_pages, euro, percent, 
                        for row in report.rows), key=lambda item: item[1].casefold())
         options = {"positions": held, "regions": [(name, name) for name in region_names()], "sectors": [(name, name) for name in SECTOR_NAMES]}
         titles = {"positions": "Ziele für einzelne Wertpapiere", "regions": "Ziele nach Region", "sectors": "Ziele nach Sektor"}
+        own = any(getattr(rules, key) is not None for key, _label, _unit in RULE_FIELDS if key != "tolerance") or any(chosen.values())
         return {"fields": [{"key": key, "label": label, "unit": unit, "value": plain(getattr(rules, key))} for key, label, unit in RULE_FIELDS],
                 "targets": [{"title": titles[key], "count": len(chosen[key]),
                              "rows": [{"field": prefix + name, "label": label, "value": plain(chosen[key].get(name))}
                                       for name, label in options[key]]} for key, prefix in TARGET_FIELDS.items()],
-                "active": any(getattr(rules, key) is not None for key, _label, _unit in RULE_FIELDS if key != "tolerance")
-                or any(chosen.values()) or bool(settings.targets)}
+                "own": own, "active": own or bool(settings.targets)}
 
     def money_view(as_of, scope) -> dict:
         text = (request.args.get("neu") or "").strip()
@@ -118,14 +118,33 @@ def register_portfolio_check(app, workflow, *, state, all_pages, euro, percent, 
                 result["error"] = failure.message
         return result
 
+    def drift_view(drift, settings, unvalued: int) -> dict:
+        """Ist und Ziel je Anlageklasse (V10-359); hier nur Beschriftung und Balkengeometrie."""
+        targets, band = dict(settings.targets), float(settings.band) / 100
+        reach = max([band * 2] + [abs(row.drift.numerator / row.drift.denominator) for row in drift if row.drift is not None])
+        rows = []
+        for row in drift:
+            bar = trade = None
+            if row.drift is not None:
+                size = row.drift.numerator / row.drift.denominator / reach * 58
+                bar = {"x": f"{60 + min(size, 0):.1f}", "w": f"{max(abs(size), 1):.1f}",
+                       "band_x": f"{60 - band / reach * 58:.1f}", "band_w": f"{band / reach * 116:.1f}"}
+                if row.outside:
+                    trade = {"action": "Kaufen" if ZERO < row.trade else "Verkaufen",
+                             "text": euro(row.trade if ZERO < row.trade else ZERO - row.trade, False)["text"]}
+            rows.append({"key": row.key, "label": labels.get(row.key, row.key), "amount": euro(row.amount, False), "weight": percent(row.weight),
+                         "target": plain(targets.get(row.key)), "drift": percent(row.drift, signed=True) if row.drift is not None else None,
+                         "outside": row.outside, "bar": bar, "trade": trade})
+        return {"rows": rows, "band": plain(settings.band), "has_targets": bool(targets), "unvalued": unvalued,
+                "outside": sum(row.outside for row in drift)}
+
     def check_view(as_of, scope, query: str) -> dict:
         report, instruments = workflow.get_portfolio_check(as_of, scope), masters()
         settings = report.settings
         return {"list": list_view(report, instruments, query), "rules": rules_view(settings, report, instruments),
-                "classes": [{"label": labels.get(row.key, row.key), "weight": share(row.weight), "target": share(row.target),
-                             "drift": percent(row.drift, 2, True), "state": gap_state(row.drift, row.outside, False)}
-                            for row in report.classes if row.target is not None],
-                "band": plain(settings.band), "overlap": settings.rules.max_overlap is not None,
+                "drift": drift_view(report.classes, settings, sum(row.amount is None for row in report.rows)),
+                "violated": sum(row.status in ("ueber", "pruefen", "unter") for row in report.rows),
+                "overlap": settings.rules.max_overlap is not None,
                 "money": money_view(as_of, scope), "data_revision": report.data_revision}
 
     def gap_state(drift, outside, uncertain) -> dict:
@@ -215,7 +234,8 @@ def register_portfolio_check(app, workflow, *, state, all_pages, euro, percent, 
             problem = str(failure)
         except ApplicationError as failure:
             problem = failure.message
-        return redirect(url_for("neu_analysis_page", tab="ist", date=request.form.get("date") or None, step=request.form.get("step") or None,
-                                depot=request.form.get("depot") or None, manual_error=problem, manual_ok=None if problem else "Regeln gespeichert"), code=303)
+        return redirect(url_for("neu_analysis_page", tab="ziele", date=request.form.get("date") or None, step=request.form.get("step") or None,
+                                depot=request.form.get("depot") or None, bereich="regeln", manual_error=problem,
+                                manual_ok=None if problem else "Regeln gespeichert") + "#an-check", code=303)
 
     return check_view

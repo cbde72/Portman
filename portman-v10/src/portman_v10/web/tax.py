@@ -1,15 +1,15 @@
-"""Freistellungsaufträge in der Web-Testoberfläche: Formular → TaxSubjectInput/ExemptionOrderInput, Anzeige der TaxSummary.
+"""Freistellungsaufträge auf der Seite „Steuern“: Formular → TaxSubjectInput/ExemptionOrderInput, Anzeige der TaxSummary.
 
 Verbrauch, Rest und Vollständigkeit rechnet ausschließlich der Kern (get_tax_summary); hier wird nur angezeigt.
 """
 from datetime import date
 
 from portman_v10.application.contracts import ExemptionOrderInput, TaxSubjectInput
+from portman_v10.web.neu import de_number
 from portman_v10.web.openings import OpeningFormError, date_from_text, exact_from_text
 
 MEANING_LABELS = {"individual": "Einzelverbrauch", "cumulative": "kumulierter Stand"}
 COMPLETENESS_TEXT = {"complete": "vollständig", "incomplete": "unvollständig", "unknown": "unbekannt"}
-COMPLETENESS_TONE = {"complete": "ok", "incomplete": "warn", "unknown": "muted"}
 UNKNOWN = "Unbekannt"
 
 
@@ -36,7 +36,7 @@ def subject_input_from_form(form) -> TaxSubjectInput:
     except KeyError as error:
         raise TaxFormError("Revision fehlt; bitte Seite neu laden.") from error
     except ValueError as error:
-        raise TaxFormError("Bank/Inhaberbezug, Bezeichnung und mindestens ein Konto angeben.") from error
+        raise TaxFormError("Bank, Inhaber und mindestens ein Konto angeben.") from error
 
 
 def order_input_from_form(form, tax_subject_id: str) -> ExemptionOrderInput:
@@ -59,33 +59,17 @@ def order_input_from_form(form, tax_subject_id: str) -> ExemptionOrderInput:
         raise TaxFormError(str(error)) from error
 
 
-def _text(value) -> str:
-    return value.text if value is not None else UNKNOWN
-
-
 def summary_view(summary) -> dict:
-    """TaxSummary unverändert darstellen; fehlende Werte bleiben „Unbekannt“, nie 0."""
+    """Auftrag für das Formular und Verbrauchsmitteilungen der Bank; fehlende Werte bleiben „Unbekannt“, nie 0."""
     order = summary.order
     return {
         "order": None if order is None else {
-            "amount": order.amount.text, "valid_from": order.valid_from.isoformat(),
-            "valid_to": order.valid_to.isoformat() if order.valid_to else "offen", "revision": order.revision,
+            "input": order.amount.text.replace(".", ","), "valid_from": order.valid_from.isoformat(),
+            "valid_to": order.valid_to.isoformat() if order.valid_to else None, "revision": order.revision,
         },
-        "used": _text(summary.used),
-        "available": _text(summary.available),
-        "source_as_of": summary.source_as_of.isoformat() if summary.source_as_of else "kein Beleg",
-        "completeness": COMPLETENESS_TEXT.get(summary.completeness, summary.completeness),
-        "completeness_code": summary.completeness,
-        "tone": COMPLETENESS_TONE.get(summary.completeness, "muted"),
         "consumptions": tuple({
-            "amount": _text(item.amount), "meaning": MEANING_LABELS.get(item.meaning, item.meaning),
-            "as_of": item.as_of.isoformat() if item.as_of else UNKNOWN, "documents": item.source_document_ids,
+            "amount": de_number(item.amount.text, min_decimals=2) + "\u00a0€" if item.amount is not None else UNKNOWN, "meaning": MEANING_LABELS.get(item.meaning, item.meaning),
+            "as_of": f"{item.as_of:%d.%m.%Y}" if item.as_of else UNKNOWN, "documents": item.source_document_ids,
             "completeness": COMPLETENESS_TEXT.get(item.completeness, item.completeness),
-            "tone": COMPLETENESS_TONE.get(item.completeness, "muted"),
         } for item in summary.consumptions),
-        "data_revision": summary.data_revision,
-        # V10-148: Referenz laut Bank (Jahresstand der letzten Mitteilung).
-        "bank_available": _text(getattr(summary, "bank_available", None)) if getattr(summary, "bank_available", None) is not None else None,
-        "bank_as_of": summary.bank_as_of.isoformat() if getattr(summary, "bank_as_of", None) else None,
-        "bank_document_id": getattr(summary, "bank_document_id", None),
     }

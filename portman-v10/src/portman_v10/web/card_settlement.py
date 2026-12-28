@@ -35,7 +35,7 @@ def register_card_settlement(app, workflow, *, euro, chrome) -> None:
         except ApplicationError:
             household = None
         return render_template(
-            "neu/kreditkarte.html", active="neu_household_page", plan=plan, proposals=[row(item) for item in plan.proposals],
+            "neu/kreditkarte.html", active="household_page", plan=plan, proposals=[row(item) for item in plan.proposals],
             settled=[row(item) for item in reversed(plan.settled)],
             unmatched=[{"day": f"{item.day:%d.%m.%Y}", "account": item.account_name, "amount": money(item.amount, plan.currency),
                         "url": url_for("transaction_detail", event_id=item.event_id)} for item in plan.unmatched],

@@ -1,7 +1,7 @@
-{# Reiter Kosten & Steuern (V10-360): gewichtete TER, Tax Drag, offene Tranchen nach FIFO und Verkaufssimulation. #}
+{# Reiter Kosten (V10-360): gewichtete TER. Steuerbremse und Verkaufssimulation stehen im Reiter Steuern (V10-427). #}
 {% macro eur(view) %}{% if view %}{{ view.text }}&nbsp;€{% else %}–{% endif %}{% endmacro %}
-<h2 class="section-title">Kosten &amp; Steuern</h2>
-<p class="section-sub">Was laufende Produktkosten und Steuern von der Rendite nehmen, {{ "ausgewähltes Depot" if selected_depot else "alle Depots" }}, Stand {{ as_of_text }}.</p>
+<h2 class="section-title">Kosten</h2>
+<p class="section-sub">Was laufende Produktkosten von der Rendite nehmen, {{ "ausgewähltes Depot" if selected_depot else "alle Depots" }}, Stand {{ as_of_text }}.</p>
 {% if netto and netto.pending %}
 <div class="empty" role="status"><p class="empty-title">Wird berechnet …{% if netto.total_steps %} {{ netto.count }} von {{ netto.total_steps }} Monaten{% endif %}</p></div>
 <script nonce="{{ csp_nonce() }}">setTimeout(function () { location.reload(); }, 2500);</script>
@@ -12,51 +12,5 @@
   <div class="kpi"><dt>TER nur Fonds und ETFs</dt><dd>{% if n.fund_ter %}{{ n.fund_ter }}&nbsp;%{% else %}–{% endif %}</dd></div>
   <div class="kpi"><dt>Anteil Fonds und ETFs</dt><dd>{{ n.fund_weight }}&nbsp;%</dd></div>
 </dl>
-<p class="note">Summe aus Gewicht × TER; Aktien und andere Papiere ohne Produktkosten zählen mit 0 %. Kosten je Fonds stehen im Reiter <a href="{{ url_for('neu_analysis_page', tab='gebuehren', date=as_of_input, depot=selected_depot or none) }}">Gebühren</a>.{% if n.ter_missing %} Ohne TER: {{ n.ter_missing|join(", ") }}.{% endif %}</p>
-<section class="weight-section" aria-labelledby="an-drag-title">
-  <h3 id="an-drag-title">Tax Drag (Steuerbremse)</h3>
-  {% if n.drag %}<div class="card fee-table-wrap"><table class="fee-table" id="an-drag-table">
-    <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Rendite vor Steuern</th><th scope="col" class="num">Rendite nach Steuern</th><th scope="col" class="num">Tax Drag<br>Prozentpunkte</th><th scope="col" class="num">Steuern</th><th scope="col" class="num">davon<br>Vorabpauschale</th></tr></thead>
-    <tbody>{% for row in n.drag %}<tr><th scope="row">{{ row.year }}{% if row.partial %}<sup title="Rendite nur über die bewerteten Wertpapiere">*</sup>{% endif %}</th><td class="num">{% if row.gross %}{{ row.gross.text }}&nbsp;%{% else %}–{% endif %}</td><td class="num">{% if row.net %}{{ row.net.text }}&nbsp;%{% else %}–{% endif %}</td><td class="num"><strong>{{ row.drag or "–" }}</strong></td><td class="num">{% if row.taxes %}{% if not row.complete %}mind. {% endif %}{{ eur(row.taxes) }}{% else %}–{% endif %}</td><td class="num">{{ eur(row.advance) }}</td></tr>{% endfor %}</tbody>
-  </table></div>{% else %}<div class="empty"><p class="empty-title">Noch keine Jahre mit Rendite</p></div>{% endif %}
-  <p class="note">Tax Drag = einbehaltene Steuern (Erträge, Verkäufe und Vorabpauschalen) ÷ mittleres Kapital des Jahres. Rendite nach Steuern: TTWROR abzüglich der Steuer auf Vorabpauschalen; vor Steuern: plus Tax Drag, eine Näherung. „mind.“: Bei mindestens einem Beleg fehlt der Steuerbetrag. Nicht enthalten: Steuern auf Kontozinsen und Erstattungen über die Steuererklärung.</p>
-</section>
-<section class="weight-section" aria-labelledby="an-lots-title">
-  <h3 id="an-lots-title">Unrealisierte Gewinne je Tranche (FIFO)</h3>
-  {% set u = n.unrealized %}<dl class="kpis card" id="an-unrealized">
-    <div class="kpi kpi-main"><dt>Unrealisierter Gewinn</dt><dd{% if u.gain %} class="tone-{{ u.gain.tone }}"{% endif %}>{{ eur(u.gain) }}</dd></div>
-    <div class="kpi"><dt>Steuer bei Verkauf heute</dt><dd>{{ eur(u.tax) }}</dd></div>
-    <div class="kpi"><dt>Gewinn nach Steuer</dt><dd>{{ eur(u.net) }}</dd></div>
-    <div class="kpi"><dt>Steuer berechnet für</dt><dd>{{ u.taxed }} von {{ u.taxed + u.open }}</dd></div>
-  </dl>
-  <p class="note">Steuer je Position einzeln, Verluste sind nicht verrechnet.{% if u.open %} „Gewinn nach Steuer“ enthält nur die {{ u.taxed }} Positionen mit berechneter Steuer.{% endif %}</p>
-  <form method="get" action="{{ url_for('neu_analysis_page') }}#an-sale" class="sale-form" id="an-sale">
-    <input type="hidden" name="tab" value="netto"><input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}">
-    <label>Verkauf simulieren <select name="verkauf" class="select">{% for row in n.positions %}<option value="{{ row.key }}"{% if row.key == n.sale_key %} selected{% endif %}>{{ row.name }} · {{ row.depot }} · {{ row.quantity }} Stück</option>{% endfor %}</select></label>
-    <label>Stück <input type="text" inputmode="decimal" name="stueck" value="{{ n.sale_quantity }}" class="drift-input" placeholder="alle" autocomplete="off"></label>
-    <button type="submit" class="btn btn-primary">Steuer berechnen</button>
-  </form>
-  {% if n.sale_error %}<p class="alert" role="alert">{{ n.sale_error }}</p>{% endif %}
-  {% if n.sale %}{% set s = n.sale %}
-  <dl class="kpis card" id="an-sale-result">
-    <div class="kpi kpi-main"><dt>Geschätzte Steuer</dt><dd>{{ eur(s.tax) }}</dd></div>
-    <div class="kpi"><dt>Erlös ({{ s.quantity }} Stück)</dt><dd>{{ eur(s.proceeds) }}</dd></div>
-    <div class="kpi"><dt>Einstand</dt><dd>{{ eur(s.cost) }}</dd></div>
-    <div class="kpi"><dt>Gewinn</dt><dd>{{ eur(s.gain) }}</dd></div>
-    {% if s.advance %}<div class="kpi"><dt>Belegte Vorabpauschalen</dt><dd>{{ eur(s.advance) }}</dd></div>{% endif %}
-    <div class="kpi"><dt>Steuerpflichtig{% if s.exemption %} nach {{ s.exemption }}&nbsp;% Teilfreistellung{% endif %}</dt><dd>{{ eur(s.taxable) }}</dd></div>
-    <div class="kpi"><dt>Nach Steuer</dt><dd>{{ eur(s.net) }}</dd></div>
-    <div class="kpi"><dt>Tranchen</dt><dd>{{ s.lots }}{% if s.oldest %} (Kauf {{ s.oldest }} bis {{ s.youngest }}){% endif %}</dd></div>
-  </dl>
-  {% if s.reason %}<p class="alert">{{ s.reason }}</p>{% endif %}
-  {% endif %}
-  <p class="note">Steuer: 25 % zuzüglich 5,5 % Soli auf den Gewinn nach Teilfreistellung, zum letzten Kurs. Belegte Vorabpauschalen der Haltedauer sind vorher abgezogen. Nicht berücksichtigt: Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe. Die tatsächliche Steuer fällt deshalb meist niedriger aus.</p>
-  <p class="lot-sort"><label>Sortieren nach <select class="select" id="an-lot-sort"><option value="wert">Kurswert</option><option value="gewinn">Gewinn</option><option value="steuer">Steuer bei Verkauf</option></select></label></p>
-  <div class="lot-list" id="an-lots">{% for row in n.positions %}
-    <details class="card lot-card" data-wert="{{ row.sort.wert }}" data-gewinn="{{ row.sort.gewinn }}" data-steuer="{{ row.sort.steuer }}"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.depot }} · {{ row.quantity }} Stück · {{ row.lots }} {{ 'Tranche' if row.lots == 1 else 'Tranchen' }}</small></span>
-      <span class="lot-value"><small>Gewinn</small><strong{% if row.gain %} class="tone-{{ row.gain.tone }}"{% endif %}>{{ eur(row.gain) }}</strong></span><span class="lot-value"><small>Steuer bei Verkauf</small><strong>{{ eur(row.tax) }}</strong></span></summary>
-      {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}{% if row.advance_gaps %}<p class="note">Für {{ row.advance_gaps }} ist keine Vorabpauschale zuordenbar belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</p>{% endif %}
-      <div class="lot-body" hx-get="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}" hx-trigger="toggle from:closest details once"><a href="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}">Tranchen anzeigen</a></div>
-    </details>{% endfor %}</div>
-</section>
+<p class="note">Summe aus Gewicht × TER; Aktien und andere Papiere ohne Produktkosten zählen mit 0 %. Kosten je Fonds stehen im Reiter <a href="{{ url_for('neu_analysis_page', tab='gebuehren', date=as_of_input, depot=selected_depot or none) }}">Gebühren</a>, die Wirkung der Steuern im Reiter <a href="{{ url_for('neu_analysis_page', tab='steuern', date=as_of_input, depot=selected_depot or none) }}">Steuern</a>.{% if n.ter_missing %} Ohne TER: {{ n.ter_missing|join(", ") }}.{% endif %}</p>
 {% endif %}

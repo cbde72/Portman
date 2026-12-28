@@ -39,7 +39,7 @@ class IncomeTaxFillWebTest(unittest.TestCase):
 
     def test_open_income_is_clickable_and_confirmation_can_be_undone(self):
         self.assertEqual([item.event_id for item in self.workflow.list_income_tax_candidates(2025)], ["zins"])
-        html = self.page("/neu/analyse?tab=steuern&date=31.12.2025")
+        html = self.page("/neu/steuern?jahr=2025")
         link = re.search(r'id="an-tax-untaxed".*?hx-get="([^"]+)"[^>]*>1 offen<', html, re.S)
         self.assertIsNotNone(link, "„1 offen“ öffnet das Fenster")
         dialog = self.page(link.group(1))

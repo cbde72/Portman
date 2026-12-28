@@ -122,7 +122,7 @@ class HouseholdPageTests(unittest.TestCase):
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,effective_date) VALUES(?,?,?,'EUR',?,?)",
                                (event_id, event_id, account_id, amount, day))
 
-    def _get(self, url="/neu/haushalt", status=200):
+    def _get(self, url="/haushalt", status=200):
         response = self.client.get(url, base_url=BASE_URL)
         self.assertEqual(response.status_code, status)
         return response.get_data(as_text=True)
@@ -131,7 +131,7 @@ class HouseholdPageTests(unittest.TestCase):
         self._get()
         with self.client.session_transaction(base_url=BASE_URL) as session:
             token = session["v10_csrf_token"]
-        return self.client.post("/neu/haushalt/speichern", data={"_csrf_token": token, **data}, base_url=BASE_URL, headers={"Origin": BASE_URL},
+        return self.client.post("/haushalt/speichern", data={"_csrf_token": token, **data}, base_url=BASE_URL, headers={"Origin": BASE_URL},
                                 follow_redirects=True).get_data(as_text=True)
 
     def _category(self, event_id):
@@ -152,17 +152,17 @@ class HouseholdPageTests(unittest.TestCase):
         self.assertIn("Budget überschritten", self._get("/neu/haushalt/kachel"))
         self.assertIn("keine gültige Zahl", self._post(section="budget", **{f"budget_{food}": "viel"}))
         for view in ("monat", "zuordnen", "budget", "fixkosten", "jahre", "einstellungen"):
-            self.assertNotIn('role="alert"', self._get(f"/neu/haushalt?ansicht={view}"))
-        self.assertIn('id="hb-entries"', self._get(f"/neu/haushalt?kategorie={food}"))
-        self._get("/neu/haushalt?monat=2026-13", 400)
+            self.assertNotIn('role="alert"', self._get(f"/haushalt?ansicht={view}"))
+        self.assertIn('id="hb-entries"', self._get(f"/haushalt?kategorie={food}"))
+        self._get("/haushalt?monat=2026-13", 400)
 
     def test_transfer_can_be_confirmed(self):
         self.workflow.save_household_settings(core.HouseholdSettings((self.giro,), date(self.today.year, 1, 1)))
-        self.assertIn('id="hb-pairs"', self._get("/neu/haushalt?ansicht=zuordnen"))
+        self.assertIn('id="hb-pairs"', self._get("/haushalt?ansicht=zuordnen"))
         revision = self.workflow.get_household_book().data_revision
         self.assertIn("Als Umbuchung bestätigt.", self._post(section="umbuchung", out="move-out", revision=revision, **{"in": "move-in"}))
         self.assertEqual(self._category("move-out"), core.TRANSFER)
-        self.assertNotIn('id="hb-pairs"', self._get("/neu/haushalt?ansicht=zuordnen"))
+        self.assertNotIn('id="hb-pairs"', self._get("/haushalt?ansicht=zuordnen"))
 
     def test_single_booking_and_own_category(self):
         self._post(section="kategorie-neu", name="Hobby", kind="neutral")

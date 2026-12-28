@@ -7,7 +7,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountIdentifier, AccountInput, BalanceLine, InstrumentInput, OpeningBalanceInput, Overview, Search
+from portman_v10.application.contracts import (
+    AccountIdentifier, AccountInput, BalanceLine, DepotHolding, DepotHoldings, InstrumentInput, OpeningBalanceInput, Overview, Search,
+)
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -365,6 +368,40 @@ class WebAccountTests(unittest.TestCase):
             "date": "2026-03-31", "step": "week"}, base_url=BASE_URL, headers=SAME_ORIGIN)
         self.assertEqual(saved.status_code, 303)
         self.assertIn("date=2026-03-31&step=week", saved.headers["Location"], "Stichtag bleibt beim Speichern erhalten")
+
+    def test_bank_total_adds_depot_value_and_stays_open_when_it_is_unknown(self):
+        """Aus der entfernten Seite „Banken“ (V10-424): Konto und Depot je Bank; ein unbekannter Wert ergibt keine Teilsumme."""
+        giro = self.store.save_account(AccountInput("Giro A", "cash", "checking", "Bank A", "EUR"), None)
+        depot = self.store.save_account(AccountInput("Depot A", "position", "depot", "Bank A"), None)
+        fund = self.store.save_instrument(InstrumentInput("Indexfonds", "ETF", isin="DE0008474511"), None)
+
+        def page(value):
+            three = RationalAmount.from_decimal("3")
+            overview = lambda as_of, *_args, **_kwargs: Overview(  # noqa: E731
+                as_of, 9, (BalanceLine(giro.account_id, ExactValue("1234.5"), "EUR", None, "complete"),))
+            holdings = lambda as_of, *_args, **_kwargs: DepotHoldings(as_of, 9, (DepotHolding(  # noqa: E731
+                depot.account_id, fund.instrument_id, as_of, as_of, three, three, "reported", "r1",
+                market_value=value, market_value_currency="EUR"),))
+            with patch.object(SQLiteStore, "get_overview", side_effect=overview), \
+                    patch.object(SQLiteStore, "get_depot_holdings", side_effect=holdings) as calls:
+                html = unescape(self.client.get("/accounts?date=2026-12-31", base_url=BASE_URL).get_data(as_text=True))
+            listing = html[html.index('id="account-list"'):html.index('id="new-account"')]
+            wealth = html[html.index('id="accounts-wealth"'):html.index('id="accounts-cash"')]
+            cash = html[html.index('id="accounts-cash"'):html.index("</section>")]
+            return calls, listing[listing.index("<strong>Bank A</strong>"):listing.index("</summary>")], listing, wealth, cash
+
+        calls, head, listing, wealth, _cash = page(ExactValue("4200.25"))
+        self.assertEqual(calls.call_count, 1, "ein Kernabruf für alle Depots")
+        self.assertIs(calls.call_args.kwargs["include_closed"], False)
+        self.assertIn("5.434,75\xa0€", head)
+        self.assertIn("5.434,75\xa0€", wealth)
+        self.assertRegex(listing, rf'<a href="/depot-bestand\?date=2026-12-31&step=month&depot={depot.account_id}"')
+        _calls, head, _listing, wealth, cash = page(None)
+        self.assertIn("ohne 1 Wert", head)
+        self.assertNotIn("1.234,50", head)
+        self.assertIn("ohne 1 Wert", wealth, "Gesamtvermögen: Summe der bekannten Werte, gekennzeichnet")
+        self.assertIn("1.234,50\xa0€", wealth)
+        self.assertNotIn("ohne 1 Wert", cash)
 
     def test_credit_card_account_requires_card_number_and_can_be_edited(self):
         missing = self._post(account_type="credit_card", name="Visa", institution="comdirect", currency="EUR")

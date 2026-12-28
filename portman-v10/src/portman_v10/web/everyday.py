@@ -1,4 +1,4 @@
-"""Seite „Überblick“ (V10-388): Hinweise, Monat, Freistellung und Sparziel. Nur Anzeige und Eingabe, Werte aus dem Kern."""
+"""Seite „Überblick“ (V10-388): Hinweise, Monat und Sparziel. Nur Anzeige und Eingabe, Werte aus dem Kern."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from portman_v10.application.everyday import SavingsGoal, month_change
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.web import neu as neu_view
 
-VIEWS = (("hinweise", "Hinweise"), ("monat", "Monat"), ("freistellung", "Freistellung"), ("ziel", "Sparziel"))
+VIEWS = (("hinweise", "Hinweise"), ("monat", "Monat"), ("ziel", "Sparziel"))
 MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
 ZERO = RationalAmount(0)
 
@@ -22,12 +22,16 @@ def _tone(value) -> str:
     return "" if value is None or value == ZERO else "tone-positive" if ZERO < value else "tone-negative"
 
 
+def amount_cell(euro, value, signed=False) -> dict:
+    """MonthAmount oder Betrag als Text; unbekannt bleibt „–“."""
+    amount, complete = (value.amount, value.complete) if hasattr(value, "complete") else (value, True)
+    view = euro(amount, signed)
+    return {"text": view["text"] + "\u00a0€" if view else "–", "tone": _tone(amount) if signed else "", "partial": not complete and view is not None}
+
+
 def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, chrome) -> None:
     def cell(value, signed=False) -> dict:
-        """MonthAmount oder Betrag als Text; unbekannt bleibt „–“."""
-        amount, complete = (value.amount, value.complete) if hasattr(value, "complete") else (value, True)
-        view = euro(amount, signed)
-        return {"text": view["text"] + "\u00a0€" if view else "–", "tone": _tone(amount) if signed else "", "partial": not complete and view is not None}
+        return amount_cell(euro, value, signed)
 
     def euros(text: str):
         """Euro-Eingabe: „100.000“ sind hunderttausend, nicht hundert."""
@@ -55,7 +59,7 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
                 size = euro(hint.amount if buy or hint.amount is None else ZERO - hint.amount)
                 title = f"{labels.get(hint.subject, hint.subject)}: außerhalb des Zielbands"
                 text = f"{size['text']} € {'unter' if buy else 'über'} dem Zielgewicht." if size else ""
-                link, action = url_for("neu_analysis_page", tab="rebalancing"), "Rebalancing"
+                link, action = url_for("neu_analysis_page", tab="ziele") + "#an-classes", "Ist & Soll"
             elif hint.kind == "dividende":
                 title = f"{instruments.get(hint.subject, 'Wertpapier')}: Dividende noch nicht gebucht"
                 text = f"Erwartet um den {hint.day:%d.%m.%Y}" + (f", im Vorjahr {amount['text']} € brutto" if amount else "") + ". Beleg fehlt, wurde verschoben oder die Zahlung entfiel."
@@ -75,10 +79,10 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
                 link, action = url_for("neu_onlineabruf_page"), "Onlineabruf"
             elif hint.subject == "summe":
                 title, text = f"Freistellungsaufträge liegen {amount['text']} € über dem Pauschbetrag", "Mindestens einen Auftrag bei der Bank senken oder den Pauschbetrag prüfen."
-                link, action = url_for("neu_everyday_page", ansicht="freistellung"), "Freistellung"
+                link, action = url_for("neu_tax_page", ansicht="freistellung"), "Freistellung"
             else:
                 title, text = "Freistellung ungünstig verteilt", "Bei einer Bank wurde Steuer einbehalten, bei einer anderen ist noch Freistellung übrig."
-                link, action = url_for("neu_everyday_page", ansicht="freistellung"), "Freistellung"
+                link, action = url_for("neu_tax_page", ansicht="freistellung"), "Freistellung"
             rows.append({"title": title, "text": text, "link": link, "action": action, "urgent": hint.urgent, "kind": hint.kind})
         return {"rows": rows, "failed": report.failed, "targets_set": report.targets_set}
 
@@ -106,16 +110,6 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
             "missing": [{"name": instruments.get(item.instrument_id, "Wertpapier"), "day": f"{item.expected:%d.%m.%Y}",
                          "amount": cell(item.previous_amount)} for item in report.missing],
             "stale": [{"name": accounts.get(item.account_id, "Konto"), "day": f"{item.last:%d.%m.%Y}"} for item in report.stale]}
-
-    def exemption_view(today: date) -> dict:
-        plan = workflow.get_exemption_plan(today)
-        rows = [{"label": row.need.label, "order": cell(row.need.order), "used": cell(row.need.used), "available": cell(row.need.available),
-                 "withheld": cell(row.need.withheld), "need": cell(row.need.need), "need_partial": row.need.need_incomplete,
-                 "suggested": cell(RationalAmount(row.suggested)),
-                 "change": cell(RationalAmount(row.suggested) - (row.need.order or ZERO), True)} for row in plan.rows]
-        return {"year": plan.year, "allowance": plan.allowance, "ordered": cell(plan.ordered), "unknown": plan.orders_unknown,
-                "exceeded": plan.exceeded, "misplaced": plan.misplaced, "rows": rows, "spare": cell(RationalAmount(plan.spare)),
-                "saving": cell(plan.saving) if ZERO < plan.saving else None}
 
     def goal_view(today: date) -> dict:
         goal = workflow.get_everyday_settings().goal
@@ -145,11 +139,13 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
     @app.get("/neu/ueberblick")
     def neu_everyday_page():
         view = request.args.get("ansicht", "hinweise")
+        if view == "freistellung":  # seit V10-427 auf der Seite „Steuern“
+            return redirect(url_for("neu_tax_page", ansicht="freistellung"))
         if view not in dict(VIEWS):
             view = "hinweise"
         data, error = None, None
         try:
-            data = {"hinweise": hints_view, "monat": month_view, "freistellung": exemption_view, "ziel": goal_view}[view](date.today())
+            data = {"hinweise": hints_view, "monat": month_view, "ziel": goal_view}[view](date.today())
         except ApplicationError as failure:
             error = failure.message
         return render_template("neu/ueberblick.html", active="neu_everyday_page", view=view, views=VIEWS, data=data, error=error,
@@ -192,5 +188,8 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
             problem = str(failure)
         except ApplicationError as failure:
             problem = failure.message
+        if section == "pauschbetrag":
+            return redirect(url_for("neu_tax_page", ansicht="freistellung", manual_error=problem,
+                                    manual_ok=None if problem else "Pauschbetrag gespeichert."), code=303)
         flash(problem or "Gespeichert.", "ueberblick-fehler" if problem else "ueberblick-ok")
-        return redirect(url_for("neu_everyday_page", ansicht="freistellung" if section == "pauschbetrag" else "ziel"), code=303)
+        return redirect(url_for("neu_everyday_page", ansicht="ziel"), code=303)

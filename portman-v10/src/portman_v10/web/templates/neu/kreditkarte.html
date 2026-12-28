@@ -10,7 +10,7 @@
     {% if not plan.supported %}<div class="card empty" id="cc-unsupported"><p class="empty-title">Kartennummer fehlt</p><p>Portman erkennt die Zahlungen an der vollständigen Kartennummer. Hinterlege sie beim Kartenkonto. Möglich ist das bisher nur für Miles &amp; More.</p><p><a class="btn" href="{{ url_for('account_detail', account_id=plan.account_id) }}">Zum Kartenkonto</a></p></div>
     {% else %}
     <dl class="kpis card" id="cc-balance"><div class="kpi"><dt>Kartenstand jetzt</dt><dd>{{ amount(balance) }}</dd></div>{% if proposals %}<div class="kpi"><dt>Nach allen Vorschlägen</dt><dd>{{ amount(after) }}</dd></div>{% endif %}</dl>
-    {% if outside_household %}<p class="notice">Dieses Kartenkonto zählt im Haushaltsbuch nicht mit; dort bleiben die Zahlungen als Ausgabe stehen. <a href="{{ url_for('neu_household_page', ansicht='einstellungen') }}">Konten auswählen</a></p>{% endif %}
+    {% if outside_household %}<p class="notice">Dieses Kartenkonto zählt im Haushaltsbuch nicht mit; dort bleiben die Zahlungen als Ausgabe stehen. <a href="{{ url_for('household_page', ansicht='einstellungen') }}">Konten auswählen</a></p>{% endif %}
     <h2 class="section-title">Vorschläge</h2>
     {% if proposals %}<form method="post" action="{{ url_for('neu_card_settlement_save', account_id=plan.account_id) }}" id="cc-form">{{ hidden() }}
       <p>Betrag und Zeitraum passen genau. Fehlt die Gutschrift auf der Karte, bucht Portman sie. Danach zählen beide Buchungen als Umbuchung und nicht mehr als Ausgabe.</p>

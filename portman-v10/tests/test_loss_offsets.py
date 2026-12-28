@@ -148,12 +148,12 @@ class LossOffsetTest(unittest.TestCase):
             connection.close()
         from portman_v10.web.server import create_app
         html = create_app(self.workflow, profile="test-web").test_client().get(
-            "/tax?year=2025", base_url="http://127.0.0.1:8765").get_data(as_text=True)
-        self.assertIn("Verlustverrechnung und Topfstände 2025", html)
-        self.assertIn('id="loss-pot-review"', html)
-        self.assertIn("Verluststand laut Bank", html)
-        self.assertIn("Verluste Aktien: 100 → 0", html)
-        self.assertIn("26.38 EUR", html)
+            "/neu/steuern?ansicht=toepfe&jahr=2025", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn("Verrechnungsläufe und Stände laut Bank", html)
+        self.assertIn('id="an-tax-pots"', html)
+        self.assertIn("Belegter Bankstand", html)
+        self.assertIn("Verluste Aktien: 100,00 → 0,00", html)
+        self.assertIn("26,38\xa0€", html)
         plan = self.workflow.preview_rollback(RollbackSelection((import_id,)))
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "verlust-zurueck"))
         self.assertEqual(self.workflow.list_loss_offsets(2025), ())

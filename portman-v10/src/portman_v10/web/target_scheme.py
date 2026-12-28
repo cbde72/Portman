@@ -1,4 +1,4 @@
-"""Analyse-Reiter „Zielschema“ (V10-405): Anzeige und Eingabe; alle Werte kommen aus dem Kern."""
+"""Analyse-Reiter „Ist & Soll“, Bausteine des Zielschemas (V10-405, V10-426): Anzeige und Eingabe; alle Werte kommen aus dem Kern."""
 from __future__ import annotations
 
 import re
@@ -56,6 +56,12 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
                  "amount": money(row.amount), "weight": share(row.weight), "target": share(row.target), "drift": share(row.drift, True),
                  "difference": money(row.difference, True),
                  "state": "" if row.drift is None or row.drift == ZERO else "unter" if row.drift < ZERO else "ueber"} for row in report.rows]
+        leaves = [row for row in report.rows if row.leaf and row.difference is not None]
+
+        def extreme(row):
+            return {"label": leaf_label(row.key), "difference": money(row.difference, True)}
+        under = min(leaves, key=lambda row: row.difference, default=None)
+        over = max(leaves, key=lambda row: row.difference, default=None)
         held = {}
         for item in report.positions:
             if item.amount is not None and item.source != "aktie_aus":
@@ -74,17 +80,19 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
         return {"rows": rows, "positions": positions, "leaves": [(key, leaf_label(key)) for key in LEAVES], "none": NONE,
                 "open": [(item.name, money(item.amount)) for item in report.positions if item.source == "offen" and item.amount is not None],
                 "total": money(report.total), "outside": money(report.outside) if ZERO < report.outside else None, "stocks": stocks,
+                "under": extreme(under) if under is not None and under.difference < ZERO else None,
+                "over": extreme(over) if over is not None and ZERO < over.difference else None,
                 "suggested": sum(item.source == "vorschlag" for item in report.positions), "data_revision": report.data_revision,
                 "money": {"text": text, "error": error,
                           "rows": [{"label": leaf_label(row.key), "before": money(row.before), "share": money(row.share), "after": share(row.after_weight),
                                     "target": share(row.target)} for row in report.money if ZERO < row.share]}}
 
-    def saved(problem, done: str, anchor: str):
-        return redirect(url_for("neu_analysis_page", tab="schema", date=request.form.get("date") or None, step=request.form.get("step") or None,
+    def saved(problem, done: str, area: str, anchor: str):
+        return redirect(url_for("neu_analysis_page", tab="ziele", bereich=area, date=request.form.get("date") or None, step=request.form.get("step") or None,
                                 depot=request.form.get("depot") or None, aktien="0" if request.form.get("aktien") == "0" else None,
                                 manual_error=problem, manual_ok=None if problem else done) + anchor, code=303)
 
-    def store(change, done: str, anchor: str = ""):
+    def store(change, done: str, area: str, anchor: str):
         problem = None
         try:
             workflow.save_scheme_settings(change(workflow.get_scheme_settings()))
@@ -92,7 +100,7 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
             problem = str(failure)
         except ApplicationError as failure:
             problem = failure.message
-        return saved(problem, done, anchor)
+        return saved(problem, done, area, anchor)
 
     @app.post("/neu/analyse/zielschema/ziele")
     def neu_scheme_targets_save():
@@ -100,7 +108,7 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
             if request.form.get("vorgabe") == "1":
                 return replace(current, percents=())
             return replace(current, percents=tuple((node.key, number(request.form.get(f"ziel_{node.key}", "").strip() or "0")) for node in NODES))
-        return store(change, "Ziele gespeichert")
+        return store(change, "Ziele gespeichert", "bausteine", "#an-building")
 
     @app.post("/neu/analyse/zielschema/zuordnung")
     def neu_scheme_assignment_save():
@@ -121,6 +129,6 @@ def register_target_scheme(app, workflow, *, euro, percent, number, class_labels
                         raise ValueError("Beim Aufteilen bitte für jeden Baustein einen Anteil eingeben.")
                     merged[instrument] = tuple((key, value if value is not None else Decimal(100)) for key, value in parts)
             return replace(current, assignments=tuple(merged.items()))
-        return store(change, "Zuordnung gespeichert", "#an-scheme-assign")
+        return store(change, "Zuordnung gespeichert", "zuordnung", "#an-scheme-assign")
 
     return scheme_view

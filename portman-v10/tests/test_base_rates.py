@@ -72,7 +72,7 @@ class BaseRateWebTest(unittest.TestCase):
         self.headers = {"Origin": BASE, "Referer": f"{BASE}/tax"}
 
     def _token(self):
-        page = self.client.get("/tax", base_url=BASE).get_data(as_text=True)
+        page = self.client.get("/neu/steuern?ansicht=vorab", base_url=BASE).get_data(as_text=True)
         self.assertIn('id="base-rates"', page)
         return re.search(r'name="_csrf_token" value="([^"]+)"', page).group(1)
 
@@ -85,7 +85,7 @@ class BaseRateWebTest(unittest.TestCase):
         self.assertEqual(created.status_code, 303)
         self.assertEqual(self.store.list_base_rates()[0].rate, ExactValue("0.0253"))
         page = self.client.get(created.headers["Location"], base_url=BASE).get_data(as_text=True)
-        self.assertIn("Basiszins gespeichert.", page)
+        self.assertIn("Basiszins 2025 gespeichert.", page)
         self.assertIn("2,53 %", page)
         updated = self._post(_csrf_token=token, tax_year="2025", rate_percent="2,55 %", source="BMF", expected_revision="1")
         self.assertEqual(updated.status_code, 303)
@@ -93,7 +93,9 @@ class BaseRateWebTest(unittest.TestCase):
 
     def test_invalid_duplicate_and_unprotected_requests_change_nothing(self):
         token = self._token()
-        self.assertEqual(self._post(_csrf_token=token, tax_year="2025", rate_percent="abc", source="BMF").status_code, 400)
+        invalid = self._post(_csrf_token=token, tax_year="2025", rate_percent="abc", source="BMF")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn('value="abc"', invalid.get_data(as_text=True), "Eingabe bleibt stehen")
         self.assertEqual(self._post(_csrf_token=token, tax_year="2025", rate_percent="2,53", source="").status_code, 400)
         self._post(_csrf_token=token, tax_year="2025", rate_percent="2,53", source="BMF")
         duplicate = self._post(_csrf_token=token, tax_year="2025", rate_percent="9", source="BMF")

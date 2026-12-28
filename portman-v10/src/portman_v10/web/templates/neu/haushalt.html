@@ -9,12 +9,12 @@
 <div class="analysis-view everyday-view household-view">
   <header class="analysis-head"><h1 class="page-title">Haushaltsbuch</h1></header>
   <nav class="tabs" aria-label="Bereiche des Haushaltsbuchs">
-    {% for key, label in views %}<a class="tab{% if key == view %} is-active{% endif %}" href="{{ url_for('neu_household_page', ansicht=key) }}"{% if key == view %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    {% for key, label in views %}<a class="tab{% if key == view %} is-active{% endif %}" href="{{ url_for('household_page', ansicht=key) }}"{% if key == view %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
   </nav>
   <div class="analysis-body">
     {% for kind, message in get_flashed_messages(with_categories=true, category_filter=["haushalt-ok", "haushalt-fehler"]) %}<p class="{{ 'alert' if kind == 'haushalt-fehler' else 'notice' }}" role="status">{{ message }}</p>{% endfor %}
     {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
-    {% if setup and view != "einstellungen" %}<p class="notice" id="hb-setup">Die Konten sind vorgeschlagen. <a href="{{ url_for('neu_household_page', ansicht='einstellungen') }}">Prüfen und speichern</a></p>{% endif %}
+    {% if setup and view != "einstellungen" %}<p class="notice" id="hb-setup">Die Konten sind vorgeschlagen. <a href="{{ url_for('household_page', ansicht='einstellungen') }}">Prüfen und speichern</a></p>{% endif %}
     {% if foreign %}<p class="notice">{{ foreign }} Buchungen in anderer Währung sind nicht enthalten.</p>{% endif %}
     {% if empty and view != "einstellungen" %}<div class="card empty"><p class="empty-title">Keine Buchungen auf den gewählten Konten</p></div>
 
@@ -34,41 +34,41 @@
     <div class="everyday-grid">
     {% for section in data.sections if section.rows %}<section class="card" id="hb-{{ section.kind }}"><h3>{{ section.title }}</h3>
       <table class="fee-table hb-rows"><thead><tr><th scope="col">Kategorie</th><th scope="col" class="num">Betrag</th><th scope="col" class="num" title="Mittel der vorherigen Monate, höchstens zwölf">Ø Monat</th></tr></thead>
-      <tbody>{% for row in section.rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a>{% if row.is_open %} <a class="chip chip-warn" href="{{ url_for('neu_household_page', ansicht='zuordnen') }}">zuordnen</a>{% endif %}{% if row.bar %}<span class="hb-bar" title="{{ row.share }}"><span style="width:{{ row.bar }}%"></span></span>{% endif %}</td><td class="num">{{ row.amount.text }}</td><td class="num">{{ row.average.text }}</td></tr>{% endfor %}</tbody></table></section>{% endfor %}
+      <tbody>{% for row in section.rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a>{% if row.is_open %} <a class="chip chip-warn" href="{{ url_for('household_page', ansicht='zuordnen') }}">zuordnen</a>{% endif %}{% if row.bar %}<span class="hb-bar" title="{{ row.share }}"><span style="width:{{ row.bar }}%"></span></span>{% endif %}</td><td class="num">{{ row.amount.text }}</td><td class="num">{{ row.average.text }}</td></tr>{% endfor %}</tbody></table></section>{% endfor %}
     </div>
     {% if data.entries %}<section id="hb-entries"><h2 class="section-title">{{ data.chosen }}</h2>
       <div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Tag</th><th scope="col">Buchung</th><th scope="col" class="num">Betrag</th><th scope="col">Nur diese Buchung ändern</th></tr></thead>
       <tbody>{% for entry in data.entries %}<tr><td>{{ entry.day }}</td><td><a href="{{ entry.url }}">{{ entry.payee }}</a><span class="sub">{{ entry.text }}</span></td><td class="num">{{ amount(entry.amount) }}</td>
-        <td><form method="post" action="{{ url_for('neu_household_save') }}" class="hb-inline">{{ hidden("buchung") }}<input type="hidden" name="event" value="{{ entry.id }}"><input type="hidden" name="revision" value="{{ data_revision }}"><input type="hidden" name="monat" value="{{ data.month }}"><input type="hidden" name="kategorie" value="{{ data.category }}">{{ choice(data.options, data.category) }}<button class="btn">Ändern</button></form></td></tr>{% endfor %}</tbody></table></div>
+        <td><form method="post" action="{{ url_for('household_save') }}" class="hb-inline">{{ hidden("buchung") }}<input type="hidden" name="event" value="{{ entry.id }}"><input type="hidden" name="revision" value="{{ data_revision }}"><input type="hidden" name="monat" value="{{ data.month }}"><input type="hidden" name="kategorie" value="{{ data.category }}">{{ choice(data.options, data.category) }}<button class="btn">Ändern</button></form></td></tr>{% endfor %}</tbody></table></div>
       {% if data.more %}<p class="note">{{ data.more }} weitere Buchungen sind nicht aufgeführt.</p>{% endif %}</section>{% endif %}
     <p class="note">Wertpapierkäufe, Dividenden und Umbuchungen zwischen eigenen Konten zählen nicht mit.</p>
 
     {% elif view == "zuordnen" and data %}
-    {% if not has_categories %}<form method="post" action="{{ url_for('neu_household_save') }}" class="card hint-row" id="hb-defaults">{{ hidden("kategorien-anlegen") }}<div><strong>Mit üblichen Kategorien beginnen</strong><p>Legt 20 Kategorien wie Wohnen, Lebensmittel, Versicherungen und Gehalt an.</p></div><button class="btn btn-primary">Kategorien anlegen</button></form>{% endif %}
-    {% if data.suggested %}<form method="post" action="{{ url_for('neu_household_save') }}" class="card hint-row" id="hb-all">{{ hidden("vorschlaege") }}<div><strong>Vorschläge für {{ data.suggested }} von {{ data.entry_count }} Buchungen</strong><p>Speichert die vorgeschlagenen Regeln unten. Sie gelten auch für ältere und künftige Buchungen. Das dauert bis zu einer halben Minute.</p></div><button class="btn btn-primary">Alle Vorschläge übernehmen</button></form>{% endif %}
+    {% if not has_categories %}<form method="post" action="{{ url_for('household_save') }}" class="card hint-row" id="hb-defaults">{{ hidden("kategorien-anlegen") }}<div><strong>Mit üblichen Kategorien beginnen</strong><p>Legt 20 Kategorien wie Wohnen, Lebensmittel, Versicherungen und Gehalt an.</p></div><button class="btn btn-primary">Kategorien anlegen</button></form>{% endif %}
+    {% if data.suggested %}<form method="post" action="{{ url_for('household_save') }}" class="card hint-row" id="hb-all">{{ hidden("vorschlaege") }}<div><strong>Vorschläge für {{ data.suggested }} von {{ data.entry_count }} Buchungen</strong><p>Speichert die vorgeschlagenen Regeln unten. Sie gelten auch für ältere und künftige Buchungen. Das dauert bis zu einer halben Minute.</p></div><button class="btn btn-primary">Alle Vorschläge übernehmen</button></form>{% endif %}
     {% if data.pairs %}<p class="notice">{{ data.pair_count }} mögliche Umbuchungen zählen noch als Einnahme oder Ausgabe. <a href="#hb-transfers">Prüfen und bestätigen</a></p>{% endif %}
     <div class="section-head"><h2 class="section-title">Noch nicht zugeordnet</h2><a class="btn" href="{{ url_for('categories_page') }}">Regeln verwalten</a></div>
     {% if data.groups %}<p>{{ data.entry_count }} Buchungen seit {{ data.start }} in {{ data.group_count }} Gruppen, die größten Beträge zuerst.</p>
     <div class="card fee-table-wrap"><table class="fee-table" id="hb-open"><thead><tr><th scope="col">Empfänger</th><th scope="col" class="num">Anzahl</th><th scope="col" class="num">Summe</th><th scope="col">Regel: Text enthält … → Kategorie</th></tr></thead>
       <tbody>{% for group in data.groups %}<tr><td><a href="{{ group.url }}">{{ group.payee }}</a><span class="sub" title="{{ group.sample }}">zuletzt {{ group.last }}</span></td><td class="num">{{ group.count }}</td><td class="num">{{ amount(group.total) }}{% if group.moved %}<span class="sub" title="Ein- und Ausgänge zusammen">bewegt {{ group.moved.text }}</span>{% endif %}</td>
-        <td><form method="post" action="{{ url_for('neu_household_save') }}" class="hb-inline">{{ hidden("regel") }}<input class="input" name="pattern" value="{{ group.pattern }}" minlength="3" maxlength="200" required aria-label="Suchtext">{{ choice(data.options, group.category) }}<button class="btn">Speichern</button></form>{% if group.suggestion and not group.category %}<span class="sub">Vorschlag: {{ group.suggestion }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+        <td><form method="post" action="{{ url_for('household_save') }}" class="hb-inline">{{ hidden("regel") }}<input class="input" name="pattern" value="{{ group.pattern }}" minlength="3" maxlength="200" required aria-label="Suchtext">{{ choice(data.options, group.category) }}<button class="btn">Speichern</button></form>{% if group.suggestion and not group.category %}<span class="sub">Vorschlag: {{ group.suggestion }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
     {% if data.more %}<p class="note">{{ data.more }} weitere Gruppen erscheinen, sobald die oberen zugeordnet sind.</p>{% endif %}
     {% else %}<div class="card empty" id="hb-done"><p class="empty-title">Alles zugeordnet</p></div>{% endif %}
     {% if data.pairs %}<h2 class="section-title" id="hb-transfers">Vermutlich Umbuchungen</h2>
     <p>{{ data.pair_count }} mögliche Paare mit gleichem Betrag auf zwei eigenen Konten, die neuesten zuerst. Bestätigte Paare zählen nicht mehr als Einnahme oder Ausgabe.</p>
     <div class="card fee-table-wrap"><table class="fee-table" id="hb-pairs"><thead><tr><th scope="col">Tag</th><th scope="col">Von</th><th scope="col">An</th><th scope="col" class="num">Betrag</th><th scope="col"></th></tr></thead>
-      <tbody>{% for pair in data.pairs %}<tr><td>{{ pair.day }}</td><td>{{ pair.from }}</td><td>{{ pair.to }}</td><td class="num">{{ pair.amount.text }}</td><td><form method="post" action="{{ url_for('neu_household_save') }}">{{ hidden("umbuchung") }}<input type="hidden" name="out" value="{{ pair.out_id }}"><input type="hidden" name="in" value="{{ pair.in_id }}"><input type="hidden" name="revision" value="{{ data.revision }}"><button class="btn">Bestätigen</button>{% if pair.ambiguous %} <span class="chip chip-warn" title="Für diese Buchung gibt es mehrere mögliche Gegenbuchungen">mehrdeutig</span>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+      <tbody>{% for pair in data.pairs %}<tr><td>{{ pair.day }}</td><td>{{ pair.from }}</td><td>{{ pair.to }}</td><td class="num">{{ pair.amount.text }}</td><td><form method="post" action="{{ url_for('household_save') }}">{{ hidden("umbuchung") }}<input type="hidden" name="out" value="{{ pair.out_id }}"><input type="hidden" name="in" value="{{ pair.in_id }}"><input type="hidden" name="revision" value="{{ data.revision }}"><button class="btn">Bestätigen</button>{% if pair.ambiguous %} <span class="chip chip-warn" title="Für diese Buchung gibt es mehrere mögliche Gegenbuchungen">mehrdeutig</span>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
     <p><a href="{{ url_for('transfers_page') }}">Alle Überträge gemeinsam prüfen</a></p>{% endif %}
 
     {% elif view == "budget" and data %}
     {{ month_nav(data.nav) }}
     {% if data.planned %}<dl class="kpis card" id="hb-budget"><div class="kpi"><dt>Budget</dt><dd>{{ data.total.text }}</dd></div><div class="kpi"><dt>Ausgegeben</dt><dd>{{ data.spent.text }}</dd></div><div class="kpi"><dt>Übrig</dt><dd>{{ amount(data.left) }}</dd></div><div class="kpi"><dt>Überschritten</dt><dd>{{ data.over }}</dd></div></dl>{% endif %}
-    {% if data.rows %}<form method="post" action="{{ url_for('neu_household_save') }}">{{ hidden("budget") }}
+    {% if data.rows %}<form method="post" action="{{ url_for('household_save') }}">{{ hidden("budget") }}
       <div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kategorie</th><th scope="col">Budget im Monat in €</th><th scope="col" class="num">Ausgegeben</th><th scope="col" class="num">Übrig</th><th scope="col">Stand</th><th scope="col" class="num" title="Mittel der vorherigen Monate, höchstens zwölf">Ø Monat</th></tr></thead>
       <tbody>{% for row in data.rows %}<tr><td>{{ row.name }}</td><td>{% if row.editable %}<input class="input hb-amount" name="budget_{{ row.key }}" inputmode="decimal" value="{{ row.budget }}" aria-label="Budget für {{ row.name }}">{% endif %}</td><td class="num">{{ row.spent.text }}</td><td class="num">{{ amount(row.left) }}</td><td>{% if row.state %}<span class="hb-state is-{{ row.state }}">{{ row.used }} · {{ row.label }}</span><span class="hb-bar is-{{ row.state }}"><span style="width:{{ row.bar }}%"></span></span>{% endif %}</td><td class="num">{{ row.average.text }}</td></tr>{% endfor %}</tbody></table></div>
       <p><button class="btn btn-primary">Budgets speichern</button></p></form>
     <p class="note">Ab 80 % gilt ein Budget als knapp. Leeres Feld = kein Budget.</p>
-    {% else %}<div class="card empty"><p class="empty-title">Noch keine Kategorien</p><p><a href="{{ url_for('neu_household_page', ansicht='zuordnen') }}">Kategorien anlegen</a></p></div>{% endif %}
+    {% else %}<div class="card empty"><p class="empty-title">Noch keine Kategorien</p><p><a href="{{ url_for('household_page', ansicht='zuordnen') }}">Kategorien anlegen</a></p></div>{% endif %}
 
     {% elif view == "fixkosten" and data %}
     <h2 class="section-title">Fixkosten und Abos</h2>
@@ -88,14 +88,14 @@
 
     {% elif view == "einstellungen" and data %}
     <h2 class="section-title">Haushaltskonten</h2>
-    <form method="post" action="{{ url_for('neu_household_save') }}" class="card" id="hb-accounts">{{ hidden("konten") }}
+    <form method="post" action="{{ url_for('household_save') }}" class="card" id="hb-accounts">{{ hidden("konten") }}
       <div class="hb-checks">{% for item in data.accounts %}<label><input type="checkbox" name="konto" value="{{ item.id }}"{% if item.checked %} checked{% endif %}> {{ item.name }} <span class="sub">{{ item.bank }}</span></label>{% endfor %}</div>
       <p><label>Zuordnen ab <input class="date-input" type="date" name="start" value="{{ data.start }}" required></label></p>
       <button class="btn btn-primary">Speichern</button></form>
     <p class="note">Wähle die Konten für den Alltag, also Girokonto und Kreditkarte. Sparkonten nur, wenn du sie mitzählen willst.</p>
-    <div class="section-head"><h2 class="section-title">Kategorien</h2><form method="post" action="{{ url_for('neu_household_save') }}">{{ hidden("kategorien-anlegen") }}<button class="btn">Übliche Kategorien ergänzen</button></form></div>
-    <form method="post" action="{{ url_for('neu_household_save') }}" class="hb-inline hb-new">{{ hidden("kategorie-neu") }}<input class="input" name="name" required maxlength="80" placeholder="Neue Kategorie" aria-label="Neue Kategorie"><select class="select" name="kind" aria-label="Art">{% for key, label in data.kinds %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select><button class="btn">Anlegen</button></form>
-    {% if data.categories %}<form method="post" action="{{ url_for('neu_household_save') }}">{{ hidden("arten") }}<div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kategorie</th><th scope="col">Art</th></tr></thead><tbody>
+    <div class="section-head"><h2 class="section-title">Kategorien</h2><form method="post" action="{{ url_for('household_save') }}">{{ hidden("kategorien-anlegen") }}<button class="btn">Übliche Kategorien ergänzen</button></form></div>
+    <form method="post" action="{{ url_for('household_save') }}" class="hb-inline hb-new">{{ hidden("kategorie-neu") }}<input class="input" name="name" required maxlength="80" placeholder="Neue Kategorie" aria-label="Neue Kategorie"><select class="select" name="kind" aria-label="Art">{% for key, label in data.kinds %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select><button class="btn">Anlegen</button></form>
+    {% if data.categories %}<form method="post" action="{{ url_for('household_save') }}">{{ hidden("arten") }}<div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Kategorie</th><th scope="col">Art</th></tr></thead><tbody>
       {% for item in data.categories %}<tr><td>{{ item.name }}</td><td><select class="select" name="art_{{ item.id }}" aria-label="Art von {{ item.name }}">{% for key, label in data.kinds %}<option value="{{ key }}"{% if key == item.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></td></tr>{% endfor %}</tbody></table></div><p><button class="btn btn-primary">Arten speichern</button></p></form>{% endif %}
     {% endif %}
   </div>

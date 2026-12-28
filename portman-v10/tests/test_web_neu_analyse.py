@@ -348,7 +348,7 @@ class NeuAnalysePageTests(unittest.TestCase):
         self.assertNotIn("Steuern: Analyse in Vorbereitung", taxes)
         self.assertIn('aria-current="page">Steuern</a>', taxes)
         self.assertIn("Noch kein Steuerbezug angelegt", taxes)
-        self.assertIn('href="/tax?year=2026"', taxes)
+        self.assertIn('href="/neu/steuern?ansicht=einstellungen&jahr=2026"', taxes)
 
 
 class NeuAnalyseReturnsTests(NeuAnalysePageTests):
@@ -591,7 +591,7 @@ class NeuAnalyseFeesTests(NeuAnalysePageTests):
 
 
 class NeuAnalyseTaxTests(NeuAnalysePageTests):
-    """Reiter Steuern (Nutzerauftrag 9. Dezember 2026, Stufe 1 und 2): nur Anzeige aus Kern-DTOs."""
+    """Seite „Steuern“ (V10-427) und Analyse-Reiter Steuern: nur Anzeige aus Kern-DTOs."""
 
     def _tax(self, url):
         from portman_v10.application.contracts import (
@@ -641,11 +641,10 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
             html = self._get(url.format(year=year))
         return html, getter, year
 
-    def test_tax_tab_shows_kpis_exemption_months_kinds_forecast_and_checks(self):
-        html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
-        # Erster Aufruf = Seite; der Kern fragt danach je Steuerbezug weitere Jahresübersichten ab.
+    def test_tax_page_shows_kpis_exemption_months_kinds_forecast_and_checks(self):
+        html, getter, year = self._tax("/neu/steuern?jahr={year}")
+        # Erster Aufruf = Übersicht; der Kern fragt danach je Steuerbezug weitere Jahresübersichten ab.
         self.assertEqual(getter.call_args_list[0].args, (year, None))
-        self.assertNotIn("Analyse in Vorbereitung", html)
         kpis = html[html.index('id="an-tax-kpis"'):html.index('id="an-tax-orders-title"')]
         # 100 + 5,50 + 0; Soli unvollständig → Stern; Vorabpauschale getrennt, nicht hinzugezählt.
         self.assertIn("105,50\xa0€", kpis)
@@ -655,16 +654,20 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("15,00\xa0€", kpis)
         self.assertIn("12,50\xa0€", kpis)
         self.assertIn("Werte in USD nicht enthalten", html)
-        self.assertIn('id="an-tax-pots"', html)
-        self.assertIn("Verlust- und Quellensteuertöpfe", html)
-        self.assertIn("Belegter Bankstand", html)
-        orders = html[html.index('id="an-tax-orders"'):html.index('id="an-tax-months-title"')]
+        self.assertIn("1 offener Hinweis im Abgleich mit der Bank", html[html.index('id="tax-points"'):])
+        self.assertIn("600,00\xa0€ frei", html[html.index('id="an-tax-orders-short"'):])
+        pots = self._tax("/neu/steuern?ansicht=toepfe&jahr={year}")[0]
+        self.assertIn('id="an-tax-pots"', pots)
+        self.assertIn("Belegter Bankstand", pots)
+        html = self._tax("/neu/steuern?ansicht=freistellung&jahr={year}")[0]
+        orders = html[html.index('id="an-tax-orders"'):]
         self.assertIn("Bank A", orders)
         self.assertIn("400,00\xa0€ / 1.000,00\xa0€", orders)
         self.assertIn("frei 600,00\xa0€ · 40\xa0% verbraucht", orders)
         self.assertIn('style="width: 40.00%"', orders)
         self.assertIn("laut Bank frei 580,00\xa0€", orders)
         self.assertIn("weicht ab", orders)
+        html = self._tax("/neu/steuern?ansicht=belege&jahr={year}")[0]
         chart = html[html.index('id="an-tax-chart"'):html.index('id="an-tax-months"')]
         # Seit 11.12.2026 (1f489ad): Balken enthält KiSt, die Beschriftung nennt nur KapESt und Soli.
         self.assertIn("<title>Mär: KapESt 120,00 € · Soli 5,50 €</title>", chart)
@@ -678,7 +681,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("Fonds 1 · Bank A", table, "Steuermitteilung nennt das Bankinstitut (20.12.2026)")
         # Seit 1f489ad: KiSt je Mitteilung nicht mehr einzeln gezeigt, daher auch kein Hinweis „abgeleitet“ zur KiSt.
         self.assertNotIn("abgeleitet", table)
-        kinds = html[html.index('id="an-tax-kinds"'):html.index('id="an-tax-forecast-title"')]
+        kinds = html[html.index('id="an-tax-kinds"'):html.index('id="an-tax-instruments-title"')]
         for label in ("Kapitalertragsteuer", "Solidaritätszuschlag", "Kirchensteuer", "Kapitalertragsteuer auf Vorabpauschale",
                       "Anrechenbare ausländische Quellensteuer"):
             self.assertIn(label, kinds)
@@ -691,8 +694,9 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         self.assertIn("12,50\xa0€", instruments)
         self.assertIn("0,50\xa0€", instruments)
         self.assertIn(f'href="/neu/wertpapier/{self.instruments[1].instrument_id}"', instruments)
-        forecast = html[html.index('id="an-tax-forecast"'):html.index('id="an-tax-checks-title"')]
-        self.assertIn(f"Vorabpauschale im Januar {year + 1}", html)
+        advance = self._tax("/neu/steuern?ansicht=vorab&jahr={year}")[0]
+        forecast = advance[advance.index('id="an-tax-forecast"'):advance.index('id="advance-tax-checks"')]
+        self.assertIn(f"Prognose für Januar {year + 1}", advance)
         self.assertIn("700,00\xa0€", forecast)
         self.assertIn("höchstens 800,00\xa0€", forecast)
         self.assertIn("26,38\xa0€", forecast)
@@ -702,21 +706,36 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         checks = html[html.index('id="an-tax-checks-title"'):html.index('id="an-tax-note"')]
         self.assertIn("2 Stände laut Bank geprüft (Jahresstände und Quellensteuertopf) · 1 Hinweis offen", checks)
         self.assertIn("Jahresstand ohne passenden Beleg", checks)
-        self.assertIn('id="an-subject"', html)
-        self.assertNotIn('id="an-depot"', html)
+        self.assertIn('id="tax-subject"', html)
         self.assertIn(f"‹ {year - 1}", html)
 
-    def test_tax_tab_filters_by_tax_subject(self):
-        html, getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30&subject=unbekannt")
+    def test_analysis_tab_is_a_short_overview_with_preview(self):
+        """V10-427: Reiter Steuern zeigt Übersicht und Vorschau; Tabellen und Eingaben stehen auf der Seite „Steuern“."""
+        html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+        self.assertIn("105,50\xa0€", html[html.index('id="an-tax-kpis"'):])
+        self.assertIn('id="an-tax-orders-short"', html)
+        self.assertIn('id="an-tax-preview-kpis"', html)
+        self.assertIn('id="an-forecast-taxes"', html)
+        self.assertIn(f'id="an-tax-page" href="/neu/steuern?jahr={year}"', html)
+        for detail in ('id="an-tax-months"', 'id="an-tax-kinds"', 'id="an-tax-checks"', 'id="an-tax-untaxed"', "exemption-order-form"):
+            self.assertNotIn(detail, html)
+        filtered = self._get(f"/neu/analyse?tab=steuern&date={year}-06-30&depot={self.depot.account_id}")
+        self.assertIn("Steuerbezug Bank A · Inhaber 1, zu dem das gewählte Depot gehört.", filtered)
+        income = self._get(f"/neu/analyse?tab=vorschau&date={year}-06-30")
+        self.assertIn('id="an-forecast-months"', income)
+        self.assertNotIn('id="an-forecast-taxes"', income)
+
+    def test_tax_page_filters_by_tax_subject(self):
+        html, getter, year = self._tax("/neu/steuern?ansicht=belege&jahr={year}&subject=unbekannt")
         self.assertEqual(getter.call_args_list[0].args, (year, None), "unbekannter Steuerbezug → alle Banken")
         with patch.object(ImportWorkflow, "get_tax_year_overview", wraps=self.workflow.get_tax_year_overview) as getter:
-            filtered = self._get(f"/neu/analyse?tab=steuern&date={year}-06-30&subject={self.subject_id}")
+            filtered = self._get(f"/neu/steuern?ansicht=belege&jahr={year}&subject={self.subject_id}")
         self.assertEqual(getter.call_args_list[0].args, (year, self.subject_id))
         self.assertIn(f'value="{self.subject_id}" selected', filtered)
 
-    def test_tax_tab_shows_portman_only_sums_without_bank_certificate(self):
+    def test_tax_page_shows_portman_only_sums_without_bank_certificate(self):
         """Jahressummen je Bank und Jahr (20.12.2026): ohne Bescheinigung nur die selbst berechnete Spalte „Portman“."""
-        html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+        html, _getter, year = self._tax("/neu/steuern?ansicht=belege&jahr={year}")
         section = html[html.index('id="an-tax-banksums-section"'):]
         section = section[:section.index("</details>")]
         self.assertIn("Jahressummen laut Bank und Portman", section)
@@ -729,7 +748,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
         kapest = card[card.index("<td>Kapitalertragsteuer"):]
         self.assertIn("112,50", kapest[:kapest.index("</tr>")], "Abrechnungen und Vorabpauschalen")
 
-    def test_tax_tab_marks_loss_pot_timing_offset_with_adjustment_document(self):
+    def test_tax_page_marks_loss_pot_timing_offset_with_adjustment_document(self):
         """V10-339 in /neu: Verlust am Stichtag, Verrechnung erst durch den späteren Steuerausgleich der Bank."""
         from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment
 
@@ -745,7 +764,7 @@ class NeuAnalyseTaxTests(NeuAnalysePageTests):
                                   before=ExactValue("40"), evidence_status="Bankausgleich belegt"),
             ))
         with patch("portman_v10.application.loss_pot_reconciliation.review_loss_pot_history", return_value=(review,)):
-            html, _getter, year = self._tax("/neu/analyse?tab=steuern&date={year}-06-30")
+            html, _getter, year = self._tax("/neu/steuern?ansicht=toepfe&jahr={year}")
         history = html[html.index("Belegte Bankstände und Abgleichsverlauf"):html.index("</details>", html.index("Belegte Bankstände"))]
         self.assertIn("Abgleichsverlauf · 1 Zeitversatz</summary>", history)
         offset_row = history[history.index(f"<td>31. März {year}</td>"):history.index(f"<td>1. April {year}</td>")]

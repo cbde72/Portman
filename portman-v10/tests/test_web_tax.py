@@ -31,8 +31,8 @@ class WebTaxTests(unittest.TestCase):
         self.workflow = ImportWorkflow(self.store, data_dir)
         self.addCleanup(self.workflow.close)
         self.client = create_app(self.workflow, profile="test-web").test_client()
-        self.token = re.search(r'name="_csrf_token" value="([^"]+)"', self._get("/tax")).group(1)
-        self.headers = {"Origin": BASE_URL, "Referer": f"{BASE_URL}/tax"}
+        self.token = re.search(r'name="_csrf_token" value="([^"]+)"', self._get("/neu/steuern?ansicht=einstellungen")).group(1)
+        self.headers = {"Origin": BASE_URL, "Referer": f"{BASE_URL}/neu/steuern"}
 
     def _get(self, path, status=200):
         response = self.client.get(path, base_url=BASE_URL)
@@ -58,28 +58,29 @@ class WebTaxTests(unittest.TestCase):
                             ExactValue("0"), "adjustment", current=zero, calculated_at_reference=zero, difference=zero,
                             current_date=date(2025, 12, 31), comparisons=(gap, settled))
         with patch("portman_v10.application.loss_pot_reconciliation.review_loss_pot_history", return_value=(row,)):
-            html = self._get("/tax?year=2025")
-        self.assertIn("<strong>Zeitversatz</strong> (-20.00 EUR)", html)
-        self.assertIn('href="/documents/adjustment">Steuerausgleich vom 03.11.2025</a>', html)
+            html = self._get("/neu/steuern?ansicht=toepfe&jahr=2025")
+        self.assertIn("<strong>Zeitversatz</strong> (−20,00\xa0€)", html)
+        self.assertIn('href="/documents/adjustment">Steuerausgleich vom 3. November 2025</a>', html)
 
     def test_create_subject_and_order_then_change_with_revision(self):
-        html = self._get("/tax")
-        self.assertIn('href="/tax"', html, "Navigation")
-        self.assertIn("Noch keine Steuerbezüge", html)
+        html = self._get("/neu/steuern")
+        self.assertIn('href="/neu/steuern"', html, "Navigation")
+        self.assertIn("Noch kein Steuerbezug angelegt", html)
         subject = self._subject()
         self.assertEqual(subject.account_ids, tuple(sorted((self.giro.account_id, self.depot.account_id))))
 
-        page = f"/tax/{subject.tax_subject_id}?year=2026"
+        page = "/neu/steuern?ansicht=freistellung&jahr=2026"
         detail = self._get(page)
-        self.assertIn('id="tax-order">kein Auftrag', detail)
+        self.assertIn("/ kein Auftrag", detail)
         self.assertIn('name="valid_from" type="date" required value="2026-01-01"', detail)
         saved = self._post(f"/tax/{subject.tax_subject_id}/order",
                            {"tax_year": "2026", "valid_from": "2026-01-01", "valid_to": "", "amount": "1000,00", "expected_revision": ""})
         self.assertEqual(saved.status_code, 303)
-        self.assertIn("year=2026", saved.headers["Location"])
-        detail = self._get(page)
-        self.assertIn('id="tax-order">1000 EUR', detail)  # Kern speichert kanonisch
-        self.assertIn("gültig 2026-01-01 bis offen · Revision 1", detail)
+        self.assertIn("jahr=2026", saved.headers["Location"])
+        detail = self._get(saved.headers["Location"])
+        self.assertIn("Freistellungsauftrag gespeichert.", detail)
+        self.assertIn("/ 1.000,00\xa0€", detail)
+        self.assertIn('name="expected_revision" value="1"', detail)
 
         changed = self._post(f"/tax/{subject.tax_subject_id}/order",
                              {"tax_year": "2026", "valid_from": "2026-01-01", "amount": "801", "expected_revision": "1"})
@@ -87,15 +88,16 @@ class WebTaxTests(unittest.TestCase):
         stale = self._post(f"/tax/{subject.tax_subject_id}/order",
                            {"tax_year": "2026", "valid_from": "2026-01-01", "amount": "500", "expected_revision": "1"})
         self.assertEqual(stale.status_code, 409)
-        self.assertIn("inzwischen geändert", stale.get_data(as_text=True))
+        rejected = unescape(stale.get_data(as_text=True))
+        self.assertIn("inzwischen geändert", rejected)
+        self.assertIn('required value="500"', rejected, "eingegebener Betrag bleibt stehen")
         summary = self.workflow.get_tax_summary(subject.tax_subject_id, 2026)
         self.assertEqual((summary.order.amount.text, summary.order.revision), ("801", 2))
 
-        listing = self._get("/tax?year=2026")
-        row = listing[listing.index(f'id="tax-{subject.tax_subject_id}"'):listing.index("</tr>", listing.index(f'id="tax-{subject.tax_subject_id}"'))]
-        self.assertIn("801 EUR", row)
-        self.assertIn("Giro comdirect", row)
-        self.assertIn("Depot comdirect", row)
+        self.assertIn("/ 801,00\xa0€", self._get(page))
+        settings = self._get("/neu/steuern?ansicht=einstellungen")
+        self.assertIn("Test Person · Giro comdirect, Depot comdirect" if self.giro.account_id < self.depot.account_id
+                      else "Test Person · Depot comdirect, Giro comdirect", settings)
 
     def test_loss_pot_setting_is_saved_per_institution_with_revision(self):
         default = self.workflow.get_tax_institution_setting("comdirect")
@@ -103,7 +105,7 @@ class WebTaxTests(unittest.TestCase):
         response = self._post("/tax/loss-pot-setting", {"institution": "comdirect", "track_loss_pots": "0",
                                                          "expected_revision": "0", "year": "2025"})
         self.assertEqual(response.status_code, 303)
-        self.assertIn("saved=loss-pots", response.headers["Location"])
+        self.assertIn("Verlusttöpfe comdirect gespeichert.", self._get(response.headers["Location"]))
         saved = self.workflow.get_tax_institution_setting("COMDIRECT")
         self.assertEqual((saved.institution, saved.track_loss_pots, saved.revision), ("comdirect", False, 1))
         stale = self._post("/tax/loss-pot-setting", {"institution": "comdirect", "track_loss_pots": "1",
@@ -111,7 +113,7 @@ class WebTaxTests(unittest.TestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertFalse(self.workflow.get_tax_institution_setting("comdirect").track_loss_pots)
         self.store.save_account(AccountInput("ING Giro", "cash", "checking", "ING", "EUR"), None)
-        page = self._get("/tax?year=2025")
+        page = self._get("/neu/steuern?ansicht=einstellungen&jahr=2025")
         self.assertIn('id="loss-pot-settings"', page)
         self.assertIn('value="0" selected', page)
         self.assertIn('value="1" selected', page)
@@ -134,7 +136,9 @@ class WebTaxTests(unittest.TestCase):
     def test_subject_needs_account_and_edit_checks_revision(self):
         empty = self._post("/tax", {"bank_owner_context": "Bank", "owner_label": "X"})
         self.assertEqual(empty.status_code, 400)
-        self.assertIn("mindestens ein Konto", empty.get_data(as_text=True))
+        rejected = unescape(empty.get_data(as_text=True))
+        self.assertIn("mindestens ein Konto", rejected)
+        self.assertIn('required maxlength="200" value="Bank"', rejected, "Eingabe bleibt stehen")
         self.assertEqual(self.workflow.list_tax_subjects().items, ())
 
         subject = self._subject()
@@ -156,16 +160,15 @@ class WebTaxTests(unittest.TestCase):
              TaxConsumption(None, "cumulative", date(2026, 6, 30), ("doc-b",), "unknown")),
             None, None, date(2026, 6, 30), "unknown", 7)
         with patch.object(SQLiteStore, "get_tax_summary", return_value=summary):
-            detail = self._get(f"/tax/{subject.tax_subject_id}?year=2026")
-        self.assertIn('id="tax-used">Unbekannt<', detail)
-        self.assertIn('id="tax-available">Unbekannt<', detail)
-        self.assertIn('id="tax-source">2026-06-30', detail)
-        table = detail[detail.index('id="tax-consumptions"'):detail.index("</table>", detail.index('id="tax-consumptions"'))]
-        self.assertIn("Einzelverbrauch", table)
-        self.assertIn("120.50 EUR", table)
-        self.assertIn("kumulierter Stand", table)
-        self.assertIn('href="/documents/doc-b"', table)
-        self.assertNotIn("0 EUR", table.replace("120.50 EUR", ""))
+            detail = self._get("/neu/steuern?ansicht=freistellung&jahr=2026")
+        orders = detail[detail.index('id="an-tax-orders"'):]
+        self.assertIn("frei: unbekannt", orders)
+        self.assertIn("Beleg bis 30. Juni 2026", orders)
+        self.assertIn("2 Verbrauchsmitteilungen der Bank", orders)
+        self.assertRegex(orders, "02.03.2026</td><td>Einzelverbrauch</td><td class=\"num\">120,50\xa0€")
+        self.assertIn("30.06.2026</td><td>kumulierter Stand", orders)
+        self.assertIn('href="/documents/doc-b"', orders)
+        self.assertNotRegex(orders[:orders.index("</details>")], ">0,00", "unbekannt ist nicht null")
 
     def test_tax_year_overview_shows_core_totals_notices_and_advance_tax(self):
         """V10-129: Jahressummen, Einzelmitteilungen und Vorabpauschalen nur aus get_tax_year_overview; unbekannt bleibt sichtbar."""
@@ -189,27 +192,23 @@ class WebTaxTests(unittest.TestCase):
             )),
         ), False, 3)
         with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
-            html = self._get("/tax?year=2026")
-        section = html[html.index('id="tax-year-overview"'):html.index("</section>")]
-        self.assertIn("Steuerübersicht 2026", section)
-        self.assertIn("Kapitalertragsteuer", section)
-        self.assertIn("4.82 EUR", section)
-        self.assertIn("unvollständig", section)
-        missing = section[section.index('id="tax-missing-details"'):]
+            html = self._get("/neu/steuern?ansicht=belege&jahr=2026")
+        totals = html[html.index('id="tax-totals-section"'):html.index('id="tax-notices-section"')]
+        self.assertIn("Kapitalertragsteuer", totals)
+        self.assertIn("4,82\xa0€", totals)
+        self.assertIn("unvollständig", totals)
+        missing = totals[totals.index('id="tax-missing-details"'):]
         self.assertIn("In Anspruch genommener Freistellungsauftrag", missing[:400], "durchgehend unbekannt: als Hinweis")
-        # Nutzerauftrag 20.11.2026: Mitteilungen im aufklappbaren Monat (Zuflussmonat), standardmäßig zu.
-        self.assertIn('<details class="tax-month" id="tax-month-2">', section)
-        self.assertNotIn("Einzelne Steuermitteilungen", section)
-        notices = section[section.index('id="tax-notices-2"'):]
+        notices = html[html.index('id="tax-notices"'):html.index('id="tax-advance-section"')]
         self.assertIn("/transactions/event-1", notices)
-        self.assertIn("3.82 EUR", notices)
+        self.assertIn("3,82\xa0€", notices)
         self.assertIn("unbekannt", notices)
-        advance = section[section.index('id="tax-advance"'):]
+        advance = html[html.index('id="tax-advance"'):]
         self.assertIn("Depot comdirect", advance)
-        self.assertIn("37.75 EUR", advance)
+        self.assertIn("37,75\xa0€", advance)
 
-    def test_overview_per_subject_is_collapsed_and_unassigned_accounts_are_named(self):
-        """Nutzerauftrag 20.11.2026: Freistellung je Bank/Steuerbezug eingeklappt; Konten ohne Bezug als Hinweis; KiSt-Einstellung."""
+    def test_unassigned_accounts_are_named_and_church_tax_is_shown(self):
+        """Nutzerauftrag 20.11.2026: Konten ohne Bezug stehen unter „Offene Punkte“; Kirchensteuer in den Einstellungen."""
         from portman_v10.application.contracts import TaxComponentValue, TaxNoticeEntry, TaxYearOverview
 
         ing = self.store.save_account(AccountInput("Depot ING", "position", "depot", "ING"), None)
@@ -222,14 +221,13 @@ class WebTaxTests(unittest.TestCase):
             TaxComponentValue("tax", "CAPITAL_GAINS_TAX", "EUR", ExactValue("0")),))
         overview = TaxYearOverview(2026, None, (), (notice,), (), False, 3)
         with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
-            html = self._get("/tax?year=2026")
-        self.assertIn(f'<details class="section-fold tax-subject-fold" id="tax-fold-{subject.tax_subject_id}">', html)
-        self.assertIn("keine KiSt", html)
-        self.assertIn('<details class="section-fold" id="tax-fold-all">', html)
-        self.assertIn("ohne Steuerbezug: Depot ING", html)
-        self.assertLess(html.index('id="tax-subject-list"'), html.index('id="tax-fold-all"'), "Aufträge zuerst")
-        detail = self._get(f"/tax/{subject.tax_subject_id}?year=2026")
-        self.assertIn('name="no_church_tax" value="1" checked', detail)
+            html = self._get("/neu/steuern?jahr=2026")
+        points = html[html.index('id="tax-points"'):]
+        self.assertIn("ohne Steuerbezug: Depot ING", points)
+        self.assertIn("ansicht=einstellungen", points)
+        settings = self._get("/neu/steuern?ansicht=einstellungen")
+        self.assertIn("keine Kirchensteuer", settings)
+        self.assertIn('name="no_church_tax" value="1" checked', settings)
 
     def test_tax_year_overview_shows_core_month_totals(self):
         """Monatsansicht: Zeile je Monat aus TaxYearOverview.months; unbekannt/unvollständig sichtbar markiert, nie 0."""
@@ -242,27 +240,54 @@ class WebTaxTests(unittest.TestCase):
             TaxMonthTotal(5, (TaxComponentTotal("other", "gross_income", "EUR", ExactValue("8"), 2, "incomplete"),)),
         ))
         with patch.object(self.workflow, "get_tax_year_overview", return_value=overview):
-            html = self._get("/tax?year=2026")
-        months = html[html.index('id="tax-months"'):]
-        months = months[:months.index("Monat des Zuflusses")]
-        self.assertIn("Ertrag brutto", months)
-        march = months[months.index("März"):months.index("Mai")]
-        self.assertIn("3.82 EUR", march)
-        self.assertIn('<span class="check-point">unbekannt</span>', march)
-        self.assertIn("8 EUR (unvollständig)", months[months.index("Mai"):])
-        self.assertNotIn("Januar", months, "nur Monate mit Belegen")
+            html = self._get("/neu/steuern?ansicht=belege&jahr=2026")
+        table = html[html.index('id="an-tax-months"'):html.index('id="an-tax-kinds-section"')]
+        march = table[table.index(">März<"):table.index(">Mai<")]
+        self.assertIn("3,82\xa0€", march)
+        self.assertIn("unbekannt", march)
+        may = table[table.index(">Mai<"):]
+        self.assertIn("8,00\xa0€", may)
+        self.assertIn("unvollständig", may)
+        self.assertNotIn(">Januar<", table, "nur Monate mit Belegen")
 
-    def test_tax_year_overview_says_when_nothing_is_documented(self):
-        html = self._get("/tax?year=2026")
-        self.assertIn('id="tax-year-empty"', html)
+    def test_every_view_works_without_documents(self):
+        """Leeres Profil und angelegter Steuerbezug: jeder Bereich baut sich auf, Kennungen bleiben eindeutig."""
+        for prepared in (False, True):
+            if prepared:
+                self._subject()
+            for view in ("uebersicht", "freistellung", "toepfe", "vorab", "belege", "einstellungen", "unbekannt"):
+                for year in (2020, date.today().year, date.today().year + 1):
+                    with self.subTest(view=view, year=year, prepared=prepared):
+                        html = self._get(f"/neu/steuern?ansicht={view}&jahr={year}")
+                        self.assertNotIn('role="alert"', html)
+                        self.assertEqual(html.count('aria-current="page">' + {"freistellung": "Freistellung", "toepfe": "Verlusttöpfe",
+                                                                              "vorab": "Vorabpauschale", "belege": "Belege & Abgleich",
+                                                                              "einstellungen": "Einstellungen"}.get(view, "Übersicht")), 1)
+                        ids = re.findall(r'\sid="([^"]+)"', html)
+                        self.assertEqual(len(ids), len(set(ids)))
+        self.assertIn("Keine einbehaltenen Steuern belegt", self._get("/neu/steuern?ansicht=belege&jahr=2020"))
 
-    def test_year_navigation_and_unknown_subject(self):
+    def test_year_navigation_and_former_addresses(self):
         subject = self._subject()
-        detail = self._get(f"/tax/{subject.tax_subject_id}?year=2025")
-        self.assertIn(f'href="/tax/{subject.tax_subject_id}?year=2024"', detail)
-        self.assertIn(f'href="/tax/{subject.tax_subject_id}?year=2026"', detail)
-        self.assertIn("Freistellungsaufträge 2026", self._get("/tax?year=abc").replace(str(date.today().year), "2026"))
+        key = subject.tax_subject_id
+        page = self._get(f"/neu/steuern?ansicht=belege&jahr=2025&subject={key}")
+        self.assertIn(f'href="/neu/steuern?ansicht=belege&jahr=2024&subject={key}"', page)
+        self.assertIn(f'href="/neu/steuern?ansicht=belege&jahr=2026&subject={key}"', page)
+        self.assertIn(f'value="{key}" selected', page)
+        self.assertIn(f"Steuern {date.today().year}", self._get("/neu/steuern?jahr=abc"))
+        for old, new in (("/tax", "/neu/steuern"), ("/tax?year=2025", "/neu/steuern?jahr=2025"),
+                         (f"/tax/{key}?year=2025", f"/neu/steuern?ansicht=freistellung&jahr=2025&subject={key}"),
+                         (f"/neu/analyse?tab=steuern&date=31.12.2025&subject={key}", f"/neu/steuern?ansicht=belege&jahr=2025&subject={key}"),
+                         ("/neu/ueberblick?ansicht=freistellung", "/neu/steuern?ansicht=freistellung")):
+            with self.subTest(old=old):
+                response = self.client.get(old, base_url=BASE_URL)
+                self.assertEqual((response.status_code, response.headers["Location"]), (302, new))
         self._get("/tax/unbekannt", status=404)
+
+    def test_open_points_name_missing_order_only_from_this_year(self):
+        self._subject()
+        self.assertIn("Kein Freistellungsauftrag", self._get("/neu/steuern"))
+        self.assertNotIn("Kein Freistellungsauftrag", self._get("/neu/steuern?jahr=2020"))
 
     def test_writes_require_session_token(self):
         response = self.client.post("/tax", base_url=BASE_URL, headers=self.headers,

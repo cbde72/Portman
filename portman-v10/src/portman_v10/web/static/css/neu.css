@@ -360,27 +360,6 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 .toast { position: fixed; left: 50%; bottom: 44px; z-index: 70; transform: translateX(-50%); padding: 9px 16px; border-radius: 9px; background: var(--text); color: var(--bg); font-size: var(--type-2); opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.is-on { opacity: 1; }
 
-/* Banken (7. Dezember 2026): je Bank eine aufklappbare Zeile, unten Gesamtvermögen und Cash */
-.banks-view { grid-template-rows: auto auto minmax(0, 1fr) auto; }
-.banks-view.htmx-request .banks-area { opacity: .55; }
-.bank { background: var(--surface); border-bottom: 1px solid var(--border); }
-.bank-head { list-style: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
-.bank-head::-webkit-details-marker { display: none; }
-.bank-head:hover { background: color-mix(in srgb, var(--surface-2) 70%, transparent); }
-.bank-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.bank-chevron { display: grid; place-items: center; color: var(--text-3); transition: transform .15s; }
-.bank[open] > .bank-head .bank-chevron { transform: rotate(90deg); }
-.bank[open] > .bank-head { box-shadow: inset 3px 0 var(--accent); }
-.bank-name { font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.bank-total { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-weight: 600; font-size: var(--type-4); }
-.bank-amount { display: block; text-align: right; }
-.bank-accounts { border-top: 1px solid var(--border); }
-.bank-accounts th:first-child { padding-left: 62px !important; font-weight: 500; }
-.bank-accounts th a { color: var(--text); }
-.bank-accounts .row > * { background: var(--bg); }
-.banks-sum { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 28px; padding: 12px 20px; background: var(--surface); border-top: 2px solid var(--border); }
-.banks-sum dd { align-items: flex-start; }
-
 /* Schmale Fenster */
 @media (max-width: 1180px) {
   .pane { width: 360px; }
@@ -1202,7 +1181,7 @@ dialog.fill-dialog::backdrop { background: rgb(0 0 0 / .35); }
 .corr-n3 { background: color-mix(in srgb, var(--warn) 32%, var(--surface)); } .corr-n4 { background: color-mix(in srgb, var(--warn) 46%, var(--surface)); }
 .corr-details { margin: 14px 0; } .corr-details > summary { cursor: pointer; font-weight: 600; margin-bottom: 10px; }
 .sale-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 14px; scroll-margin-top: 16px; } .sale-form .select { max-width: min(420px, 80vw); }
-.lot-list { display: grid; gap: 8px; }
+.lot-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .lot-card { padding: 0; } .lot-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 11px 16px; cursor: pointer; list-style: none; }
 .lot-card > summary::-webkit-details-marker { display: none; } .lot-card > summary::before { content: "›"; color: var(--text-2); } .lot-card[open] > summary::before { content: "⌄"; }
 .lot-name { flex: 1 1 220px; display: grid; gap: 2px; } .lot-value { display: grid; justify-items: end; min-width: 120px; font-variant-numeric: tabular-nums; }
@@ -1386,7 +1365,8 @@ html:not(.js) .import-view .js-only { display: none; }
 .scheme-table .scheme-level-1 th[scope="row"] { padding-left: 32px; } .scheme-table .scheme-level-2 th[scope="row"] { padding-left: 52px; }
 .scheme-table .scheme-level-3 th[scope="row"] { padding-left: 72px; }
 .scheme-toggle { border: 0; background: none; color: inherit; font: inherit; font-size: 16px; line-height: 1; min-width: 24px; cursor: pointer; padding: 4px; } .scheme-toggle::before { content: "▾"; } .scheme-toggle[aria-expanded="false"]::before { content: "▸"; }
-.scheme-fold > summary { cursor: pointer; } .scheme-fold > summary h3 { display: inline; }
+.scheme-fold { margin: 14px 0; scroll-margin-top: 72px; } .scheme-fold[open] > summary { margin-bottom: 8px; } #an-money .fee-table-wrap { margin-top: 12px; }
+.scheme-fold > summary { cursor: pointer; } #an-target-summary .kpi { white-space: normal; } #an-target-summary .sub { display: block; font-size: var(--type-2); color: var(--text-2); } .scheme-fold > summary h3 { display: inline; }
 .scheme-part { display: flex; align-items: center; gap: 6px; margin: 4px 0; } .scheme-part select { max-width: 320px; }
 /* Server-Abgleich (V10-404) */
 .sync-card { padding: 16px; margin-top: 16px; }
@@ -1449,10 +1429,32 @@ html:not(.js) .import-view .js-only { display: none; }
 .db-day small { display: block; color: var(--text-3); }
 .db-day .tone-positive { color: var(--pos); } .db-day .tone-negative { color: var(--neg); }
 
-/* Banken am Handy: Konto und Art links, Bestand rechts (V10-409) */
-@media (max-width: 760px) {
-  .holdings.bank-accounts tbody tr.row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
-  .bank-accounts td::before { display: none !important; }
-  .bank-accounts td[data-label="Art"] { grid-area: 2 / 1; padding-left: 62px !important; color: var(--text-3); font-size: var(--type-2); }
-  .bank-accounts td[data-label="Bestand"] { grid-area: 1 / 2 / span 2; align-self: center; }
-}
+/* Jahresvorschau (Reiter Vorschau und Steuern) */
+.forecast-view .table-wrap {overflow-x:auto;margin-bottom:1.2rem}
+.forecast-view table {width:100%;border-collapse:collapse}
+.forecast-view th,.forecast-view td {padding:.65rem .85rem;text-align:center;vertical-align:middle;border:1px solid var(--border)}
+.forecast-view td.num {white-space:nowrap}
+.forecast-view .an-forecast-explanation {padding:1rem;margin-top:1rem}
+.forecast-view .kpis {display:grid;align-items:stretch;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;padding:1rem}
+.forecast-view .kpi {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.45rem;min-height:112px;padding:1rem .75rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);text-align:center;white-space:normal}
+.forecast-view .kpi dt {color:var(--text-2);font-size:var(--type-2);font-weight:600;line-height:1.35}
+.forecast-view .kpi dd {margin:0;font-size:var(--type-4);font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums}
+.forecast-view .kpi dd small {display:block;margin-top:.25rem;color:var(--text-2);font-size:var(--type-1);font-weight:500}
+.forecast-view .kpi dd > span[title="Unbekannt"] {color:var(--text-3)}
+@media (max-width: 1000px) { .forecast-view .kpis {grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width: 560px) { .forecast-view .kpis {grid-template-columns:1fr;padding:.75rem} }
+
+/* Seite Steuern (V10-427) */
+.tax-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; }
+.tax-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; } .tax-filter .seg-toggle { margin: 0; } .tax-filter .select { max-width: min(320px, 80vw); }
+.tax-view .section-title { margin-top: 24px; } .tax-view .analysis-body > .section-title:first-child { margin-top: 0; } .tax-view .notice { margin: 0 0 14px; }
+.tax-grid { margin-bottom: 16px; } .tax-grid .everyday-lines dt { min-width: 0; overflow-wrap: anywhere; } .tax-grid .note { margin: 10px 0 0; }
+.tax-view .goal-form { margin: 10px 0 0; } .tax-orders .goal-form { padding: 12px 0; }
+.tax-view h4, .forecast-view h4 { margin: 16px 0 8px; font-size: var(--type-3); } .tax-section > summary h4 { display: inline; margin: 0; }
+.tax-accounts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 6px 16px; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.goal-form .check { display: flex; align-items: center; gap: 8px; color: var(--text); } .goal-form .tax-wide { grid-column: 1 / -1; }
+.tax-institutions { padding: 12px 16px; } .tax-institutions .sale-form { margin: 0; padding: 6px 0; } .tax-institutions label { display: flex; align-items: center; gap: 10px; } .tax-institutions label > span { width: 180px; }
+.tax-view .tax-banksums { overflow-x: auto; }
+@media (max-width: 640px) { .tax-institutions label { flex-wrap: wrap; min-width: 0; } .tax-institutions label > span { width: 100%; } .tax-institutions .sale-form { align-items: flex-end; } }
+.tax-view .fee-table .sub { white-space: normal; } .tax-view .fee-table tbody th { text-transform: none; letter-spacing: 0; font-size: var(--type-3); color: var(--text); } .tax-view details.tax-section { margin: 14px 0; } .loss-opening-form .input { width: 110px; }
+.tax-view .fee-table-wrap + .fee-table-wrap, .tax-view .return-chart + .fee-table-wrap, .tax-view .tax-fold + .fee-table-wrap, .tax-view .tax-fold > .fee-table-wrap { margin-top: 12px; } .tax-view #an-tax-forecast-details { margin-top: 8px; }

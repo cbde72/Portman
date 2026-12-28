@@ -25,10 +25,10 @@ Umgesetzt in `application/advance_tax.py` (reine Rechenregel, exakte Brüche `Ra
 |---|---|---|
 | Stücke am Jahresende, Erwerbsmonate | Bestandsindex, FIFO-Tranchen mit Anschaffungsdatum | Splits: Kurs und Ausschüttungen je Stück vor dem Split werden auf die Stücke am Jahresende umgerechnet; unbekanntes Verhältnis → unbekannt |
 | Kurs Jahresanfang / Jahresende | dieselbe Kursermittlung wie Kapital/Rendite (Performance-Brücke): Reportkurse, Abrechnungen, lokaler Kurscache | Fremdwährung mit EZB-Referenzkurs des Kurstags (höchstens 7 Tage zurück). Widersprechen sich Kurse am Stichtag, gilt der eindeutige gedruckte Kurs aus dem letzten Depotauszug dieses Depots (Hinweis „laut Depotauszug dieses Depots“); sonst unbekannt |
-| Basiszins | Tabelle je Jahr, gepflegt auf der Steuerseite (Abschnitt „Basiszins der Vorabpauschale“) | im Profil 2023–2026 gepflegt (BMF-Werte); fehlendes Jahr → unbekannt |
+| Basiszins | Tabelle je Jahr, gepflegt auf der Seite „Steuern“ (Reiter „Vorabpauschale“) | im Profil 2023–2026 gepflegt (BMF-Werte); fehlendes Jahr → unbekannt |
 | Ausschüttungen im Jahr | Ertragsbuchungen je Wertpapier und Depot, brutto | ohne Bruttokomponente der eindeutige „Ertrag brutto“ der Steuermitteilung; Wiederanlagen ohne Geldbuchung (Deka-Bericht, FNZ) haben keinen belegten Bruttobetrag → unbekannt |
 | Teilfreistellungsquote | Fondsmerkmal je Wertpapier (`save_fund_characteristic`), vorgeschlagen aus den Belegen, vom Nutzer bestätigt | im Profil für 29 Fonds bestätigt; ohne Bestätigung bleibt der steuerpflichtige Betrag unbekannt |
-| Freistellungsauftrag, Verbrauch | Steuerseite: Aufträge je Steuerjahr und Bank-/Inhaberbezug; Verbrauch = Summe der belegten Einzelverbräuche | ohne Auftrag des Zuflussjahres ist die erwartete Steuer unbekannt |
+| Freistellungsauftrag, Verbrauch | Seite „Steuern“, Reiter „Freistellung“: Aufträge je Steuerjahr und Bank-/Inhaberbezug; Verbrauch = Summe der belegten Einzelverbräuche | ohne Auftrag des Zuflussjahres ist die erwartete Steuer unbekannt |
 | Kirchensteuerpflicht | Steuerbezug („Keine Kirchensteuerpflicht“) | Satz nicht erfasst |
 | Belegte Vorabpauschalen | Steuermitteilungen (`ADVANCE_TAX`) mit Vorabpauschale vor Teilfreistellung, Satz, Bemessungsgrundlage, genutzter Freistellung | Vergleichswert der Rückrechnung |
 
@@ -44,11 +44,12 @@ Umgesetzt in `application/advance_tax.py` (reine Rechenregel, exakte Brüche `Ra
 
 ## Anzeige
 
-- **Bisherige Oberfläche, Seite „Steuern“ (`/tax`):**
-  - je Steuerbezug und Monat die belegten Vorabpauschalen mit Zufluss, Depot, Vorabpauschale, Bemessungsgrundlage vor Verlustverrechnung, genutztem Freistellungsauftrag und steuerpflichtigem Rest;
-  - Abschnitt „Vorabpauschale“ mit **Prognose** des laufenden Jahres (Fonds, Stück gewichtet, Kurs 1.1., letzter Kurs, Teilfreistellung, Obergrenze, Schätzung, steuerpflichtig, Hinweise; je Steuerbezug steuerpflichtig Obergrenze/Schätzung, Freistellung verfügbar, Steuer Obergrenze/Schätzung, Belastung über welches Konto) und **Rückrechnung** belegter Vorabpauschalen (Jahr, Kurs 1.1. und 31.12., Basiszins, berechnet, laut Beleg, Differenz);
-  - Abschnitt „Basiszins der Vorabpauschale“ zum Pflegen der Jahreswerte.
-- **Neue Oberfläche, Portfolioanalyse → Reiter „Steuern“:** Kachel „Steuer auf Vorabpauschalen“, Spalte „KapESt Vorabp.“ in „Steuern nach Monaten“, Aufteilung nach Steuerart (KapESt/Soli/KiSt auf Vorabpauschale), Spalte „Steuer auf Vorabpauschale“ je Wertpapier und die Prognose je Bank (steuerpflichtig geschätzt, Freistellung frei, erwartete Steuer, Abbuchung von).
+- **Seite „Steuern“ (`/neu/steuern`), Reiter „Vorabpauschale“:**
+  - **Prognose** für den nächsten Januar je Bank (steuerpflichtig geschätzt und höchstens, Freistellung frei, erwartete Steuer, Abbuchung von) und je Fonds und Depot (Stück, Kurs 1.1., letzter Kurs, Basiszins, Teilfreistellung, Schätzung, Obergrenze, Hinweise);
+  - **Rückrechnung** belegter Vorabpauschalen (Jahr, Kurs 1.1. und 31.12., Basiszins, berechnet, laut Beleg, Differenz);
+  - **Basiszins** zum Pflegen der Jahreswerte.
+- **Reiter „Belege & Abgleich“:** Spalte „KapESt Vorabp.“ in „Steuern nach Monaten“, Aufteilung nach Steuerart, Spalte „Steuer auf Vorabpauschale“ je Wertpapier und „Belegte Vorabpauschalen“ mit Zufluss, Depot, Bemessungsgrundlage vor Verlustverrechnung, genutztem Freistellungsauftrag und steuerpflichtigem Rest.
+- **Portfolioanalyse → Reiter „Steuern“:** Vorabpauschale im Januar als Teil der Steuervorschau.
 - Die Hintergrundanwendung rechnet die Prognose vor und legt sie in `rechenstand.sqlite` ab ([Hintergrunddienst.md](Hintergrunddienst.md)); bei geänderten Daten oder Kursen wird neu gerechnet.
 
 **Obergrenze** = Basisertrag ohne Deckel und ohne künftige Ausschüttungen (Vorsichtsgröße für den Freistellungsauftrag). **Schätzung** = mit Deckel aus dem letzten bekannten Kurs (Kursdatum sichtbar), „berechnet, nicht belegt“.
@@ -62,5 +63,5 @@ Die Rückrechnung trifft fast alle berechenbaren Belege bis auf Rundung oder mit
 - Kirchensteuersatz je Steuerbezug ist nicht erfasst → erwartete Steuer bei Kirchensteuerpflicht unbekannt.
 - Freistellungsaufträge des Folgejahres (2027) müssen erfasst sein, sonst bleibt die erwartete Steuer unbekannt.
 - Wiederanlagen ohne belegten Bruttobetrag (Deka, FNZ) → Vorabpauschale dieser Fonds unbekannt.
-- Gezahlte Vorabpauschalen mindern einen späteren Veräußerungsgewinn; die Verkaufssimulation unter „Kosten & Steuern“ zieht belegte Beträge je Tranche ab (V10-385). Jahre ohne Beleg werden genannt.
+- Gezahlte Vorabpauschalen mindern einen späteren Veräußerungsgewinn; die Verkaufssimulation unter „Portfolioanalyse → Steuern“ zieht belegte Beträge je Tranche ab (V10-385). Jahre ohne Beleg werden genannt.
 - Nicht Teil: Einkommensteuererklärung, Günstigerprüfung, Verlusttöpfe über die belegten Werte hinaus.

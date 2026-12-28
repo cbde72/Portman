@@ -66,7 +66,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
 
     def month_nav(start: date, today: date, view: str) -> dict:
         def link(count):
-            return url_for("neu_household_page", ansicht=view, monat=f"{core.add_months(start, count):%Y-%m}")
+            return url_for("household_page", ansicht=view, monat=f"{core.add_months(start, count):%Y-%m}")
         return {"title": f"{MONTHS[start.month - 1]} {start.year}", "previous": link(-1), "running": start == core.month_start(today),
                 "next": link(1) if core.add_months(start, 1) <= today else None}
 
@@ -78,10 +78,10 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
         view, chosen = core.month_view(book, start), request.args.get("kategorie", "")
 
         def link(day):
-            return url_for("neu_household_page", monat=f"{day:%Y-%m}")
+            return url_for("household_page", monat=f"{day:%Y-%m}")
         rows = [{"key": row.key, "name": row.name, "kind": row.kind, "amount": cell(row.amount), "count": row.count, "share": percent(row.share),
                  "bar": f"{min(max(row.share, core.ZERO), core.Decimal(100)):.1f}" if row.share is not None else None, "average": cell(rounded(row.average)),
-                 "url": url_for("neu_household_page", monat=f"{start:%Y-%m}", kategorie=row.key) + "#hb-entries", "is_open": row.key == core.OPEN}
+                 "url": url_for("household_page", monat=f"{start:%Y-%m}", kategorie=row.key) + "#hb-entries", "is_open": row.key == core.OPEN}
                 for row in view.rows if row.count or row.amount]
         entries = sorted((entry for entry in book.entries if entry.category == chosen and core.month_start(entry.day) == start),
                          key=lambda entry: (entry.day, entry.event_id), reverse=True) if chosen else []
@@ -166,7 +166,12 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
                 "categories": [{**item, "kind": book.kind(item["id"])} for item in options(book)]}
 
     @app.get("/neu/haushalt")
-    def neu_household_page():
+    def former_household_page():
+        """Adresse bis V10-425; alte Lesezeichen führen in die bisherige Oberfläche."""
+        return redirect(url_for("household_page", **{key: request.args[key] for key in ("ansicht", "monat", "kategorie") if key in request.args}))
+
+    @app.get("/haushalt")
+    def household_page():
         today, view, data, error, book = date.today(), request.args.get("ansicht", "monat"), None, None, None
         if view not in dict(VIEWS):
             view = "monat"
@@ -176,7 +181,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
                     "einstellungen": view_settings}[view](book, today)
         except ApplicationError as failure:
             error = failure.message
-        return render_template("neu/haushalt.html", active="neu_household_page", view=view, views=VIEWS, data=data, error=error,
+        return render_template("neu/haushalt.html", active="household_page", view=view, views=VIEWS, data=data, error=error,
                                setup=book is not None and book.settings.accounts is None, has_categories=bool(book and len(book.categories) > 2),
                                empty=book is not None and not book.entries, foreign=book.foreign if book else 0,
                                data_revision=book.data_revision if book else None, **chrome())
@@ -196,7 +201,7 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
         return render_template("neu/_haushalt_kachel.html", title=f"{MONTHS[today.month - 1]} {today.year}", income=cell(view.totals.income),
                                expense=cell(view.totals.expense), surplus=cell(view.totals.surplus, True), rate=percent(view.totals.rate),
                                planned=len(budgets), over=[row.name for row in budgets if row.state == "ueber"], close=[row.name for row in budgets if row.state == "knapp"],
-                               top=[{"name": row.name, "amount": cell(row.amount), "url": url_for("neu_household_page", kategorie=row.key) + "#hb-entries"} for row in top])
+                               top=[{"name": row.name, "amount": cell(row.amount), "url": url_for("household_page", kategorie=row.key) + "#hb-entries"} for row in top])
 
     def save(section: str) -> str:
         """Führt eine Eingabe aus und liefert die Erfolgsmeldung; Fehler als ValueError oder ApplicationError."""
@@ -251,8 +256,8 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
             return "Buchung zugeordnet."
         abort(400)
 
-    @app.post("/neu/haushalt/speichern")
-    def neu_household_save():
+    @app.post("/haushalt/speichern")
+    def household_save():
         section, problem, message = request.form.get("section", ""), None, None
         try:
             message = save(section)
@@ -265,4 +270,4 @@ def register_household(app, workflow, *, all_pages, euro, number, chrome) -> Non
         if section == "kategorien-anlegen" and not problem:
             view = "zuordnen"
         arguments = {key: value for key in ("monat", "kategorie") if (value := request.form.get(key))}
-        return redirect(url_for("neu_household_page", ansicht=view, **arguments), code=303)
+        return redirect(url_for("household_page", ansicht=view, **arguments), code=303)

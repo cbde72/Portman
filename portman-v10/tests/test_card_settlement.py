@@ -157,7 +157,7 @@ class CardSettlementTests(unittest.TestCase):
         self.assertNotIn(NUMBER, html)
         self.assertIn(url, get(f"/accounts/{self.card}"))
         self.assertNotIn("/neu/kreditkarte/", get(f"/accounts/{self.giro}"))
-        self.assertIn('id="hb-settle"', get("/neu/haushalt"))
+        self.assertIn('id="hb-settle"', get("/haushalt"))
         self.assertEqual(client.get(f"/neu/kreditkarte/{self.giro}", base_url=BASE).status_code, 404)
         revision = self.workflow.get_card_settlement(self.card).data_revision
         self.assertIn('class="alert"', post(url, zahlung="einzug", revision=revision - 1))

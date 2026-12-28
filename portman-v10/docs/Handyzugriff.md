@@ -14,7 +14,7 @@ Empfohlen wird **Tailscale**: ein privates, verschlüsseltes Netz nur zwischen d
 - V10 lehnt jeden anderen Rechnernamen ab (geprüft: Antwort 400).
 - V10 hat **keine Anmeldung**. Wer die Seite erreicht, sieht alles. Der Schutz besteht allein darin, dass sie von außen nicht erreichbar ist.
 
-Die Seiten selbst passen schon: Dashboard, Depotbestand, Portfolioanalyse und Dividenden passen in 390 Pixel Breite (geprüft am 24. Dezember 2026). „Banken“ ist wenige Pixel zu breit.
+Die Seiten selbst passen schon: Dashboard, Depotbestand, Portfolioanalyse und Dividenden passen in 390 Pixel Breite (geprüft am 24. Dezember 2026).
 
 ## Vergleich der Wege
 

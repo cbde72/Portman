@@ -103,7 +103,7 @@ class SchemePageTests(unittest.TestCase):
             return unescape(call().get_data(as_text=True)).replace("\xa0", " ")
 
     def get(self, extra=""):
-        return self.request(lambda: self.client.get(f"/neu/analyse?tab=schema&date={date.today():%d.%m.%Y}{extra}", base_url=BASE_URL))
+        return self.request(lambda: self.client.get(f"/neu/analyse?tab=ziele&date={date.today():%d.%m.%Y}{extra}", base_url=BASE_URL))
 
     def post(self, target, **data):
         self.get()
@@ -117,6 +117,10 @@ class SchemePageTests(unittest.TestCase):
         self.assertIn("900,00 € zugeordnet", text)
         self.assertIn("Noch ohne Baustein: World Gamma (100,00 €)", text)
         self.assertIn("66,7 %", text)
+        summary = text[text.index('id="an-target-summary"'):text.index('id="an-building"')]
+        self.assertIn("noch keine Ziele", summary)
+        self.assertIn("noch keine Regeln", summary)
+        self.assertRegex(summary, r"Emerging|Schwellenländer")
         self.assertIn("600,00 € zugeordnet", self.get("&aktien=0"))
         money = self.get("&neu=1.000")
         self.assertIn('id="an-scheme-money-table"', money)

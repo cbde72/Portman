@@ -178,7 +178,7 @@ class CheckPageTests(unittest.TestCase):
         with patch.object(SQLiteStore, "get_depot_holdings", side_effect=lambda as_of, ids=(), **_kw: DepotHoldings(as_of, 3, self.items)):
             return call()
 
-    def _get(self, url="/neu/analyse?tab=ist", status=200):
+    def _get(self, url="/neu/analyse?tab=ziele", status=200):
         response = self._request(lambda: self.client.get(url, base_url=BASE_URL))
         self.assertEqual(response.status_code, status)
         return unescape(response.get_data(as_text=True))
@@ -228,14 +228,14 @@ class CheckPageTests(unittest.TestCase):
             self.assertIn("Fondsdurchschau nicht verfügbar", self._get("/neu/analyse/ist-stand/durchschau"))
 
     def test_new_money_needs_class_targets(self):
-        self.assertIn("Dafür fehlen die Zielgewichte", self._get("/neu/analyse?tab=ist&neu=500"))
+        self.assertIn("Dafür fehlen die Zielgewichte", self._get("/neu/analyse?tab=ziele&neu=500"))
         self.workflow.save_analysis_settings(AnalysisSettings(targets=(("ETF", D(50)), ("stock", D(50)))))
-        html = self._get("/neu/analyse?tab=ist&neu=1.000")
+        html = self._get("/neu/analyse?tab=ziele&neu=1.000")
         table = html[html.index('id="an-money-table"'):]
         self.assertIn("300,00\xa0€", table)
         self.assertIn("700,00\xa0€", table)
-        self.assertIn("keine gültige Zahl", self._get("/neu/analyse?tab=ist&neu=viel"))
-        self.assertIn("über 0 €", self._get("/neu/analyse?tab=ist&neu=0"))
+        self.assertIn("keine gültige Zahl", self._get("/neu/analyse?tab=ziele&neu=viel"))
+        self.assertIn("über 0 €", self._get("/neu/analyse?tab=ziele&neu=0"))
 
     def test_sale_effect_names_unsafe_lots_and_unknown_securities(self):
         html = self._get(f"/neu/analyse/ist-stand/verkauf?wertpapier={self.share.instrument_id}")

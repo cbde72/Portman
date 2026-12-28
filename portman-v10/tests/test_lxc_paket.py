@@ -277,6 +277,7 @@ class SetupScriptTests(unittest.TestCase):
         def run(phase="bestaetigt", healthy="ja", *arguments):
             with TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
+                (root / "daten").mkdir()
                 for name in keep | old:
                     path = root / "daten" / name
                     if name.endswith(".sqlite"):

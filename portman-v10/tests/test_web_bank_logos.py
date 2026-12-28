@@ -44,7 +44,7 @@ class BankLogoTests(unittest.TestCase):
 
     def test_banks_page_uses_local_address_and_fetches_once(self):
         client = self._client()
-        html = client.get("/neu/banken", base_url=BASE_URL).get_data(as_text=True)
+        html = client.get("/accounts", base_url=BASE_URL).get_data(as_text=True)
         self.assertEqual(html.count('src="/banks/logos/'), 1, "unbekannte Bank behält ihre Initialen")
         self.assertIn('src="/banks/logos/ing"', html)
         self.assertEqual(self.calls, [], "Seitenaufbau selbst ruft nichts ab")
@@ -59,7 +59,7 @@ class BankLogoTests(unittest.TestCase):
         self.assertEqual(self.calls, ["ing"], "nur feste Adressen")
 
     def test_switched_off_logos_are_not_linked(self):
-        html = self._client(enabled=False).get("/neu/banken", base_url=BASE_URL).get_data(as_text=True)
+        html = self._client(enabled=False).get("/accounts", base_url=BASE_URL).get_data(as_text=True)
         self.assertNotIn("/banks/logos/", html)
 
     def test_png_sent_as_text_is_recognised_and_html_is_not(self):

@@ -20,7 +20,7 @@
     {% endfor %}</ul>
     {% elif not data.failed %}<div class="card empty" id="ev-no-hints"><p class="empty-title">Zurzeit ist nichts zu tun.</p></div>{% endif %}
     {% if data.failed %}<p class="alert" role="alert">Nicht prüfbar: {{ data.failed|join(", ") }}.</p>{% endif %}
-    <p class="note">Geprüft werden Laufzeiten (45 Tage im Voraus), Freistellungsaufträge, Zielgewichte, ausgebliebene Dividenden im Vergleich zum Vorjahr und Konten ohne neue Buchungen.{% if not data.targets_set %} Für die Zielgewichte sind noch keine <a href="{{ url_for('neu_analysis_page', tab='rebalancing') }}">Ziele gespeichert</a>.{% endif %}</p>
+    <p class="note">Geprüft werden Laufzeiten (45 Tage im Voraus), Freistellungsaufträge, Zielgewichte, ausgebliebene Dividenden im Vergleich zum Vorjahr und Konten ohne neue Buchungen.{% if not data.targets_set %} Für die Zielgewichte sind noch keine <a href="{{ url_for('neu_analysis_page', tab='ziele') }}#an-classes">Ziele gespeichert</a>.{% endif %}</p>
 
     {% elif view == "monat" and data %}
     <div class="section-head"><h2 class="section-title">{{ data.title }}{% if data.running %} <span class="chip">bis {{ data.until }}</span>{% endif %}</h2>
@@ -49,20 +49,6 @@
         {% else %}<p>Nichts Auffälliges.</p>{% endif %}</section>
     </div>
     <p class="note">Vermögen und Cash nur in Euro, * = einzelne Werte fehlen. Die Veränderung enthält auch Gehalt, Ausgaben und Überträge.</p>
-
-    {% elif view == "freistellung" and data %}
-    <div class="section-head"><h2 class="section-title">Freistellungsaufträge</h2>
-      <form method="post" action="{{ url_for('neu_everyday_save') }}" class="sale-form"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="pauschbetrag">
-        <label>Pauschbetrag <select class="select" name="allowance"><option value="1000"{% if data.allowance == 1000 %} selected{% endif %}>1.000 € (einzeln)</option><option value="2000"{% if data.allowance == 2000 %} selected{% endif %}>2.000 € (zusammen veranlagt)</option></select></label><button class="btn">Speichern</button></form></div>
-    {% if data.exceeded %}<p class="alert" role="alert">Die Aufträge ergeben {{ data.ordered.text }} und liegen damit über dem Pauschbetrag.</p>{% endif %}
-    {% if data.misplaced %}<p class="notice">Bei einer Bank wurde Steuer einbehalten, während bei einer anderen noch Freistellung übrig ist.</p>{% endif %}
-    {% if data.rows %}
-    <div class="card fee-table-wrap"><table class="fee-table" id="ev-exemption"><thead>
-      <tr><th scope="col">Bank</th><th scope="col" class="num">Auftrag {{ data.year }}</th><th scope="col" class="num">Verbraucht</th><th scope="col" class="num">Frei</th><th scope="col" class="num">Steuer {{ data.year }}</th><th scope="col" class="num">Erwartet {{ data.year + 1 }}</th><th scope="col" class="num">Vorschlag {{ data.year + 1 }}</th><th scope="col" class="num">Änderung</th></tr></thead>
-      <tbody>{% for row in data.rows %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.order.text }}</td><td class="num">{{ row.used.text }}</td><td class="num">{{ row.available.text }}</td><td class="num">{{ row.withheld.text }}</td><td class="num">{{ row.need.text }}{% if row.need_partial %}<sup title="Schätzung unvollständig">*</sup>{% endif %}</td><td class="num"><strong>{{ row.suggested.text }}</strong></td><td class="num">{{ amount(row.change) }}</td></tr>{% endfor %}</tbody></table></div>
-    <p>{% if data.exceeded %}Der Vorschlag hält den Pauschbetrag ein. {% elif data.saving %}Der Vorschlag spart {{ data.year + 1 }} geschätzt <strong>{{ data.saving.text }}</strong> Steuern. {% else %}Gegenüber den heutigen Aufträgen ist keine Ersparnis erkennbar. {% endif %}Vom Pauschbetrag bleiben <strong>{{ data.spare.text }}</strong> übrig.</p>
-    <p class="note">Erwartet = steuerpflichtige Dividenden, Zinsen und Vorabpauschalen laut <a href="{{ url_for('neu_analysis_page', tab='vorschau') }}">Vorschau</a>, ohne Verkaufsgewinne. Alle Steuerbezüge zählen zu einem gemeinsamen Pauschbetrag. Zu viel gezahlte Steuer lässt sich auch über die Steuererklärung zurückholen. Aufträge änderst du bei der Bank; hier wird nichts geändert.{% if data.unknown %} Bei {{ data.unknown }} {{ "Bank ist" if data.unknown == 1 else "Banken ist" }} kein Auftrag <a href="{{ url_for('tax_page') }}">eingetragen</a>.{% endif %}</p>
-    {% else %}<div class="card empty"><p class="empty-title">Noch keine Steuerbezüge angelegt</p><p><a href="{{ url_for('tax_page') }}">Steuerbezüge anlegen</a></p></div>{% endif %}
 
     {% elif view == "ziel" and data %}
     <h2 class="section-title">Sparziel</h2>

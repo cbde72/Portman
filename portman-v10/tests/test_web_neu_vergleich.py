@@ -9,6 +9,7 @@ from unittest.mock import patch
 import test_web_neu_analyse as base
 from portman_v10.application.comparison import ComparisonOption, ComparisonOptions, series_from_closes
 from portman_v10.application.contracts import CapitalMonth, PeriodReturn, PortfolioReturns
+from portman_v10.application.portfolio_check import PortfolioCheck
 from portman_v10.application.portfolio_health import (
     AnalysisSettings, NetEfficiencyReport, OpenLot, RebalancingReport, allocation_drift, correlation_report, lot_position, weighted_cost)
 from portman_v10.domain.rational import RationalAmount as R
@@ -124,27 +125,50 @@ class ComparisonPageTests(unittest.TestCase):
         settings = AnalysisSettings((("ETF", Decimal(70)), ("stock", Decimal(30))))
         rows = allocation_drift([("ETF", R(600), R(6, 10)), ("stock", R(400), R(4, 10))], R(1000), settings)
         report = RebalancingReport(settings, R(1000), rows, correlation_report({}, {}, {}, base.DAY), 0, 3)
-        with patch.object(ImportWorkflow, "get_rebalancing", return_value=report):
-            html = self._fetch("/neu/analyse?tab=rebalancing&date=2026-03-31")
-        for text in ("Rebalancing", "60,00", "−10,00", "100,00\xa0€", "Korrelationsmatrix"):
+        check = PortfolioCheck(settings, R(1000), (), rows, None, None, 3)
+        with patch.object(ImportWorkflow, "get_rebalancing", return_value=report), \
+                patch.object(ImportWorkflow, "get_portfolio_check", return_value=check):
+            html = self._fetch("/neu/analyse?tab=ziele&date=2026-03-31")
+            correlation = self._fetch("/neu/analyse?tab=korrelation&date=2026-03-31")
+        for text in ("Rebalancing", "60,00", "−10,00", "100,00\xa0€", "2 außerhalb des Bands", "noch keine Regeln"):
             self.assertIn(text, html)
+        self.assertNotIn("Stressphasen", html)
+        self.assertIn("Anlageklassen und Stressphasen", correlation)
 
-    def test_net_tab_simulates_sale_and_rejects_bad_quantity(self):
+    def test_former_tabs_open_the_matching_section(self):
+        """V10-426: Ist-Stand, Rebalancing und Zielschema sind ein Reiter; alte Adressen bleiben gültig."""
+        for old, anchor in (("schema", ""), ("rebalancing", "#an-classes"), ("ist", "#an-check")):
+            answer = self.client.get(f"/neu/analyse?tab={old}&date=2026-03-31&neu=500", base_url="http://127.0.0.1:8765")
+            self.assertEqual((answer.status_code, answer.location), (302, "/neu/analyse?tab=ziele&date=2026-03-31&neu=500" + anchor))
+        tabs = self._fetch("/neu/analyse?tab=ziele&date=2026-03-31")
+        tabs = tabs[tabs.index('aria-label="Analysebereiche"'):]
+        tabs = tabs[:tabs.index("</nav>")]
+        self.assertIn("Ist & Soll", tabs)
+        for gone in ("Rebalancing", "Zielschema", "Ist-Stand"):
+            self.assertNotIn(gone, tabs)
+
+    def test_tax_tab_simulates_sale_and_rejects_bad_quantity(self):
         instrument = self.instruments[0].instrument_id
         position = lot_position(self.depot.account_id, instrument, R(20), R(20),
                                 (OpenLot(date(2020, 1, 1), R(10), R(100)), OpenLot(date(2021, 1, 1), R(10), R(150))), "ETF", R(3, 10), None)
         cost = weighted_cost([(instrument, R(400), R(1))], R(400), {instrument: "ETF"}, {instrument: R(1, 5)})
         report = NetEfficiencyReport(cost, R(400), (), (position,), 0, 3)
         with patch.object(ImportWorkflow, "get_net_efficiency", return_value=report):
-            plain = self._fetch("/neu/analyse?tab=netto&date=2026-03-31")
+            plain = self._fetch("/neu/analyse?tab=steuern&date=2026-03-31")
             key = plain[plain.index('<option value="', plain.index('name="verkauf"')) + 15:]
             key = key[:key.index('"')]
-            html = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=12")
-            wrong = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=21")
-            text = self._fetch(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=abc")
+            html = self._fetch(f"/neu/analyse?tab=steuern&date=2026-03-31&verkauf={key}&stueck=12")
+            wrong = self._fetch(f"/neu/analyse?tab=steuern&date=2026-03-31&verkauf={key}&stueck=21")
+            text = self._fetch(f"/neu/analyse?tab=steuern&date=2026-03-31&verkauf={key}&stueck=abc")
+            costs = self._fetch("/neu/analyse?tab=netto&date=2026-03-31")
+            former = self.client.get(f"/neu/analyse?tab=netto&date=2026-03-31&verkauf={key}&stueck=12", base_url="http://127.0.0.1:8765")
             lots = self._fetch(f"/neu/analyse/tranchen?position={key}&date=2026-03-31")
             foreign = self.client.get("/neu/analyse/tranchen?position=x:y&date=2026-03-31", base_url="http://127.0.0.1:8765")
         self.assertEqual(foreign.status_code, 404)
+        self.assertIn('id="an-net-kpis"', costs)
+        self.assertNotIn('name="verkauf"', costs, "Verkauf steht im Reiter Steuern")
+        self.assertEqual(former.status_code, 302)
+        self.assertIn("tab=steuern", former.headers["Location"])
         self.assertIn("2020", lots)
         self.assertNotIn("Kaufdatum", plain, "Tranchen laden erst beim Aufklappen")
         self.assertIn("150,00", plain[plain.index('id="an-unrealized"'):plain.index('id="an-sale"')])

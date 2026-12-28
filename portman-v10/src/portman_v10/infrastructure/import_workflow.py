@@ -2596,7 +2596,7 @@ class ImportWorkflow(OnlineServiceMixin):
             jobs.append(lambda: self.get_dividend_calendar(as_of))
             jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                      lambda: self.forecast_advance_tax(as_of),
-                     lambda: self.get_net_efficiency(as_of)]  # füllt die Jahresbausteine des Reiters „Kosten & Steuern“ (V10-387)
+                     lambda: self.get_net_efficiency(as_of)]  # füllt die Jahresbausteine der Reiter „Kosten“ und „Steuern“ (V10-387)
             for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
                 jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
         elif as_of.month == 12:
@@ -2981,7 +2981,7 @@ class ImportWorkflow(OnlineServiceMixin):
         if not RationalAmount(0) < amount:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Der Betrag muss über 0 € liegen")
         if not self.get_analysis_settings().targets:
-            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dafür fehlen die Zielgewichte je Anlageklasse (Reiter Rebalancing)")
+            raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Dafür fehlen die Zielgewichte je Anlageklasse (Abschnitt Anlageklassen)")
         weighting = self.get_portfolio_weighting(as_of, tuple(account_ids), "EUR")
         total = next(item.total for item in weighting.dimensions if item.key == "klasse")
         return distribute_new_money(amount, self.get_allocation_drift(as_of, account_ids), total)

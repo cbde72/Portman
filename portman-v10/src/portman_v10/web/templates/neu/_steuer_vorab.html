@@ -1,0 +1,91 @@
+{# Seite „Steuern“, Vorabpauschale: Prognose, Rückrechnung belegter Mitteilungen und Basiszins. #}
+{% macro cash(view) %}{% if view %}{{ view.text }}&nbsp;{{ view.currency }}{% else %}unbekannt{% endif %}{% endmacro %}
+{% macro rate_form(rate) %}
+{% set entered = base_rate_form if base_rate_form and ((rate and base_rate_form.tax_year == rate.tax_year|string and base_rate_form.expected_revision) or (not rate and not base_rate_form.expected_revision)) else none %}
+<form method="post" action="{{ url_for('save_base_rate') }}" class="card goal-form"{% if not rate %} id="base-rate-form"{% endif %}>
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+  {% if rate %}<input type="hidden" name="tax_year" value="{{ rate.tax_year }}"><input type="hidden" name="expected_revision" value="{{ rate.revision }}">
+  {% else %}<label>Jahr <input class="input" name="tax_year" inputmode="numeric" required placeholder="{{ this_year }}" value="{{ entered.tax_year if entered else '' }}"></label>{% endif %}
+  <label>Basiszins in % <input class="input" name="rate_percent" inputmode="decimal" required placeholder="z. B. 2,53" value="{{ entered.rate_percent if entered else rate.percent_input if rate else '' }}"></label>
+  <label>Quelle <input class="input" name="source" required placeholder="BMF-Schreiben" value="{{ entered.source if entered else rate.source if rate else '' }}"></label>
+  <label>Veröffentlicht am <input class="input" type="date" name="published_on" value="{{ entered.published_on if entered else (rate.published_on or '') if rate else '' }}"></label>
+  <button class="btn btn-primary">Speichern</button>
+</form>
+{% endmacro %}
+{% if tax.forecast %}
+<section class="weight-section" id="an-tax-forecast-section" aria-labelledby="an-tax-forecast-title">
+  <h3 id="an-tax-forecast-title">{% if tax.forecast.error %}Prognose{% else %}Prognose für Januar {{ tax.forecast.accrual_year }} <span class="chip">berechnet, nicht belegt</span>{% endif %}</h3>
+      {% if tax.forecast.error %}<p class="alert" role="alert">{{ tax.forecast.error }}</p>
+      {% else %}
+      {% if tax.forecast.details %}
+      <details class="tax-fold" id="an-tax-forecast-details">
+        <summary>Berechnung je Fonds und Depot · {{ tax.forecast.lines }} Positionen</summary>
+        <div class="card fee-table-wrap"><table class="fee-table">
+          <thead><tr><th>Fonds</th><th>Depot</th><th class="num">Bestand</th><th class="num">Kurs 1. Januar</th><th class="num">letzter Kurs</th><th class="num">Basiszins</th><th class="num">Vorabpauschale</th><th class="num">steuerpflichtig</th><th>Hinweise</th></tr></thead>
+          <tbody>{% for line in tax.forecast.details %}
+            <tr><th scope="row"><a href="{{ line.instrument_url }}">{{ line.instrument }}</a></th><td>{{ line.depot }}</td>
+              <td class="num">{{ line.units or "unbekannt" }}{% if line.weighted_units and line.weighted_units != line.units %}<span class="sub">gewichtet {{ line.weighted_units }}</span>{% endif %}</td><td class="num">{{ line.price_start or "unbekannt" }}</td>
+              <td class="num">{{ line.price_estimate or "unbekannt" }}</td><td class="num">{{ line.rate or "unbekannt" }}</td>
+              <td class="num">{{ line.advance.text if line.advance else "unbekannt" }}{% if line.advance %}&nbsp;{{ line.advance.currency }}{% endif %}{% if line.upper %}<span class="sub">höchstens {{ line.upper.text }}&nbsp;{{ line.upper.currency }}</span>{% endif %}</td>
+              <td class="num">{{ line.taxable.text if line.taxable else "unbekannt" }}{% if line.taxable %}&nbsp;{{ line.taxable.currency }}{% endif %}{% if line.quota %}<span class="sub">Teilfreistellung {{ line.quota }}</span>{% endif %}</td>
+              <td>{% for reason in line.reasons %}<span class="check-point">{{ reason }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+          {% endfor %}</tbody>
+        </table></div>
+      </details>
+      {% endif %}
+      {% if tax.forecast.subjects %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-tax-forecast">
+          <thead><tr><th scope="col">Bank</th><th scope="col" class="num">Steuerpflichtig<br>geschätzt</th><th scope="col" class="num">Freistellung<br>frei</th><th scope="col" class="num">Erwartete Steuer</th><th scope="col" class="num">Neuer verfügbarer<br>Freistellungsbetrag</th><th scope="col">Abbuchung von</th></tr></thead>
+          <tbody>
+            {% for item in tax.forecast.subjects %}
+            <tr>
+              <th scope="row">{{ item.label }}</th>
+              <td class="num">{% if item.taxable %}<strong>{{ item.taxable.text }}&nbsp;{{ item.taxable.currency }}</strong>{% else %}<strong>–</strong>{% endif %}{% if item.upper_taxable %}<span class="sub">höchstens {{ item.upper_taxable.text }}&nbsp;{{ item.upper_taxable.currency }}</span>{% endif %}</td>
+              <td class="num">{% if item.exemption %}{{ item.exemption.text }}&nbsp;{{ item.exemption.currency }}{% else %}<span title="Kein Freistellungsauftrag für das Zuflussjahr erfasst">unbekannt</span>{% endif %}</td>
+              <td class="num">{% if item.tax %}<strong>{{ item.tax.text }}&nbsp;{{ item.tax.currency }}</strong><span class="sub">KapESt {{ item.capital_gains_tax.text }}&nbsp;{{ item.capital_gains_tax.currency }} · Soli {{ item.solidarity_surcharge.text }}&nbsp;{{ item.solidarity_surcharge.currency }}</span>{% else %}<strong title="{{ item.reasons|join('; ') }}">–</strong>{% endif %}{% if item.upper_tax %}<span class="sub">höchstens {{ item.upper_tax.text }}&nbsp;{{ item.upper_tax.currency }}</span>{% endif %}</td>
+              <td class="num">{% if item.exemption_after_estimate %}<strong>{{ item.exemption_after_estimate.text }}&nbsp;{{ item.exemption_after_estimate.currency }}</strong>{% else %}–{% endif %}</td>
+              <td>{{ item.cash_accounts or "–" }}{% if item.reasons %}<span class="sub tax-reasons">{{ item.reasons|join('; ') }}</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="note" id="an-tax-forecast-note">Prognose zum {{ tax.forecast.as_of }} für das Kalenderjahr {{ tax.forecast.calendar_year }}: heutiger Bestand bis Jahresende, letzter belegter Kurs als Jahresendkurs; „höchstens“ ohne Kursdeckel. Steuer: KapESt 25 % und Soli 5,5 % auf den Betrag über der freien Freistellung; mit Kirchensteuerpflicht unbekannt.</p>
+      {% endif %}
+      {% if not tax.forecast.subjects and not tax.forecast.details %}<div class="empty"><p class="empty-title">Keine Fonds mit Vorabpauschale im Bestand</p></div>{% endif %}
+      {% endif %}
+</section>
+{% endif %}
+{% if checks %}
+<section class="weight-section" id="advance-tax-checks" aria-labelledby="advance-tax-checks-title">
+  <h3 id="advance-tax-checks-title">Rückrechnung der Mitteilungen {{ year }}</h3>
+  {% if checks.error %}<p class="alert" role="alert">{{ checks.error }}</p>{% endif %}
+  {% if checks.rows %}
+  <div class="card fee-table-wrap"><table class="fee-table" id="advance-tax-check-list">
+    <thead><tr><th scope="col">Fonds</th><th scope="col">Jahr</th><th scope="col" class="num">Bestand</th><th scope="col" class="num">Kurs 1.1.</th><th scope="col" class="num">Kurs 31.12.</th><th scope="col" class="num">Vorabpauschale</th><th scope="col" class="num">Steuerpflichtig</th><th scope="col" class="num">Differenz</th><th scope="col">Ergebnis</th></tr></thead>
+    <tbody>{% for check in checks.rows %}<tr>
+      <th scope="row"><a href="{{ check.instrument_url }}">{{ check.instrument }}</a><span class="sub">{{ check.depot }}</span></th><td>{{ check.calendar_year }}</td>
+      <td class="num">{{ check.units }}<span class="sub">gewichtet {{ check.weighted_units }}</span></td><td class="num">{{ check.price_start }}</td><td class="num">{{ check.price_end }}</td>
+      <td class="num">{{ cash(check.advance) }}<span class="sub">laut Beleg {{ check.stated_advance or "unbekannt" }}</span><span class="sub">Basiszins {{ check.base_rate }}</span></td>
+      <td class="num">{{ cash(check.taxable) }}<span class="sub">laut Beleg {{ check.stated_taxable or "unbekannt" }}</span></td><td class="num">{{ cash(check.difference) if check.difference else "–" }}</td>
+      <td><span class="chip{% if check.alert %} chip-warn{% endif %}">{{ check.status }}</span> <a href="{{ check.document }}">Beleg</a>{% if check.implied %}<span class="sub">Bank rechnet mit Kurs 1.1. {{ check.implied }}</span>{% endif %}{% for reason in check.reasons %}<span class="sub">{{ reason }}</span>{% endfor %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Rechnung nach § 18 InvStG mit Kursen aus Belegen und Marktkursen, dem Basiszins aus der Tabelle unten und der bestätigten Teilfreistellung; nur Anzeige, keine Korrektur.</p>
+  {% elif not checks.error %}<p class="section-sub" id="advance-tax-checks-empty">Keine Vorabpauschalen mit Zufluss {{ year }} belegt.</p>{% endif %}
+</section>
+{% endif %}
+{% if base_rates is defined and base_rates is not none %}
+<section class="weight-section" id="base-rates" aria-labelledby="base-rates-title">
+  <h3 id="base-rates-title">Basiszins</h3>
+  <p class="section-sub">Ein Wert je Kalenderjahr laut BMF-Schreiben vom Januar. Fehlt ein Jahr, bleibt dessen Vorabpauschale unbekannt.</p>
+  {% if base_rates %}<div class="card fee-table-wrap"><table class="fee-table" id="base-rate-list" data-no-sort>
+    <thead><tr><th scope="col">Jahr</th><th scope="col" class="num">Basiszins</th><th scope="col">Quelle</th><th scope="col">Veröffentlicht</th><th scope="col" aria-label="Ändern"></th></tr></thead>
+    <tbody>{% for rate in base_rates %}<tr id="base-rate-{{ rate.tax_year }}"><th scope="row">{{ rate.tax_year }}</th><td class="num">{{ rate.percent }}</td><td>{{ rate.source }}</td><td>{{ rate.published_on or "–" }}</td>
+      <td><details class="tax-fold"><summary>Ändern</summary>{{ rate_form(rate) }}</details></td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  <h4>Jahr ergänzen</h4>
+  {{ rate_form(none) }}
+</section>
+{% endif %}

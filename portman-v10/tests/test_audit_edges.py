@@ -99,7 +99,9 @@ class TaxPageTests(unittest.TestCase):
         other = self.store.save_account(AccountInput("Giro B", "cash", "checking", "Bank B", "EUR"), None)
         self._post("/tax", {"bank_owner_context": "Bank B – Einzelperson", "owner_label": "Test Person", "account_ids": [other.account_id]})
         self.assertEqual(len(self.workflow.list_tax_subjects().items), 2)
-        self.assertEqual(duplicate_ids(self._get("/tax?year=2026")), [])
+        for view in ("uebersicht", "freistellung", "toepfe", "vorab", "belege", "einstellungen"):
+            with self.subTest(view=view):
+                self.assertEqual(duplicate_ids(self._get(f"/neu/steuern?ansicht={view}&jahr={date.today().year}")), [])
 
 
 class PageEdgeTests(unittest.TestCase):

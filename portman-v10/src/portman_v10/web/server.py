@@ -55,7 +55,7 @@ from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
 )
 from portman_v10.web.transactions import completeness_details
-from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year, summary_view as tax_summary_view
+from portman_v10.web.tax import TaxFormError, parse_year as parse_tax_year
 from portman_v10.web.tax import order_input_from_form as exemption_order_input, subject_input_from_form as tax_subject_input
 from portman_v10.web.instruments import form_from_request as instrument_form_from_request
 from portman_v10.web.openings import OpeningFormError, opening_input_from_form
@@ -2670,7 +2670,12 @@ def create_app(
     def classic_shared_page(endpoint):
         """Die vorhandenen Fachseiten, die auch aus der bisherigen Oberfläche aufrufbar sind."""
         return endpoint in {"neu_depot_reconciliation_page",
-                            "neu_onlineabruf_page", "neu_market_cache"}
+                            "neu_onlineabruf_page", "neu_market_cache", "neu_tax_page"}
+
+    @app.template_global()
+    def classic_only_page(endpoint):
+        """Seiten mit dem Seitengerüst der neuen Oberfläche, die nur zur bisherigen gehören (V10-425)."""
+        return endpoint in {"household_page", "neu_card_settlement_page"}
 
     @app.template_global()
     def classic_nav_url(endpoint):
@@ -2697,7 +2702,9 @@ def create_app(
     def retain_classic_surface(endpoint, values):
         if not has_request_context() or request.args.get("oberflaeche") != "klassisch":
             return
-        if (classic_shared_page(endpoint) or endpoint.startswith(("neu_onlineabruf_", "neu_market_cache", "neu_rebuild_derived_balances"))):
+        if (classic_shared_page(endpoint) or endpoint.startswith(("neu_onlineabruf_", "neu_market_cache", "neu_rebuild_derived_balances"))
+                or endpoint in {"save_tax_subject", "save_tax_institution_setting", "save_loss_pot_opening", "save_base_rate",
+                                "save_exemption_order"}):
             values.setdefault("oberflaeche", "klassisch")
 
     @app.context_processor
@@ -4169,7 +4176,7 @@ def create_app(
         rows = account_rows(accounts)
         as_of, date_error = parse_as_of(request.values.get("date"), date.today())
         step = request.values.get("step") if request.values.get("step") in dict(STEPS) else "month"
-        balances = institution_view(as_of, step, classic=True)
+        balances = institution_view(as_of, step)
         # Je Bankgruppe die Summen des Kerns; mehrere Einträge nur bei unterschiedlicher Schreibweise desselben Namens.
         bank_totals = {}
         for item in balances["institutions"]:
@@ -5131,9 +5138,8 @@ def create_app(
         return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
-    def institution_view(as_of, step, *, classic=False):
-        """Vermögen je Bank aus dem Kern (get_wealth_by_institution), hier nur formatiert: für „Banken“ und „Konten & Depots“
-        (V10-422). ``classic`` verlinkt Depots auf die Bestände der bisherigen Oberfläche."""
+    def institution_view(as_of, step):
+        """Vermögen je Bank aus dem Kern (get_wealth_by_institution), hier nur formatiert, für „Konten & Depots“ (V10-422)."""
         view = {"institutions": (), "wealth": (), "cash": (), "data_revision": None, "error": None}
         try:
             result = workflow.get_wealth_by_institution(as_of)
@@ -5155,8 +5161,7 @@ def create_app(
         def account_view(member):
             account = member.account
             if account.kind == "position":
-                url = url_for("depot_holdings_page" if classic else "neu_depot_holdings_page",
-                              date=as_of.isoformat(), step=step, depot=account.account_id)
+                url = url_for("depot_holdings_page", date=as_of.isoformat(), step=step, depot=account.account_id)
             else:
                 url = url_for("transactions_page", account=[account.account_id], to=as_of.isoformat())
             return {"account_id": account.account_id, "name": account.name, "kind": account.kind,
@@ -5173,43 +5178,15 @@ def create_app(
                 "data_revision": result.data_revision}
 
     @app.get("/neu/banken")
-    def neu_institutions_page():
-        """Neue Oberfläche (Nutzerauftrag 7. Dezember 2026): Vermögen je Bankinstitut zum Stichtag, aufklappbar mit Konten
-        und Depots, darunter Gesamtvermögen und Cash-Bestand. Summen aus dem Anwendungskern (wealth_by_institution);
-        die Seite formatiert nur. Ohne JavaScript klappen <details> und Formulare ebenso."""
-        today = date.today()
-        as_of, error = parse_as_of(request.args.get("date"), today)
-        step = request.args.get("step", "month")
-        if step not in dict(STEPS):
-            step = "month"
-        move = request.args.get("move")
-        partial = htmx_target() == "institutions-view"
-        classic = request.args.get("oberflaeche") == "klassisch"
-        if classic or move in {"previous", "next", "today"}:
-            target = shift(as_of, step, -1 if move == "previous" else 1) if move in {"previous", "next"} else today if move == "today" else as_of
-            if classic:
-                # V10-422: In der bisherigen Oberfläche steht der Inhalt in „Konten & Depots“; alte Lesezeichen führen dorthin.
-                return redirect(url_for("accounts_page", date=target.isoformat(), step=step))
-            if not partial:
-                return redirect(url_for("neu_institutions_page", date=target.isoformat(), step=step))
-            as_of = target
-        view = institution_view(as_of, step)
-        response = make_response(render_template(
-            "neu/_banken_inhalt.html" if partial else "neu/banken.html",
-            as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"), is_today=as_of == today,
-            step=step, steps=STEPS, institutions=view["institutions"], wealth=view["wealth"], cash=view["cash"], error=error or view["error"],
-            open_bank=request.args.get("bank", ""), data_revision=view["data_revision"],
-            classic_url=url_for("accounts_page", date=as_of.isoformat(), step=step),
-            nav=neu_view.NEU_NAV, active="neu_institutions_page", branch=branch, commit=commit, profile=profile))
-        if partial:
-            response.headers["HX-Push-Url"] = url_for("neu_institutions_page", date=as_of.isoformat(), step=step)
-        return response
+    def former_institutions_page():
+        """Seite „Banken“ entfernt (V10-424): Ihr Inhalt steht in „Konten & Depots“; alte Lesezeichen führen dorthin."""
+        return redirect(url_for("accounts_page", **{key: request.args[key] for key in ("date", "step", "move") if key in request.args}))
 
     ANALYSIS_TABS = (("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
-                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"), ("rebalancing", "Rebalancing"),
-                     ("schema", "Zielschema"),
-                     ("korrelation", "Korrelation"),
-                     ("ist", "Ist-Stand"), ("netto", "Kosten & Steuern"), ("vorschau", "Vorschau"))
+                     ("gebuehren", "Gebühren"), ("netto", "Kosten"), ("trades", "Trades"), ("steuern", "Steuern"),
+                     ("ziele", "Ist & Soll"), ("korrelation", "Korrelation"), ("vorschau", "Vorschau"))
+    # V10-426: Ist-Stand, Rebalancing und Zielschema sind der Reiter „Ist & Soll“; alte Adressen öffnen den passenden Abschnitt.
+    FORMER_TABS = {"schema": "", "rebalancing": "#an-classes", "ist": "#an-check"}
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
     # Seit 10. Dezember 2026 sind alle Reiter umgesetzt; der Verweis bleibt für künftige Reiter.
     ANALYSIS_LINKS: dict = {}
@@ -5449,36 +5426,14 @@ def create_app(
         text = value.display(6)
         return neu_view.de_number(text.rstrip("0").rstrip(".") if "." in text else text)
 
-    def analysis_rebalancing_view(as_of: date, depot_ids: tuple[str, ...]) -> dict:
-        """Reiter Rebalancing (V10-359); Werte nur aus get_rebalancing, hier Beschriftung und Balkengeometrie."""
+    def class_correlation_view(as_of: date, depot_ids: tuple[str, ...]) -> dict:
+        """Korrelation je Anlageklasse und in Stressphasen (V10-359, seit V10-426 im Reiter Korrelation); nur Beschriftung."""
         from portman_v10.application.portfolio_health import joint_pairs
         report = workflow.get_rebalancing(as_of, depot_ids)
         masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
-        zero = RationalAmount(0)
-
-        def decimal_text(value):
-            return format(value.normalize(), "f").replace(".", ",")
 
         def class_label(key):
             return {**ASSET_CLASS_LABELS, "etc": "ETC", "unbekannt": "Ohne Anlageklasse"}.get(key, key)
-        targets = dict(report.settings.targets)
-        band = float(report.settings.band) / 100
-        reach = max([band * 2] + [abs(row.drift.numerator / row.drift.denominator) for row in report.rows if row.drift is not None])
-        rows = []
-        for row in report.rows:
-            bar = trade = None
-            if row.drift is not None:
-                size = row.drift.numerator / row.drift.denominator / reach * 58
-                bar = {"x": f"{60 + min(size, 0):.1f}", "w": f"{max(abs(size), 1):.1f}",
-                       "band_x": f"{60 - band / reach * 58:.1f}", "band_w": f"{band / reach * 116:.1f}"}
-                if row.outside:
-                    amount = plain_euro(row.trade if zero < row.trade else zero - row.trade)
-                    trade = {"action": "Kaufen" if zero < row.trade else "Verkaufen", "text": amount["text"]}
-            rows.append({"key": row.key, "label": class_label(row.key), "amount": plain_euro(row.amount),
-                         "weight": percent_points(row.weight), "target": decimal_text(targets[row.key]) if row.key in targets else "",
-                         "drift": percent_points(row.drift, signed=True) if row.drift is not None else None,
-                         "outside": row.outside, "bar": bar, "trade": trade})
-
         def matrix_view(matrix, label):
             if matrix is None:
                 return None
@@ -5496,8 +5451,7 @@ def create_app(
         def instrument_name(key):
             return masters[key].name if key in masters else "Wertpapier"
         found = report.correlation
-        return {"rows": rows, "band": decimal_text(report.settings.band), "has_targets": bool(targets), "unvalued": report.unvalued,
-                "classes": matrix_view(found.classes, class_label), "positions": matrix_view(found.positions, instrument_name),
+        return {"classes": matrix_view(found.classes, class_label), "positions": matrix_view(found.positions, instrument_name),
                 "joint": [(class_label(left), class_label(right)) for left, right in joint_pairs(found.classes)],
                 "weeks": found.weeks, "stress_weeks": found.stress_weeks,
                 "since": neu_view.german_date(found.since) if found.since else "", "until": neu_view.german_date(found.until) if found.until else "",
@@ -5544,7 +5498,7 @@ def create_app(
         return render_template("neu/_tranchen.html", lots=[lot_view(lot) for lot in position.lots], problem=None)
 
     def analysis_net_view(as_of: date, depot_ids: tuple[str, ...], query: str) -> dict:
-        """Reiter Kosten & Steuern (V10-360); Werte nur aus get_net_efficiency und simulate_sale."""
+        """Reiter Kosten und Steuern (V10-360, V10-427); Werte nur aus get_net_efficiency und simulate_sale."""
         from portman_v10.application.portfolio_health import simulate_sale, unrealized_summary
         job = period_returns_job(as_of, depot_ids)
         if not job["done"]:
@@ -5625,7 +5579,7 @@ def create_app(
 
     @app.post("/neu/analyse/einstellungen")
     def neu_analysis_settings_save():
-        """Zielgewichte und Band (Reiter Rebalancing) oder risikofreier Zins (Kachel Rendite) speichern."""
+        """Zielgewichte und Band (Reiter Ist & Soll) oder risikofreier Zins (Kachel Rendite) speichern."""
         current = workflow.get_analysis_settings()
         section = request.form.get("section")
         problem = None
@@ -5647,9 +5601,9 @@ def create_app(
                 flash(problem, "zins")
             pairs = parse_qsl(request.form.get("query", ""), keep_blank_values=True)
             return redirect(url_for("neu_dashboard_page") + ("?" + urlencode(pairs) if pairs else "") + "#db-returns", code=303)
-        return redirect(url_for("neu_analysis_page", tab="rebalancing", date=request.form.get("date") or None,
-                                step=request.form.get("step") or None, depot=request.form.get("depot") or None,
-                                manual_error=problem, manual_ok=None if problem else "Ziele gespeichert"), code=303)
+        return redirect(url_for("neu_analysis_page", tab="ziele", date=request.form.get("date") or None,
+                                step=request.form.get("step") or None, depot=request.form.get("depot") or None, bereich="klassen",
+                                manual_error=problem, manual_ok=None if problem else "Ziele gespeichert") + "#an-classes", code=303)
 
     def analysis_fees_view(as_of: date, depot_ids: tuple[str, ...], include_sold: bool, query: str) -> dict:
         """ETF- und Fondsgebühren (Reiter Gebühren, Nutzerauftrag 9. Dezember 2026); Werte nur aus get_fund_costs."""
@@ -5906,9 +5860,7 @@ def create_app(
             return None
         return {"open": sum(not item.confirmed_no_tax for item in items), "confirmed": sum(item.confirmed_no_tax for item in items),
                 "fill_url": url_for("neu_income_tax_fill", year=year, subject=subject.tax_subject_id if subject else None,
-                                    next=url_for("neu_analysis_page", tab="steuern", date=f"31.12.{year}" if year < date.today().year
-                                                 else date.today().strftime("%d.%m.%Y"),
-                                                 subject=subject.tax_subject_id if subject else None))}
+                                    next=url_for("neu_tax_page", jahr=year, subject=subject.tax_subject_id if subject else None))}
 
     @app.get("/neu/nachtragen/ertragsteuer")
     def neu_income_tax_fill():
@@ -5957,9 +5909,9 @@ def create_app(
         message = "Bestätigt: keine Steuer einbehalten." if confirmed else "Bestätigung aufgehoben; die Steuer ist wieder unbekannt."
         return redirect(f"{target}{separator}{urlencode({'manual_ok': message})}", code=303)
 
-    def analysis_tax_view(as_of: date, subject_id: str | None) -> dict:
-        """Reiter Steuern (V10-230). Alle Summen, Quoten und Reihenfolgen rechnet der Kern (get_tax_analysis); hier nur
-        Beschriftung, Formatierung und Verweise."""
+    def analysis_tax_view(as_of: date, subject_id: str | None, *, pots: bool = True, forecast: bool = True) -> dict:
+        """Seite „Steuern“ und Analyse-Reiter Steuern (V10-230, V10-427). Alle Summen, Quoten und Reihenfolgen rechnet der
+        Kern (get_tax_analysis); hier nur Beschriftung, Formatierung und Verweise. ``pots`` und ``forecast``: nur bei Bedarf."""
         year = as_of.year
         today = date.today()
         accounts_by_id = {account.account_id: account for account in all_accounts()}
@@ -5987,8 +5939,8 @@ def create_app(
         for row in analysis.orders:
             item = by_id.get(row.tax_subject_id)
             orders.append({
-                "label": item.bank_owner_context if item else row.tax_subject_id[:8], "owner": item.owner_label if item else "",
-                "url": url_for("tax_subject_page", tax_subject_id=row.tax_subject_id, year=year),
+                "id": row.tax_subject_id, "label": item.bank_owner_context if item else row.tax_subject_id[:8], "owner": item.owner_label if item else "",
+                "url": url_for("neu_tax_page", ansicht="freistellung", jahr=year, subject=row.tax_subject_id),
                 "order": euro(row.order), "used": euro(row.used), "available": euro(row.available),
                 "bar": percent(row.used_ratio, 2) if row.used_ratio is not None else None,
                 "percent": neu_view.de_number(percent(row.used_ratio, 0)) if row.used_ratio is not None else None,
@@ -6049,26 +6001,27 @@ def create_app(
                                   "count": row.count})
 
         # Stufe 2: Prognose der Vorabpauschale (nur laufendes Jahr) und Abgleich mit der Bank.
-        forecast = None
-        forecast_getter = getattr(workflow, "forecast_advance_tax", None)
+        advance_forecast = None
+        forecast_getter = getattr(workflow, "forecast_advance_tax", None) if forecast else None
         if forecast_getter is not None:
             try:
-                result = forecast_getter(as_of if year == today.year else date(year, 12, 31))
+                result = forecast_getter(min(as_of, today) if year >= today.year else date(year, 12, 31))
             except ApplicationError as failure:
-                forecast = {"error": failure.message}
+                advance_forecast = {"error": failure.message}
             else:
                 masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
-                forecast = {"error": None, "accrual_year": result.accrual_year, "calendar_year": result.calendar_year,
+                advance_forecast = {"error": None, "accrual_year": result.accrual_year, "calendar_year": result.calendar_year,
                             "as_of": neu_view.german_date(result.as_of), "lines": len(result.lines),
                             "details": tuple({
                                 "instrument": masters[line.instrument_id].name if line.instrument_id in masters else line.instrument_id[:8],
                                 "instrument_url": url_for("neu_security_page", instrument_id=line.instrument_id),
                                 "depot": names.get(line.depot_account_id, line.depot_account_id),
-                                "units": line.units.display(4) if line.units is not None else None,
-                                "price_start": line.price_start.display(4) if line.price_start is not None else None,
-                                "price_estimate": line.price_estimate.display(4) if line.price_estimate is not None else None,
+                                "units": neu_view.de_number(line.units.display(4)) if line.units is not None else None,
+                                "price_start": neu_view.de_number(line.price_start.display(4)) if line.price_start is not None else None,
+                                "price_estimate": neu_view.de_number(line.price_estimate.display(4)) if line.price_estimate is not None else None,
                                 "rate": percent_text(line.base_rate) if line.base_rate is not None else None,
-                                "advance": euro(line.estimated_advance),
+                                "advance": euro(line.estimated_advance), "upper": euro(line.upper_advance),
+                                "weighted_units": neu_view.de_number(line.weighted_units.display(4)) if line.weighted_units is not None else None,
                                 "taxable": euro(line.estimated_taxable),
                                 "quota": percent_text(line.partial_exemption_rate) if line.partial_exemption_rate is not None else None,
                                 "reasons": line.reasons,
@@ -6115,11 +6068,10 @@ def create_app(
                           for row in entry.rows),
             "compared": any(row.portman is not None or getattr(row, "note", None) for row in entry.rows),
         } for entry in getattr(analysis, "bank_sums", ()))
-        # V10-231: dieselben Kernabgleiche wie auf der bisherigen Steuerseite auch in
-        # /neu/analyse?tab=steuern zeigen. Referenzstände bleiben getrennt von der
+        # V10-231: Kernabgleich der Verlusttöpfe. Referenzstände bleiben getrennt von der
         # Fortschreibung; mehrdeutige Kontenzuordnungen werden nicht zusammengeführt.
         loss_offsets = None
-        if hasattr(workflow, "list_loss_offsets") and hasattr(workflow, "get_realized_gains"):
+        if pots and hasattr(workflow, "list_loss_offsets") and hasattr(workflow, "get_realized_gains"):
             settings_getter = getattr(workflow, "get_tax_institution_setting", None)
             try:
                 tax_accounts = all_accounts()
@@ -6136,12 +6088,14 @@ def create_app(
                                     or row.scope_id in subject.account_ids)
                 account_ids = {item.account_id for item in tax_accounts}
                 loss_offsets = {
-                    "error": review_data["review_error"],
+                    "error": review_data["review_error"], "banks": review_data["banks"],
                     "rows": tuple({
                         "bank": row.bank, "owner": row.owner,
                         "unresolved": row.scope_id in account_ids,
                         "pot": {"STOCK_LOSSES": "Aktienverlusttopf", "OTHER_LOSSES": "allgemeiner Verlusttopf",
                                 "FOREIGN_TAX": "Quellensteuertopf"}.get(row.pot, row.pot),
+                        # Ohne jeden Stand (z. B. Festgeldkonten ohne Steuerbezug) stehen Töpfe eingeklappt am Ende.
+                        "known": row.current is not None or row.bank_balance is not None or bool(row.comparisons),
                         "current": euro(row.current),
                         "current_date": neu_view.german_date(row.current_date) if row.current_date else None,
                         "opening_date": neu_view.german_date(row.opening_date) if row.opening_date else None,
@@ -6150,14 +6104,15 @@ def create_app(
                         "opening_form": review_data["opening_forms"].get((row.bank.casefold(), row.scope_id, row.pot)),
                         "paid": euro(row.foreign_tax_paid), "creditable": euro(row.foreign_tax_creditable),
                         "credited": euro(row.foreign_tax_credited),
-                        "bank_balance": {"text": row.bank_balance.text, "currency": "EUR"} if row.bank_balance else None,
+                        "bank_balance": {"text": neu_view.de_number(row.bank_balance.text, min_decimals=2), "currency": "€"} if row.bank_balance else None,
                         "bank_date": neu_view.german_date(row.as_of),
                         "bank_document": url_for("open_document", document_id=row.document_id) if row.document_id else None,
                         "calculated_at_reference": euro(row.calculated_at_reference),
                         "difference": euro(row.difference, signed=True), "reason": row.reason,
                         "comparisons": tuple({
                             "date": neu_view.german_date(point.day),
-                            "before": point.before.text if point.before else None, "amount": point.amount.text,
+                            "before": neu_view.de_number(point.before.text, min_decimals=2) if point.before else None,
+                            "amount": neu_view.de_number(point.amount.text, min_decimals=2),
                             "calculated": euro(point.calculated), "difference": euro(point.difference, signed=True),
                             "status": point.evidence_status or point.reason,
                             "document": url_for("open_document", document_id=point.document_id) if point.document_id else None,
@@ -6181,15 +6136,50 @@ def create_app(
             "chart": neu_view.amount_bars(periods), "months": tuple(months), "kinds": kinds,
             "by_instrument": tuple(by_instrument),
             "truncated": analysis.truncated, "foreign_currencies": analysis.foreign_currencies,
-            "forecast": forecast, "checks": checks, "deviations": analysis.open_check_count, "bank_sums": bank_sums,
+            "forecast": advance_forecast, "checks": checks, "deviations": analysis.open_check_count, "bank_sums": bank_sums,
             "checked_states": analysis.checked_states,
             "columns": tuple(label for _ctype, _subtype, label in TAX_TABLE_COLUMNS),
-            "prev_date": f"31.12.{year - 1}",
-            "next_date": (today.strftime("%d.%m.%Y") if year + 1 == today.year else f"31.12.{year + 1}") if year < today.year else None,
-            "manage_url": url_for("tax_page", year=year), "data_revision": analysis.data_revision,
+            "manage_url": url_for("neu_tax_page", ansicht="einstellungen", jahr=year), "data_revision": analysis.data_revision,
             "untaxed": untaxed_income(year, subject),
             "loss_offsets": loss_offsets,
         }
+
+    def annual_forecast_view(as_of: date, depot_id: str | None, depots) -> dict:
+        """Jahresvorschau (Erträge und Steuern) für die Reiter Vorschau und Steuern; Werte nur aus build_annual_forecast."""
+        from portman_v10.application.annual_forecast import ForecastAmount, build_annual_forecast
+        forecast = build_annual_forecast(workflow, as_of, depot_id)
+
+        def format_amount(value):
+            return {"money": plain_euro(value.amount), "incomplete": value.incomplete}
+
+        def plain(value):
+            return {"money": plain_euro(value), "incomplete": value is None}
+        fields = ("dividends", "interest", "income", "advance", "taxable_advance", "taxes",
+                  "advance_tax", "income_tax", "net_income")
+        view = {key: format_amount(getattr(forecast, key)) for key in fields}
+        view.update(year=forecast.year, basis_from=neu_view.german_date(forecast.basis_from),
+                    basis_to=neu_view.german_date(forecast.basis_to), data_revision=forecast.data_revision)
+        view["months"] = [
+            dict(month=row.month, dividends=format_amount(row.dividends), interest=format_amount(row.interest),
+                 income=format_amount(row.income), announced=row.announced)
+            for row in forecast.months]
+        view["subjects"] = [
+            dict(label=row.label, income=format_amount(row.taxable_income), advance=format_amount(row.taxable_advance),
+                 exemption=plain(row.exemption), advance_tax=plain(row.advance_tax), income_tax=plain(row.income_tax),
+                 total=plain(row.total_tax), reasons=row.reasons) for row in forecast.tax_subjects]
+        ids = tuple({row.instrument_id for row in (*forecast.dividend_lines, *forecast.advance_lines) if row.instrument_id})
+        names = {item.instrument_id: item.name for item in (workflow.get_instruments(ids) if ids else ())}
+        depot_names = {item.account_id: item.name for item in depots}
+        view["dividend_lines"] = [
+            dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
+                 amount=format_amount(ForecastAmount(row.estimate, row.completeness != "complete")))
+            for row in forecast.dividend_lines if row.estimate != RationalAmount(0)]
+        view["advance_lines"] = [
+            dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
+                 depot=depot_names.get(row.depot_account_id, row.depot_account_id),
+                 amount=plain(row.estimated_advance), taxable=plain(row.estimated_taxable), reasons=row.reasons)
+            for row in forecast.advance_lines]
+        return view
 
     @app.get("/neu/analyse")
     def neu_analysis_page():
@@ -6198,6 +6188,12 @@ def create_app(
         Die übrigen Reiter sind vorbereitet und verweisen auf die vorhandenen Seiten."""
         today, as_of, error, step, depots, requested_depot = neu_request_state()
         tab = request.args.get("tab", "gewichtung")
+        if tab in FORMER_TABS:
+            return redirect(url_for("neu_analysis_page", **{**request.args.to_dict(), "tab": "ziele"}) + FORMER_TABS[tab])
+        if tab == "steuern" and request.args.get("subject"):  # V10-427: Auswahl des Steuerbezugs gibt es nur auf der Seite „Steuern“
+            return redirect(url_for("neu_tax_page", ansicht="belege", jahr=as_of.year, subject=request.args["subject"]))
+        if tab == "netto" and "verkauf" in request.args:  # V10-427: Verkaufssimulation steht jetzt im Reiter Steuern
+            return redirect(url_for("neu_analysis_page", **{**request.args.to_dict(), "tab": "steuern"}) + "#an-sale")
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         move = request.args.get("move")
         if move in {"previous", "next", "today"}:
@@ -6205,7 +6201,7 @@ def create_app(
         query = (request.args.get("q") or "").strip()
         sections, summary, unvalued, data_revision = (), None, (), None
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
-        rebalancing_view = net_view = concentration_view = corr_view = returns_table = None
+        class_corr = net_view = concentration_view = corr_view = returns_table = None
         corr_years = 1 if request.args.get("jahre") == "1" else 3
         if tab == "korrelation":
             from portman_v10.web.correlation import correlation_view
@@ -6213,72 +6209,37 @@ def create_app(
                 corr_view = correlation_view(workflow.get_position_correlation(as_of, (requested_depot,) if requested_depot else (), corr_years),
                                              {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}, percent_points, query)
                 data_revision = corr_view["data_revision"]
+                class_corr = class_correlation_view(as_of, (requested_depot,) if requested_depot else ())
             except ApplicationError as failure:
                 error = error or failure.message
-        if tab in {"rebalancing", "netto"}:
+        if tab in {"netto", "steuern"}:
+            try:
+                net_view = analysis_net_view(as_of, (requested_depot,) if requested_depot else (), query)
+                data_revision = net_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
+        scheme_view = check_view = None
+        if tab == "ziele":
             scope = (requested_depot,) if requested_depot else ()
             try:
-                if tab == "rebalancing":
-                    rebalancing_view = analysis_rebalancing_view(as_of, scope)
-                else:
-                    net_view = analysis_net_view(as_of, scope, query)
-                data_revision = (rebalancing_view or net_view)["data_revision"]
-            except ApplicationError as failure:
-                error = error or failure.message
-        scheme_view = None
-        if tab == "schema":
-            try:
-                scheme_view = target_scheme_view(as_of, (requested_depot,) if requested_depot else (), query)
-                data_revision = scheme_view["data_revision"]
-            except ApplicationError as failure:
-                error = error or failure.message
-        check_view = None
-        if tab == "ist":
-            try:
-                check_view = portfolio_check_view(as_of, (requested_depot,) if requested_depot else (), query)
+                scheme_view = target_scheme_view(as_of, scope, query)
+                check_view = portfolio_check_view(as_of, scope, query)
                 data_revision = check_view["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
         include_sold = request.args.get("sold") == "1"
-        if tab == "vorschau":
-            from portman_v10.application.annual_forecast import ForecastAmount, build_annual_forecast
+        if tab in {"vorschau", "steuern"}:
             try:
-                forecast = build_annual_forecast(workflow, as_of, requested_depot)
-                data_revision = forecast.data_revision
-                def format_amount(value):
-                    return {"money": _cent_rational_view(value.amount, "EUR"), "incomplete": value.incomplete}
-                def plain(value):
-                    return {"money": _cent_rational_view(value, "EUR"), "incomplete": value is None}
-                fields = ("dividends", "interest", "income", "advance", "taxable_advance", "taxes",
-                          "advance_tax", "income_tax", "net_income")
-                forecast_view = {key: format_amount(getattr(forecast, key)) for key in fields}
-                forecast_view.update(year=forecast.year, basis_from=neu_view.german_date(forecast.basis_from),
-                                     basis_to=neu_view.german_date(forecast.basis_to))
-                forecast_view["months"] = [
-                    dict(month=row.month, dividends=format_amount(row.dividends), interest=format_amount(row.interest),
-                         income=format_amount(row.income), advance=format_amount(row.advance), announced=row.announced)
-                    for row in forecast.months]
-                forecast_view["subjects"] = [
-                    dict(label=row.label, income=format_amount(row.taxable_income), advance=format_amount(row.taxable_advance),
-                         exemption=plain(row.exemption), advance_tax=plain(row.advance_tax), income_tax=plain(row.income_tax),
-                         total=plain(row.total_tax), reasons=row.reasons) for row in forecast.tax_subjects]
-                ids = tuple({row.instrument_id for row in (*forecast.dividend_lines, *forecast.advance_lines) if row.instrument_id})
-                names = {item.instrument_id: item.name for item in (workflow.get_instruments(ids) if ids else ())}
-                depot_names = {item.account_id: item.name for item in depots}
-                forecast_view["dividend_lines"] = [
-                    dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
-                         amount=format_amount(ForecastAmount(row.estimate, row.completeness != "complete")))
-                    for row in forecast.dividend_lines if row.estimate != RationalAmount(0)]
-                forecast_view["advance_lines"] = [
-                    dict(name=names.get(row.instrument_id, "Unbekanntes Wertpapier"),
-                         depot=depot_names.get(row.depot_account_id, row.depot_account_id),
-                         amount=plain(row.estimated_advance), taxable=plain(row.estimated_taxable), reasons=row.reasons)
-                    for row in forecast.advance_lines]
+                forecast_view = annual_forecast_view(as_of, requested_depot, depots)
+                data_revision = forecast_view["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
         if tab == "steuern":
             try:
-                tax_view = analysis_tax_view(as_of, request.args.get("subject") or None)
+                # Steuern laufen je Bank und Inhaber: ein gewähltes Depot zeigt die Übersicht seines Steuerbezugs.
+                owner = next((item.tax_subject_id for item in all_pages(workflow.list_tax_subjects)
+                              if requested_depot in item.account_ids), None) if requested_depot and tax_available() else None
+                tax_view = analysis_tax_view(as_of, owner, forecast=False)
                 data_revision = tax_view["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
@@ -6550,15 +6511,14 @@ def create_app(
         link = ANALYSIS_LINKS.get(tab)
         response = app.make_response(render_template(
             "neu/analyse.html", xray_on=xray_on, xray_error=xray_error, xray_pending=xray_on and not xray_load, look_dims=look_dims, tab=tab, tabs=ANALYSIS_TABS, sections=sections, summary=summary, unvalued=unvalued,
-            expanded_sections=frozenset(request.args.getlist("expanded")),
             dim=dim, dims=tuple((key, label, True) for key, label in dims),
             asset_section=asset_section, further_section=further.get(dim),
             query=query, as_of_text=neu_view.german_date(as_of), as_of_input=as_of.strftime("%d.%m.%Y"),
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            returns_table=returns_table, concentration=concentration_view, rebalancing=rebalancing_view, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
-            manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"),
+            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"), message_area=request.args.get("bereich", ""),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
             prices_url=url_for("neu_fetch_api_prices"),
@@ -9020,6 +8980,7 @@ def create_app(
     }
     TAX_GROUPS = (("tax", "Einbehaltene Steuern", ("tax",)), ("details", "Erträge und Steuerdetails", ("gross", "other")),
                   ("advance", "Vorabpauschale", ("advance_tax", "advance_detail")))
+    MONTH_NAMES = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
     TAX_COLUMNS = (("other", "taxable_amount"), ("other", "exemption_order_used"), ("tax", "CAPITAL_GAINS_TAX"),
                    ("tax", "SOLIDARITY_SURCHARGE"), ("tax", "WITHHOLDING_TAX"),
                    ("other", "actually_withheld_tax"),
@@ -9034,20 +8995,20 @@ def create_app(
                  "SOLIDARITY_SURCHARGE": "Soli", "CHURCH_TAX": "KiSt", "actually_withheld_tax": "abgeführt",
                  "issuer_withheld_capital_gains_tax": "Emittenten-KapESt", "issuer_withheld_solidarity_surcharge": "Emittenten-Soli",
                  "WITHHOLDING_TAX": "Quellensteuer", "advance_before_partial_exemption": "Vorabpauschale"}
-    TAX_MONTH_COLUMNS = (("other", "gross_income", "Ertrag brutto"), ("other", "exemption_order_used", "Freistellungsauftrag genutzt"),
-                         ("tax", "CAPITAL_GAINS_TAX", "KapESt"), ("tax", "SOLIDARITY_SURCHARGE", "Soli"),
-                         ("tax", "WITHHOLDING_TAX", "Quellensteuer"),
-                         ("other", "issuer_withheld_capital_gains_tax", "Emittenten-KapESt"),
-                         ("other", "issuer_withheld_solidarity_surcharge", "Emittenten-Soli"),
-                         ("advance_tax", "CAPITAL_GAINS_TAX", "KapESt Vorabpauschale"))
-    MONTH_NAMES = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
     TAX_KIND_LABELS = {"DIVIDEND": "Ertrag/Dividende", "INTEREST": "Zinsen", "SELL": "Verkauf", "BUY": "Kauf",
                        "REDEMPTION": "Einlösung", "CASH_BOOKING": "Geldbuchung"}
 
-    def tax_year_view(year: int, tax_subject_id: str | None = None, scope: str | None = None) -> dict:
+    def exact_money(value, currency) -> str | None:
+        """Belegwert ohne Rundung in deutscher Schreibweise."""
+        if value is None:
+            return None
+        symbol = neu_view.CURRENCY_SYMBOLS.get(currency, currency or "")
+        return f"{neu_view.de_number(value.text, min_decimals=2)}\u00a0{symbol}".strip()
+
+    def tax_year_view(year: int, tax_subject_id: str | None = None) -> dict:
         """V10-129: Steuerjahr ausschließlich aus get_tax_year_overview; Vorlage zeigt nur an."""
-        view = {"year": year, "scope": scope, "error": None, "groups": (), "notices": (), "advance": (), "truncated": False,
-                "bank_states": (), "state_columns": (), "checks": (), "checked_states": 0,
+        view = {"year": year, "error": None, "groups": (), "notices": (), "advance": (), "truncated": False,
+                "bank_states": (), "state_columns": (),
                 "columns": tuple(TAX_SHORT.get(subtype, subtype) for _type, subtype in TAX_COLUMNS),
                 "advance_columns": tuple(TAX_ADVANCE_LABELS.get((component_type, subtype), TAX_SHORT.get(subtype, subtype))
                                           for component_type, subtype in TAX_ADVANCE_COLUMNS)}
@@ -9081,7 +9042,7 @@ def create_app(
                              else total.component_type, total.subtype)
                 lines.append({
                     "label": TAX_LABELS.get(label_key, total.subtype or total.component_type), "hint": TAX_HINTS.get(label_key),
-                    "amount": f"{total.amount.text} {total.currency or ''}".strip() if total.amount is not None else "unbekannt",
+                    "amount": exact_money(total.amount, total.currency) or "unbekannt",
                     "count": total.count, "completeness": completeness.get(total.completeness, total.completeness),
                     "flag": total.completeness != "complete",
                 })
@@ -9099,7 +9060,7 @@ def create_app(
                 return "–"
             if any(value.amount is None for value in found):
                 return "unbekannt"
-            return " · ".join(f"{value.amount.text} {value.currency or ''}".strip() for value in found)
+            return " · ".join(exact_money(value.amount, value.currency) for value in found)
 
         def taxable_basis_cell(notice):
             wanted = ("other", "taxable_amount")
@@ -9118,15 +9079,13 @@ def create_app(
                 gross = [value for value in notice.components
                          if (value.component_type, value.subtype) == ("other", "gross_income")]
                 if len(gross) == 1 and gross[0].amount is not None:
-                    amount = f"{gross[0].amount.text} {gross[0].currency or ''}".strip()
-                    return f"{amount} (aus Bruttoertrag)"
+                    return f"{exact_money(gross[0].amount, gross[0].currency)} (aus Bruttoertrag)"
             return cell(notice.components, wanted)
 
         view["notices"] = tuple({
-            "month": notice.booking_date.month,
-            "date": notice.booking_date.isoformat(), "url": url_for("transaction_detail", event_id=notice.event_id),
+            "date": f"{notice.booking_date:%d.%m.%Y}", "url": url_for("transaction_detail", event_id=notice.event_id),
             "instruments": tuple({"label": instrument_label(value, cache)[0],
-                                  "url": url_for("instrument_detail", instrument_id=value)}
+                                  "url": url_for("neu_security_page", instrument_id=value)}
                                  for value in notice.instrument_ids),
             "kind": TAX_KIND_LABELS.get(notice.kind, notice.kind),
             "cells": tuple(taxable_basis_cell(notice) if wanted == ("other", "taxable_amount")
@@ -9136,127 +9095,41 @@ def create_app(
         view["notice_accounts"] = tuple(notice.account_ids for notice in overview.notices)
         accounts = {account.account_id: account.name for account in all_accounts()}
         view["advance"] = tuple({
-            "date": entry.accrual_date.isoformat() if entry.accrual_date else "unbekannt",
+            "date": f"{entry.accrual_date:%d.%m.%Y}" if entry.accrual_date else "unbekannt",
             "instrument": instrument_label(entry.instrument_id, cache)[0],
-            "instrument_url": url_for("instrument_detail", instrument_id=entry.instrument_id),
+            "instrument_url": url_for("neu_security_page", instrument_id=entry.instrument_id),
             "depot": accounts.get(entry.depot_account_id, "Depot offen") if entry.depot_account_id else "Depot offen",
             "cells": tuple(cell(entry.components, wanted) for wanted in TAX_ADVANCE_COLUMNS),
             "document": url_for("open_document", document_id=entry.document_id) if entry.document_id else None,
         } for entry in overview.advance_taxes)
         view["truncated"] = overview.truncated
 
-        def month_cell(totals, wanted):
-            # Werte aus dem Kern; je Währung eine Summe, unvollständig/unbekannt gekennzeichnet, nie 0.
-            found = [total for total in totals if (total.component_type, total.subtype) == wanted]
-            if not found:
-                return {"text": "–", "flag": False}
-            parts = [f"{total.amount.text} {total.currency or ''}".strip() if total.amount is not None else "unbekannt" for total in found]
-            incomplete = any(total.completeness != "complete" for total in found)
-            return {"text": " · ".join(parts) + (" (unvollständig)" if incomplete and any(total.amount is not None for total in found) else ""),
-                    "flag": incomplete}
-
-        view["month_columns"] = tuple(label for _type, _subtype, label in TAX_MONTH_COLUMNS)
-        # Nutzerauftrag 20.11.2026: Monat aufklappbar, darin die Steuermitteilungen dieses Monats (Zuflussmonat).
-        month_totals = {entry.month: entry for entry in getattr(overview, "months", ())}
-        notice_months = {notice["month"] for notice in view["notices"]}
-        view["months"] = tuple({
-            "month": month, "name": MONTH_NAMES[month - 1],
-            "cells": tuple(month_cell(month_totals[month].totals, (component_type, subtype)) if month in month_totals
-                           else {"text": "–", "flag": False} for component_type, subtype, _label in TAX_MONTH_COLUMNS),
-            "notices": tuple(notice for notice in view["notices"] if notice["month"] == month),
-        } for month in sorted(set(month_totals) | notice_months))
         view["state_columns"] = tuple(label for _key, label in TAX_STATE_COLUMNS)
-        view["checks"] = tuple({
-            "kind": {"gap": "Lücke", "explained": "Erklärt", "booking_mismatch": "Buchung", "zero_order_used": "Auftrag 0 €"}.get(check.kind, check.kind),
-            "explained": check.kind == "explained", "message": check.message,
-            "documents": tuple(url_for("open_document", document_id=value) for value in check.document_ids),
-            "event_url": url_for("transaction_detail", event_id=check.event_id) if check.event_id else None,
-        } for check in getattr(overview, "checks", ()))
-        view["checked_states"] = getattr(overview, "checked_states", 0)
-        view["deviations"] = sum(1 for check in view["checks"] if not check["explained"])
         view["bank_states"] = tuple({
             "account": accounts.get(entry.tax_account_id, "Konto unbekannt") if entry.tax_account_id else "Konto unbekannt",
-            "as_of": entry.as_of.isoformat() if entry.as_of else "unbekannt",
-            "cells": tuple(f"{dict(entry.values)[key].text} {entry.currency}" if key in dict(entry.values) else "unbekannt"
+            "as_of": f"{entry.as_of:%d.%m.%Y}" if entry.as_of else "unbekannt",
+            "cells": tuple(exact_money(dict(entry.values)[key], entry.currency) if key in dict(entry.values) else "unbekannt"
                            for key, _label in TAX_STATE_COLUMNS),
             "document": url_for("open_document", document_id=entry.document_id),
         } for entry in getattr(overview, "bank_states", ()))
         return view
 
-    def render_tax_list(*, error=None, status=200, form=None, base_rate_error=None):
-        year = parse_tax_year(request.args.get("year"), date.today())
-        rows, accounts, institution_settings = [], (), ()
-        if tax_available():
-            try:
-                accounts = all_accounts()
-                names = {account.account_id: account.name for account in accounts}
-                get_setting = getattr(workflow, "get_tax_institution_setting", None)
-                institutions = sorted({account.institution.strip() for account in accounts
-                                       if account.institution and account.institution.strip()}, key=str.casefold)
-                if get_setting is not None:
-                    institution_settings = tuple(get_setting(institution) for institution in institutions)
-                for subject in all_pages(workflow.list_tax_subjects):
-                    # Nutzerauftrag 20.11.2026: Freistellung und Steuermitteilungen je Steuerbezug (Bank/Inhaber).
-                    rows.append({"subject": subject, "accounts": tuple(names.get(item, item) for item in subject.account_ids),
-                                 "summary": tax_summary_view(workflow.get_tax_summary(subject.tax_subject_id, year)),
-                                 "tax": tax_year_view(year, subject.tax_subject_id, scope=subject.bank_owner_context)})
-            except ApplicationError as failure:
-                error = error or failure.message
-        overall = tax_year_view(year, scope="alle Konten und Depots")
-        assigned = {account_id for row in rows for account_id in row["subject"].account_ids}
-        unassigned = tuple(sorted({names.get(account_id, account_id) for notice in overall.get("notice_accounts", ())
-                                   for account_id in notice if account_id not in assigned})) if tax_available() else ()
-        base_rates = None
-        lister = getattr(workflow, "list_base_rates", None)
-        if lister is not None:
-            try:
-                base_rates = tuple({"tax_year": rate.tax_year, "percent": percent_text(rate.rate),
-                                    "percent_input": percent_text(rate.rate).removesuffix(" %"), "source": rate.source,
-                                    "published_on": rate.published_on.isoformat() if rate.published_on else None,
-                                    "revision": rate.revision} for rate in lister())
-            except ApplicationError as failure:
-                error = error or failure.message
-        return render_template(
-            "tax.html", available=tax_available(), rows=tuple(rows), accounts=accounts, year=year, error=error,
-            tax=overall, unassigned=unassigned, base_rates=base_rates, advance_tax=advance_tax_view(year) if tax_available() else None,
-            loss_offsets=loss_offset_view(year, accounts, tuple(row["subject"] for row in rows), institution_settings) if tax_available() else None,
-            institution_settings=institution_settings,
-            base_rate_notice={"saved": "Basiszins gespeichert."}.get(request.args.get("base_rate", "")),
-            base_rate_error=base_rate_error,
-            form=form or {}, saved=request.args.get("saved"), csrf_token=tax_csrf(),
-            branch=branch, commit=commit, profile=profile), status
-
-    def render_tax_subject(tax_subject_id: str, *, error=None, status=200, order_form=None, subject_form=None):
-        year = parse_tax_year(request.args.get("year") or (order_form or {}).get("tax_year"), date.today())
-        try:
-            subject = workflow.get_tax_subject(tax_subject_id)
-            summary = tax_summary_view(workflow.get_tax_summary(tax_subject_id, year))
-            accounts = all_accounts()
-        except ApplicationError as failure:
-            if failure.code == ErrorCode.NOT_FOUND:
-                abort(404, description=failure.message)
-            raise
-        names = {account.account_id: account.name for account in accounts}
-        return render_template(
-            "tax_subject.html", subject=subject, summary=summary, year=year, accounts=accounts,
-            tax=tax_year_view(year, tax_subject_id, scope=subject.bank_owner_context),
-            subject_accounts=tuple(names.get(item, item) for item in subject.account_ids),
-            error=error, saved=request.args.get("saved"), order_form=order_form or {}, subject_form=subject_form,
-            csrf_token=tax_csrf(), branch=branch, commit=commit, profile=profile), status
-
-    @app.get("/tax")
-    def tax_page():
-        return render_tax_list()
+    from portman_v10.web.tax_page import register_tax_page
+    render_tax = register_tax_page(
+        app, workflow, available=tax_available, all_pages=all_pages, all_accounts=all_accounts, analysis_view=analysis_tax_view,
+        year_view=tax_year_view, recalculation_view=lambda year: advance_tax_checks(year), euro=plain_euro, percent_text=percent_text,
+        chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile, "csrf_token": tax_csrf()})
 
     @app.post("/tax")
     def save_tax_subject():
         if not tax_available():
-            return render_tax_list(error="Steuerbezüge sind im Datenkern noch nicht verfügbar.", status=501)
+            return render_tax("einstellungen", error="Steuerbezüge sind im Datenkern noch nicht verfügbar.", status=501)
         subject_id = request.form.get("tax_subject_id", "").strip()
-        form = {"bank_owner_context": request.form.get("bank_owner_context", ""), "owner_label": request.form.get("owner_label", ""),
+        form = {"tax_subject_id": subject_id, "bank_owner_context": request.form.get("bank_owner_context", ""), "owner_label": request.form.get("owner_label", ""),
                 "account_ids": tuple(request.form.getlist("account_ids")), "no_church_tax": request.form.get("no_church_tax") == "1"}
-        retry = (lambda message, code: render_tax_subject(subject_id, error=message, status=code, subject_form=form)) if subject_id \
-            else (lambda message, code: render_tax_list(error=message, status=code, form=form))
+
+        def retry(message, code):
+            return render_tax("einstellungen", error=message, status=code, subject_form=form)
         try:
             saved = workflow.save_tax_subject(tax_subject_input(request.form))
         except TaxFormError as failure:
@@ -9265,12 +9138,12 @@ def create_app(
             stale = failure.code == ErrorCode.STALE_REVISION
             message = "Der Steuerbezug wurde inzwischen geändert; bitte neu laden." if stale else failure.message
             return retry(f"Steuerbezug nicht gespeichert: {message}", 409 if stale else 400)
-        return redirect(url_for("tax_subject_page", tax_subject_id=saved.tax_subject_id, saved="subject"), code=303)
+        return redirect(url_for("neu_tax_page", ansicht="einstellungen", manual_ok=f"Steuerbezug „{saved.bank_owner_context}“ gespeichert."), code=303)
 
     @app.post("/tax/loss-pot-setting")
     def save_tax_institution_setting():
         if not tax_available() or not hasattr(workflow, "save_tax_institution_setting"):
-            return render_tax_list(error="Einstellungen für Verlusttöpfe sind im Datenkern noch nicht verfügbar.", status=501)
+            return render_tax("einstellungen", error="Einstellungen für Verlusttöpfe sind im Datenkern noch nicht verfügbar.", status=501)
         try:
             institution = request.form.get("institution", "").strip()
             enabled = request.form.get("track_loss_pots")
@@ -9282,21 +9155,19 @@ def create_app(
         except (ValueError, ApplicationError) as failure:
             stale = isinstance(failure, ApplicationError) and failure.code == ErrorCode.STALE_REVISION
             message = "Die Einstellung wurde inzwischen geändert; bitte neu laden." if stale else str(failure)
-            return render_tax_list(error=f"Einstellung nicht gespeichert: {message}", status=409 if stale else 400)
-        return redirect(url_for("tax_page", year=parse_tax_year(request.form.get("year"), date.today()),
-                                saved="loss-pots", institution=saved_setting.institution), code=303)
+            return render_tax("einstellungen", error=f"Einstellung nicht gespeichert: {message}", status=409 if stale else 400)
+        return redirect(url_for("neu_tax_page", ansicht="einstellungen", jahr=parse_tax_year(request.form.get("year"), date.today()),
+                                manual_ok=f"Verlusttöpfe {saved_setting.institution} gespeichert."), code=303)
 
     @app.post("/tax/loss-pot-opening")
     def save_loss_pot_opening():
-        modern = request.form.get("origin") == "neu"
         try:
             year = int(request.form.get("year", ""))
             if not 1900 <= year <= 2100:
                 raise ValueError("Steuerjahr ungültig")
         except ValueError:
             abort(400, description="Steuerjahr ungültig")
-        target = (url_for("neu_analysis_page", tab="steuern", date=f"31.12.{year}", expanded="an-tax-pots-section",
-                          subject=request.form.get("subject") or None) if modern else url_for("tax_page", year=year))
+        target = url_for("neu_tax_page", ansicht="toepfe", jahr=year, subject=request.form.get("subject") or None)
         try:
             expected_data_revision = int(request.form.get("data_revision", ""))
             if current_data_revision(-1) != expected_data_revision:
@@ -9318,13 +9189,8 @@ def create_app(
                 form["document_id"], int(request.form.get("expected_revision", "")), expected_data_revision))
         except (ValueError, ApplicationError) as failure:
             message = failure.message if isinstance(failure, ApplicationError) else str(failure)
-            return redirect(f"{target}&{urlencode({'manual_error': message})}" + ("" if modern else "#loss-offsets"), code=303)
-        return redirect(f"{target}&{urlencode({'manual_ok': 'Anfangsstand gespeichert.'})}" +
-                        ("" if modern else "#loss-offsets"), code=303)
-
-    @app.get("/tax/<tax_subject_id>")
-    def tax_subject_page(tax_subject_id: str):
-        return render_tax_subject(tax_subject_id)
+            return redirect(f"{target}&{urlencode({'manual_error': message})}", code=303)
+        return redirect(f"{target}&{urlencode({'manual_ok': 'Anfangsstand gespeichert.'})}", code=303)
 
     ADVANCE_CHECK_STATUS = {"match": ("stimmt", "ok"), "rounding": ("Rundung", "warn"), "deviation": ("Abweichung", "danger"),
                             "unknown": ("unbekannt", "warn")}
@@ -9393,7 +9259,7 @@ def create_app(
                 loss_review_memo.update(key=memo_key, value=(review, review_error))
 
         def amount(value):
-            return value.text if value is not None else "unbekannt"
+            return neu_view.de_number(value.text, min_decimals=2) if value is not None else "unbekannt"
 
         banks = {}
         for record in records:
@@ -9412,17 +9278,17 @@ def create_app(
                                 if pot.pot == key and (pot.before is None or pot.after is None or pot.before.text != pot.after.text))
                 taxes = tuple(f"{LOSS_OFFSET_TAXES.get(tax.kind, tax.kind)}{f' P{tax.holder}' if tax.holder else ''}: "
                               f"{amount(tax.before)} → {amount(tax.after)}"
-                              + (f" (Erstattung {tax.refund.text})" if tax.refund is not None and tax.refund.text != "0" else "")
+                              + (f" (Erstattung {amount(tax.refund)})" if tax.refund is not None and tax.refund.text != "0" else "")
                               for tax in entry.taxes
                               if tax.refund is not None and tax.refund.text != "0"
                               or (tax.before is not None and tax.after is not None and tax.before.text != tax.after.text))
-                rows.append({"as_of": entry.as_of.isoformat(), "source": LOSS_OFFSET_SOURCES.get(entry.source, entry.source),
+                rows.append({"as_of": f"{entry.as_of:%d.%m.%Y}", "source": LOSS_OFFSET_SOURCES.get(entry.source, entry.source),
                              "account": names.get(entry.account_id) or names.get(entry.depot_account_id) or entry.account_reference or "–",
-                             "refund": f"{entry.refund_total.text} {entry.currency}" if entry.refund_total is not None else "–",
+                             "refund": exact_money(entry.refund_total, entry.currency) or "–",
                              "changes": changes, "taxes": taxes,
                              "document": url_for("open_document", document_id=entry.document_id) if entry.document_id else None})
             view_banks.append({"bank": {"ing": "ING", "baader": "Baader Bank", "comdirect": "comdirect"}.get(bank, bank),
-                               "latest": tuple({"label": label, "value": f"{latest[key][0].text} EUR", "as_of": latest[key][1].isoformat()}
+                               "latest": tuple({"label": label, "value": exact_money(latest[key][0], "EUR"), "as_of": f"{latest[key][1]:%d.%m.%Y}"}
                                                for key, label in LOSS_OFFSET_POTS if key in latest),
                                "rows": tuple(rows), "runs": sum(1 for entry in entries if entry.source != "TAX_NOTICE_STATE")})
         data_revision = current_data_revision(-1)
@@ -9443,72 +9309,38 @@ def create_app(
         return {"banks": tuple(view_banks), "count": len(records), "review": review, "review_error": review_error,
                 "opening_forms": opening_forms}
 
-    def advance_tax_view(year: int) -> dict | None:
-        """V10-221: Rückrechnung (Zufluss im Jahr) und Prognose (laufendes Jahr) nur aus dem Kern; reine Formatierung."""
+    def advance_tax_checks(year: int) -> dict | None:
+        """V10-221: Rückrechnung belegter Vorabpauschalen (Zufluss im Jahr) nur aus dem Kern; reine Formatierung."""
         recalculate = getattr(workflow, "recalculate_advance_tax", None)
-        forecast_getter = getattr(workflow, "forecast_advance_tax", None)
         if recalculate is None:
             return None
 
-        def money(value):
-            return f"{value.display(2)} EUR" if value is not None else "unbekannt"
-
         def unit(value):
-            return value.display(4) if value is not None else "unbekannt"
+            return neu_view.de_number(value.display(4)) if value is not None else "unbekannt"
+
+        def price(value, day):
+            return f"{unit(value)}{f' ({day:%d.%m.%Y})' if day else ''}"
 
         cache = {}
         accounts = {account.account_id: account.name for account in all_accounts()}
-        view = {"year": year, "error": None, "checks": (), "forecast": None}
         try:
             result = recalculate(year)
-            view["checks"] = tuple({
-                "instrument": instrument_label(check.instrument_id, cache)[0],
-                "instrument_url": url_for("instrument_detail", instrument_id=check.instrument_id) + "#partial-exemption",
-                "depot": accounts.get(check.depot_account_id, "Depot offen") if check.depot_account_id else "Depot offen",
-                "calendar_year": check.calendar_year, "units": unit(check.units), "weighted_units": unit(check.weighted_units),
-                "price_start": f"{unit(check.price_start)}{f' ({check.price_start_date.isoformat()})' if check.price_start_date else ''}",
-                "price_end": f"{unit(check.price_end)}{f' ({check.price_end_date.isoformat()})' if check.price_end_date else ''}",
-                "base_rate": percent_text(check.base_rate) if check.base_rate is not None else "unbekannt",
-                "advance": money(check.advance),
-                "stated_advance": f"{check.stated_advance.text} EUR" if check.stated_advance is not None else "–",
-                "taxable": money(check.taxable),
-                "stated_taxable": f"{check.stated_taxable.text} EUR" if check.stated_taxable is not None else "–",
-                "difference": money(check.advance_difference if check.advance_difference is not None else check.taxable_difference)
-                if (check.advance_difference or check.taxable_difference) is not None else "–",
-                "implied": unit(check.implied_price_start) if check.implied_price_start is not None else None,
-                "status": ADVANCE_CHECK_STATUS[check.status][0], "tone": ADVANCE_CHECK_STATUS[check.status][1],
-                "reasons": check.reasons,
-                "document": url_for("open_document", document_id=check.document_id),
-            } for check in result.checks)
-            today = date.today()
-            if forecast_getter is not None and year in (today.year, today.year + 1):
-                forecast = forecast_getter(today)
-                view["forecast"] = {
-                    "calendar_year": forecast.calendar_year, "accrual_year": forecast.accrual_year, "as_of": forecast.as_of.isoformat(),
-                    "lines": tuple({
-                        "instrument": instrument_label(line.instrument_id, cache)[0],
-                        "instrument_url": url_for("instrument_detail", instrument_id=line.instrument_id),
-                        "depot": accounts.get(line.depot_account_id, line.depot_account_id),
-                        "units": unit(line.units), "weighted_units": unit(line.weighted_units),
-                        "price_start": unit(line.price_start),
-                        "price_estimate": f"{unit(line.price_estimate)}{f' ({line.price_estimate_date.isoformat()})' if line.price_estimate_date else ''}",
-                        "quota": percent_text(line.partial_exemption_rate) if line.partial_exemption_rate is not None else "unbekannt",
-                        "upper": money(line.upper_advance), "estimated": money(line.estimated_advance),
-                        "upper_taxable": money(line.upper_taxable), "estimated_taxable": money(line.estimated_taxable),
-                        "reasons": line.reasons,
-                    } for line in forecast.lines),
-                    "subjects": tuple({
-                        "label": subject.label, "upper_taxable": money(subject.upper_taxable),
-                        "estimated_taxable": money(subject.estimated_taxable),
-                        "exemption": f"{subject.exemption_available.text} EUR" if subject.exemption_available is not None else "unbekannt",
-                        "upper_tax": money(subject.upper_tax), "estimated_tax": money(subject.estimated_tax),
-                        "cash_accounts": ", ".join(accounts.get(item, item) for item in subject.cash_account_ids) or "–",
-                        "reasons": subject.reasons,
-                    } for subject in forecast.subjects),
-                }
         except ApplicationError as failure:
-            view["error"] = failure.message
-        return view
+            return {"rows": (), "error": failure.message}
+        return {"error": None, "rows": tuple({
+            "instrument": instrument_label(check.instrument_id, cache)[0],
+            "instrument_url": url_for("instrument_detail", instrument_id=check.instrument_id) + "#partial-exemption",
+            "depot": accounts.get(check.depot_account_id, "Depot offen") if check.depot_account_id else "Depot offen",
+            "calendar_year": check.calendar_year, "units": unit(check.units), "weighted_units": unit(check.weighted_units),
+            "price_start": price(check.price_start, check.price_start_date), "price_end": price(check.price_end, check.price_end_date),
+            "base_rate": percent_text(check.base_rate) if check.base_rate is not None else "unbekannt",
+            "advance": plain_euro(check.advance), "stated_advance": exact_money(check.stated_advance, "EUR"),
+            "taxable": plain_euro(check.taxable), "stated_taxable": exact_money(check.stated_taxable, "EUR"),
+            "difference": plain_euro(check.advance_difference if check.advance_difference is not None else check.taxable_difference, True),
+            "implied": unit(check.implied_price_start) if check.implied_price_start is not None else None,
+            "status": ADVANCE_CHECK_STATUS[check.status][0], "alert": check.status not in ("match", "rounding"),
+            "reasons": check.reasons, "document": url_for("open_document", document_id=check.document_id),
+        } for check in result.checks)}
 
     @app.post("/tax/base-rates")
     def save_base_rate():
@@ -9522,30 +9354,34 @@ def create_app(
             value = BaseRateInput(year, rate, request.form.get("source", ""), date.fromisoformat(published) if published else None,
                                   int(expected) if expected else None)
         except (ValueError, ArithmeticError) as failure:
-            return render_tax_list(base_rate_error=f"Basiszins nicht gespeichert: {failure}", status=400)
+            reason = "bitte eine Zahl eingeben, z. B. 2,53." if isinstance(failure, ArithmeticError) else failure
+            return render_tax("vorab", error=f"Basiszins nicht gespeichert: {reason}", status=400, base_rate_form=request.form)
         try:
             workflow.save_base_rate(value)
         except ApplicationError as failure:
             message = ("Basiszins nicht gespeichert: Für dieses Jahr gibt es bereits einen Wert oder er wurde inzwischen geändert; "
                        "bitte in der Tabelle ändern." if failure.code == ErrorCode.STALE_REVISION else failure.message)
-            return render_tax_list(base_rate_error=message, status=409 if failure.code == ErrorCode.STALE_REVISION else 400)
-        return redirect(url_for("tax_page", base_rate="saved") + "#base-rates", code=303)
+            return render_tax("vorab", error=message, status=409 if failure.code == ErrorCode.STALE_REVISION else 400, base_rate_form=request.form)
+        return redirect(url_for("neu_tax_page", ansicht="vorab", manual_ok=f"Basiszins {year} gespeichert.") + "#base-rates", code=303)
 
     @app.post("/tax/<tax_subject_id>/order")
     def save_exemption_order(tax_subject_id: str):
         form = {key: request.form.get(key, "") for key in ("tax_year", "valid_from", "valid_to", "amount", "expected_revision")}
+
+        def retry(message, code):
+            return render_tax("freistellung", year=parse_tax_year(form["tax_year"], date.today()), subject_id=tax_subject_id,
+                              error=f"Freistellungsauftrag nicht gespeichert: {message}", status=code, order_form=form)
         try:
             order = workflow.save_exemption_order(exemption_order_input(request.form, tax_subject_id))
         except TaxFormError as failure:
-            return render_tax_subject(tax_subject_id, error=f"Freistellungsauftrag nicht gespeichert: {failure}", status=400, order_form=form)
+            return retry(str(failure), 400)
         except ApplicationError as failure:
             if failure.code == ErrorCode.NOT_FOUND:
                 abort(404, description=failure.message)
             stale = failure.code == ErrorCode.STALE_REVISION
             message = "Der Auftrag wurde inzwischen geändert; bitte neu laden." if stale else failure.message
-            return render_tax_subject(tax_subject_id, error=f"Freistellungsauftrag nicht gespeichert: {message}",
-                                      status=409 if stale else 400, order_form=form)
-        return redirect(url_for("tax_subject_page", tax_subject_id=tax_subject_id, year=order.tax_year, saved="order"), code=303)
+            return retry(message, 409 if stale else 400)
+        return redirect(url_for("neu_tax_page", ansicht="freistellung", jahr=order.tax_year, manual_ok="Freistellungsauftrag gespeichert."), code=303)
 
     @app.get("/documents/<document_id>")
     def open_document(document_id: str):

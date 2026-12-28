@@ -164,7 +164,7 @@ class BaaderAnnualTaxTest(unittest.TestCase):
     def test_tax_tab_shows_bank_sums(self):
         self._import()
         client = create_app(self.workflow, profile="test-web").test_client()
-        page = unescape(client.get(f"/neu/analyse?tab=steuern&date=2025-12-31&subject={self.subject.tax_subject_id}")
+        page = unescape(client.get(f"/neu/steuern?ansicht=belege&jahr=2025&subject={self.subject.tax_subject_id}")
                         .get_data(as_text=True))
         self.assertIn("Jahressummen laut Bank", page)
         self.assertIn("Zeile 37", page)

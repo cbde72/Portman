@@ -600,8 +600,9 @@ class NeuAppShellTests(NeuBestandPageTests):
         rail = html[html.index('<nav class="rail"'):html.index("</nav>")]
         self.assertRegex(rail, r'<a class="nav-item" href="/neu/bestand" aria-current="page" title="Depotbestand">')
         # Getrennte Oberflächen (14. Dezember 2026): keine Seiten der bisherigen Oberfläche mehr in der Leiste.
-        for label in ("Übersicht", "Buchungen", "Importe", "Steuern", "Wertpapiere", "Doku", "Bestände"):
+        for label in ("Übersicht", "Buchungen", "Importe", "Wertpapiere", "Doku", "Bestände"):
             self.assertNotIn(f">{label}<", rail)
+        self.assertIn('href="/neu/steuern"', rail)  # V10-427: eigene Seite der neuen Oberfläche
         self.assertNotIn("data-classic", rail)
         switch = re.search(r'<a class="nav-item ui-switch" id="ui-switch" href="([^"]+)" target="_blank" rel="noopener"', rail)
         self.assertTrue(switch.group(1).startswith("/depot-bestand?date=2026-03-31"), switch.group(1))  # passende Gegenseite „Bestände“

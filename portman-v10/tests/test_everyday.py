@@ -153,14 +153,14 @@ class EverydayPageTests(unittest.TestCase):
         self.assertIn("Der Monat liegt in der Zukunft.", self._get("/neu/ueberblick?ansicht=monat&monat=2999-01"))
 
     def test_exemption_page_uses_orders_and_saved_allowance(self):
-        self.assertIn("Noch keine Steuerbezüge angelegt", self._get("/neu/ueberblick?ansicht=freistellung"))
+        self.assertIn("Noch kein Steuerbezug angelegt", self._get("/neu/steuern?ansicht=freistellung"))
         subject = self.workflow.save_tax_subject(TaxSubjectInput("Bank A", "Person", (self.cash.account_id,), None, no_church_tax=True))
         self.workflow.save_exemption_order(ExemptionOrderInput(subject.tax_subject_id, self.today.year, date(self.today.year, 1, 1), None,
                                                                ExactValue("1200"), None))
-        self.assertNotIn("über dem Pauschbetrag", self._get("/neu/ueberblick?ansicht=freistellung"))
+        self.assertNotIn("über dem Pauschbetrag", self._get("/neu/steuern?ansicht=freistellung"))
         self.assertIn("über dem Pauschbetrag", self._post(section="pauschbetrag", allowance="1000"))
         html = self._post(section="pauschbetrag", allowance="2000")
-        self.assertIn("Gespeichert.", html)
+        self.assertIn("Pauschbetrag gespeichert.", html)
         self.assertNotIn("über dem Pauschbetrag", html)
         self.assertIn("1.200,00\xa0€", html[html.index('id="ev-exemption"'):])
 

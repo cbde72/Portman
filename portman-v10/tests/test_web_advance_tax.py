@@ -17,27 +17,27 @@ class WebAdvanceTaxTest(AdvanceTaxFixture):
 
     def test_recalculation_table_shows_match_and_inputs(self):
         self._prepare()
-        page = self._client().get("/tax?year=2026", base_url=BASE).get_data(as_text=True)
+        page = self._client().get("/neu/steuern?ansicht=vorab&jahr=2026", base_url=BASE).get_data(as_text=True)
         self.assertIn('id="advance-tax-check-list"', page)
         self.assertIn("stimmt", page)
-        self.assertIn("23.61 EUR", page)
+        self.assertIn("23,61\xa0€", page.replace("&nbsp;", "\xa0"))
         self.assertIn("2,53 %", page)
-        self.assertIn("14.0000 (13.3333)", page)
+        self.assertRegex(page, r"14,0000<span class=\"sub\">gewichtet 13,3333")
 
     def test_deviation_shows_bank_price_and_missing_inputs_show_reasons(self):
         self._prepare("25,00", "17,50")
-        page = self._client().get("/tax?year=2026", base_url=BASE).get_data(as_text=True)
-        self.assertIn('<span class="badge badge-danger">Abweichung</span>', page, "vorhandene Abzeichenfarbe")
-        self.assertIn("Bank rechnet mit Kurs 1.1. 105.8724", page)
+        page = self._client().get("/neu/steuern?ansicht=vorab&jahr=2026", base_url=BASE).get_data(as_text=True)
+        self.assertIn('<span class="chip chip-warn">Abweichung</span>', page, "hervorgehoben")
+        self.assertIn("Bank rechnet mit Kurs 1.1. 105,8724", page)
 
     def test_unknown_inputs_and_forecast_section_for_current_year(self):
         self._prepare(base_rate=False, confirm=False)
         client = self._client()
-        page = client.get("/tax?year=2026", base_url=BASE).get_data(as_text=True)
+        page = client.get("/neu/steuern?ansicht=vorab&jahr=2026", base_url=BASE).get_data(as_text=True)
         self.assertIn("Basiszins 2025 nicht gepflegt", page)
         self.assertIn("Teilfreistellungsquote nicht bestätigt", page)
-        current = client.get(f"/tax?year={date.today().year}", base_url=BASE).get_data(as_text=True)
-        self.assertIn('id="advance-tax-forecast"', current)
+        current = client.get(f"/neu/steuern?ansicht=vorab&jahr={date.today().year}", base_url=BASE).get_data(as_text=True)
+        self.assertIn('id="an-tax-forecast-section"', current)
         self.assertIn("berechnet", current)
 
 
