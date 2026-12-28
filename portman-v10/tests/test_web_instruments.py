@@ -425,9 +425,8 @@ class WebInstrumentListTests(unittest.TestCase):
             self.store.save_instrument(InstrumentInput(f"Zz Fonds {number:03d}", "fund"), None)
         html = self._page()
         self.assertIn("504 Instrumente im Testprofil.", html)
-        self.assertIn("<td>DE0008474511</td>", html)
-        self.assertIn("<td>A2H57N</td>", html)
-        self.assertIn("<td>ABC (XETR)</td>", html)  # Spalte „Ticker“: nur Tickerkennungen
+        self.assertIn("<td>DE0008474511</td>", html)  # Fondstabelle: eigene Spalten
+        self.assertIn("WKN A2H57N · ABC (XETR)</small>", html)  # Kennungen zusammengefasst, nur Tickerkennungen
         self.assertNotIn("BBG000TEST01", html)
         self.assertIn("Zz Fonds 500", html)
         # Gruppen Aktien, ETF, Sonstige; innerhalb nach Name.

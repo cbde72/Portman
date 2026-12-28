@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from flask import Flask, Response, abort, current_app, flash, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from portman_v10.application.price_development import YEARS as DEVELOPMENT_YEARS
+from portman_v10.application.price_development import PERIODS as DEVELOPMENT_PERIODS
 from portman_v10.application.card_settlement import card_numbers
 from portman_v10.application.contracts import (
     ApplicationError, BackgroundService, BackgroundSettingsInput, CashFlowClassificationInput, CommitImport, ConflictDecision, DepotCashAccountLinkInput, DocumentUpload, ErrorCode, ExecuteRollback, ImportStart, InstrumentInput,
@@ -3087,6 +3087,8 @@ def create_app(
         group = {"stock": 0, "ETF": 1}
         instruments = sorted(all_pages(workflow.list_instruments),
                              key=lambda item: (group.get(item.asset_type, 2), item.name.casefold(), item.instrument_id))
+        from portman_v10.web.security_details import details_view
+        details = details_view(workflow, instruments)
         if review_filter:
             instruments = [item for item in instruments if item.review_status == "auto_created"]
         factsheets = workflow.get_factsheet_cache(item.isin for item in instruments)
@@ -3108,6 +3110,7 @@ def create_app(
             "fund": item.asset_type in {"ETF", "fund"},
             "stock": item.asset_type == "stock",  # Aktien haben keine TER: kein Eingabefeld
             "factsheet": factsheets.get(item.isin or ""),
+            "details": details["rows"].get(item.instrument_id),
             "partial_exemption": partial_exemption_view(item.instrument_id, date.today())
             if item.asset_type in {"ETF", "fund"} else None,
         } for item in instruments)
@@ -3115,7 +3118,7 @@ def create_app(
         # Nur Vorschlag: WKN aus deutscher ISIN („DE000“ + WKN), wenn das Feld leer ist; übernommen erst per Knopf und Speichern.
         derived_wkn = wkn_from_german_isin(form.isin) if form.isin and not form.wkn.strip() else None
         return render_template(
-            "instruments.html", rows=rows, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
+            "instruments.html", rows=rows, details=details, types=tuple(INSTRUMENT_TYPE_LABELS.items()), error=error, saved=saved,
             form=form, lookup=lookup, derived_wkn=derived_wkn, lookup_enabled=workflow.online_lookup_enabled(), applied=applied,
             type_labels=INSTRUMENT_TYPE_LABELS, review_filter=review_filter,
             ter_status=TER_STATUS.get(request.args.get("ter", "")), ter_instrument=request.args.get("ter_id", ""),
@@ -4665,16 +4668,25 @@ def create_app(
         return {"rows": rows, "parts": report["rows"], "totals": totals, "error": report["error"], "day": day_total,
                 "data_revision": data_revision}
 
-    def development_years() -> int:
-        """Zeitraum der Spalte „Kursentwicklung“: Auswahl der Seite, sonst die zuletzt auf diesem Gerät gewählte."""
-        chosen = request.args.get("entwicklung") or request.cookies.get("v10_entwicklung")
-        return next((years for years in DEVELOPMENT_YEARS if str(years) == chosen), DEVELOPMENT_YEARS[0])
+    def development_periods() -> tuple[int, ...]:
+        """Spalten „Kursentwicklung“ (Monate): Auswahl der Seite, sonst die zuletzt auf diesem Gerät gewählte, sonst alle.
+        „0“ blendet alle aus."""
+        chosen = request.args.get("zeitraeume") or request.cookies.get("v10_kurszeitraeume") or ""
+        values = set(chosen.split(","))
+        found = tuple(months for months in DEVELOPMENT_PERIODS if str(months) in values)
+        return found if found or values == {"0"} else DEVELOPMENT_PERIODS
 
-    def development_view(item, years: int) -> dict:
+    def period_view(months: int) -> dict:
+        years = months // 12
+        return {"months": months, "label": f"{years}\u00a0J" if years else f"{months}\u00a0M",
+                "long": f"{years} {'Jahr' if years == 1 else 'Jahren'}" if years else f"{months} Monaten"}
+
+    def development_view(item, months: int) -> dict:
         """Kursentwicklung (V10-429) aus application/price_development; nur Formatierung."""
+        period = period_view(months)
         if item is None or item.ratio is None:
-            return {"ratio": None, "start": None, "title": f"Unbekannt: {item.reason}" if item is not None else "Unbekannt"}
-        return {"ratio": neu_view.percent_view(item.ratio), "start": f"{item.start:%d.%m.%Y}",
+            return {**period, "ratio": None, "title": f"Unbekannt: {item.reason}" if item is not None else "Unbekannt"}
+        return {**period, "ratio": neu_view.percent_view(item.ratio),
                 "title": f"Kurs in Euro vom {item.end:%d.%m.%Y} gegenüber {item.start:%d.%m.%Y}, ohne Dividenden, unabhängig vom Kaufdatum"}
 
     def day_change_view(items) -> dict:
@@ -4952,12 +4964,13 @@ def create_app(
         detail = neu_position_view(as_of, step, requested_depot, pos, view) if pos else None
         if detail is None:
             pos = ""  # Position am Stichtag nicht im Bestand: Detailbereich bleibt zu
-        years, developments = development_years(), {}
+        periods, developments = development_periods(), {}
         try:
-            developments = workflow.get_price_developments(as_of, years, tuple(row["instrument_id"] for row in view["rows"]))
+            developments = workflow.get_price_developments(as_of, periods, tuple(row["instrument_id"] for row in view["rows"]))
         except ApplicationError as failure:
             error = error or failure.message
-        rows = tuple({**row, "development": development_view(developments.get(row["instrument_id"]), years)} for row in view["rows"])
+        rows = tuple({**row, "developments": tuple(development_view(developments.get(row["instrument_id"], {}).get(months), months)
+                                                         for months in periods)} for row in view["rows"])
         selected = next((item for item in depots if item.account_id == requested_depot), None)
         depot_arg = {"depot": requested_depot} if requested_depot else {}
         response = make_response(render_template(
@@ -4966,9 +4979,11 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS,
             depots=depots, selected_depot=requested_depot, selected=selected, rows=rows, totals=view["totals"], day_total=view["day"],
             depot_count=len({depot for row in rows for depot in row["depots"]}), error=error,
-            detail=detail, pos=pos, data_revision=view["data_revision"], years=years,
-            year_links=tuple((value, url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos), entwicklung=value))
-                             for value in DEVELOPMENT_YEARS),
+            detail=detail, pos=pos, data_revision=view["data_revision"], periods=tuple(map(period_view, periods)),
+            period_links=tuple({**period_view(months), "shown": months in periods, "url": url_for(
+                "neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos),
+                zeitraeume=",".join(str(value) for value in DEVELOPMENT_PERIODS if (value in periods) != (value == months)) or "0")}
+                for months in DEVELOPMENT_PERIODS),
             export_url=url_for("neu_depot_holdings_export", **neu_page_args(as_of, step, requested_depot)),
             classic_url=url_for("depot_holdings_page", date=as_of.isoformat(), step=step, **depot_arg),
             nav=neu_view.NEU_NAV, active="neu_depot_holdings_page",
@@ -4977,9 +4992,9 @@ def create_app(
             branch=branch, commit=commit, profile=profile))
         if partial:
             response.headers["HX-Push-Url"] = url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, pos))
-        if "entwicklung" in request.args:
+        if "zeitraeume" in request.args:
             # Reine Anzeigeauswahl je Gerät, wie der Schalter X-Ray.
-            response.set_cookie("v10_entwicklung", str(years), max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
+            response.set_cookie("v10_kurszeitraeume", ",".join(map(str, periods)) or "0", max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
         return response
 
     @app.get("/neu/abgleich")
@@ -6476,8 +6491,8 @@ def create_app(
                         for index, member in enumerate(members):
                             if member["classification_source"] == MANUAL or (
                                     unassigned and index < 50 and member["name"] != "Nicht aufgelöster Depotanteil"):
-                                member["edit_url"] = url_for("neu_security_details", wertpapier=details_key(member["isin"], member["name"]),
-                                                             name=member["name"], dim=dim)
+                                member["edit_url"] = url_for("instruments_page", wertpapier=details_key(member["isin"], member["name"]),
+                                                             name=member["name"], dim=dim, _anchor="details-form")
                         if dim == "groesse":
                             for member, position in zip(members, positions):
                                 value = position.market_cap_eur
@@ -6611,9 +6626,7 @@ def create_app(
     from portman_v10.web.security_page import register_security_page
     from portman_v10.web.security_details import register_security_details
 
-    register_security_details(app, workflow, all_pages=all_pages, page_args=lambda: dict(
-        csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)), nav=neu_view.NEU_NAV, active="neu_analysis_page",
-        branch=branch, commit=commit, profile=profile))
+    register_security_details(app, workflow, all_pages=all_pages)
     security_returns_view = register_security_page(
         app, workflow, state=neu_request_state, all_pages=all_pages, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
         shares=share_count, holdings=neu_holdings_view, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS,

@@ -154,7 +154,7 @@
       </nav>
       {% if dim not in look_dims %}<p class="note">Diese Gewichtung gilt für die gehaltenen Wertpapiere; der Schalter X-Ray ändert sie nicht.</p>
       {% elif not xray_on %}<p class="note">X-Ray ist aus: Fonds und ETFs stehen ungeteilt in einer eigenen Gruppe, zugeordnet sind nur direkt gehaltene Wertpapiere.</p>{% endif %}
-      {% if dim in look_dims %}<p class="note"><a href="{{ url_for('neu_security_details', dim=dim) }}">Sektor, Branche, Land oder Größe von Hand eintragen</a></p>{% endif %}
+      {% if dim in look_dims %}<p class="note"><a href="{{ url_for('instruments_page', dim=dim) }}">Sektor, Branche, Land oder Größe von Hand eintragen</a></p>{% endif %}
       <div id="an-sec-{{ further_section.key }}">{{ weight_block(further_section, "") }}</div>
     </section>
     {% endif %}

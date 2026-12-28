@@ -292,15 +292,23 @@ dd { margin: 0; }
 .holdings-toolbar > select, .holdings-toolbar > input { min-height: 1.8rem; padding: .12rem .35rem; }
 .small-button { font-size: .78rem; padding: .16rem .48rem; margin: 0; }
 .instrument-table-scroll { margin-bottom: 1.25rem; }
+@media (max-width: 75rem) { .instrument-table-scroll { contain: inline-size; overflow-x: auto; } }
 .instrument-list-compact { min-width: 1120px; table-layout: fixed; font-size: .78rem; }
 .instrument-list-compact th, .instrument-list-compact td { padding: .2rem .32rem; vertical-align: middle; }
 .instrument-list-compact .instrument-name-col { width: 18rem; }
-#instrument-stock-list { min-width: 760px; }
-#instrument-stock-list .instrument-name-col { width: 25rem; }
-#instrument-stock-list th:nth-child(2) { width: 10rem; }
-#instrument-stock-list th:nth-child(3), #instrument-stock-list th:nth-child(4) { width: 8rem; }
-#instrument-stock-list th:nth-child(5) { width: 10rem; }
-#instrument-stock-list th:last-child { width: 6.5rem; }
+#instrument-stock-list { min-width: 1080px; }
+#instrument-stock-list .instrument-name-col { width: 15rem; }
+#instrument-stock-list th:nth-child(2) { width: 9.5rem; }
+#instrument-stock-list th:nth-child(6) { width: 6.5rem; }
+#instrument-stock-list th:nth-child(7) { width: 9.5rem; }
+#instrument-stock-list th:last-child { width: 5.5rem; }
+.fact small { display: block; color: var(--muted); font-size: .68rem; }
+.fact .fact-manual { color: var(--accent); font-weight: 600; }
+.instrument-facts { display: flex; flex-wrap: wrap; gap: .1rem .35rem; align-items: baseline; font-size: .7rem; }
+.instrument-facts .fact { margin-right: .3rem; }
+.fact-pair:has(.fact-missing) { display: none; }
+.instrument-facts .fact small { display: inline; }
+.details-form { scroll-margin-top: 1rem; }
 #instrument-fund-list { min-width: 920px; font-size: .73rem; }
 #instrument-fund-list .instrument-name-col { width: 12rem; }
 #instrument-fund-list th:nth-child(2) { width: 5.5rem; }
@@ -478,3 +486,5 @@ details.total-gaps li { white-space: normal; }
 .account-unused { margin: .6rem 0 .2rem; }
 .bank-group tr { scroll-margin-top: 4rem; }
 .bank-group tr:target > td { background: var(--accent-soft); }
+/* Handy: breite Tabellen rollen im Inhalt, die Seite selbst bleibt so breit wie das Display (V10-434) */
+@media (max-width: 48rem) { .app-main { min-width: 0; max-width: 100vw; } .app-main > main { position: relative; min-width: 0; overflow-x: auto; } }

@@ -6,10 +6,11 @@ der Gewichtungen, kein Buchungsinhalt."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
-from portman_v10.application.company_size_analysis import SIZE_CLASSES
-from portman_v10.application.region_analysis import country_names
-from portman_v10.application.sector_analysis import INDUSTRY_GROUPS, MANUAL, SECTOR_NAMES
+from portman_v10.application.company_size_analysis import SIZE_CLASSES, size_class
+from portman_v10.application.region_analysis import country_code, country_names
+from portman_v10.application.sector_analysis import INDUSTRY_GROUPS, MANUAL, SECTOR_NAMES, sector_label
 
 SIZE_NAMES = tuple(name for _threshold, name in SIZE_CLASSES)
 FIELDS = ("sector", "industry", "country", "size")
@@ -32,6 +33,35 @@ class SecurityDetails:
             if value and value not in allowed:
                 return f"{label}: Der Wert ist nicht in der Auswahl."
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class AutomaticValue:
+    """Automatisch ermittelter Wert eines Feldes (Schlüssel wie bei der Angabe von Hand) und seine Quelle."""
+    value: str
+    source: str | None = None
+
+
+def automatic_details(rows, as_of: date) -> dict[str, dict[str, AutomaticValue]]:
+    """V10-432: je ISIN die Werte, die ohne Angabe von Hand gelten; unbekannte Felder fehlen."""
+    result = {}
+    for row in rows:
+        found = {}
+        sector = sector_label(row.get("sector"))
+        if sector:
+            found["sector"] = AutomaticValue(sector, row.get("sector_basis"))
+        industry = row.get("industry_classification") or {}
+        code = str(industry.get("industry_group_code") or "")
+        if code in INDUSTRY_GROUPS:
+            found["industry"] = AutomaticValue(code, industry.get("classification_system"))
+        country = country_code(row.get("country_code") or row.get("country"))
+        if country:
+            found["country"] = AutomaticValue(country, row.get("country_basis"))
+        size, _value, snapshot = size_class(row, as_of)
+        if size:
+            found["size"] = AutomaticValue(size, f"Marktkapitalisierung vom {date.fromisoformat(snapshot['as_of'][:10]):%d.%m.%Y}")
+        result[row["isin"]] = found
+    return result
 
 
 def details_key(isin: str | None, name: str) -> str:

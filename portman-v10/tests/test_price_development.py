@@ -1,11 +1,11 @@
-"""V10-429: Kursentwicklung über 1, 3 und 5 Jahre aus dem Kurscache, ohne Netzabruf."""
+"""V10-429: Kursentwicklung über 3 Monate bis 10 Jahre aus dem Kurscache, ohne Netzabruf."""
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from portman_v10.application.contracts import InstrumentInput
-from portman_v10.application.price_development import price_development, years_before
+from portman_v10.application.price_development import months_before, price_development
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -16,13 +16,15 @@ TODAY = date(2026, 3, 31)
 
 class RuleTests(unittest.TestCase):
     def test_ratio_leap_day_and_unknown_cases(self):
-        self.assertEqual(years_before(date(2024, 2, 29), 1), date(2023, 2, 28))
+        self.assertEqual(months_before(date(2024, 2, 29), 12), date(2023, 2, 28))
+        self.assertEqual(months_before(date(2026, 5, 31), 3), date(2026, 2, 28), "Monatsletzter")
+        self.assertEqual(months_before(date(2026, 3, 31), 3), date(2025, 12, 31), "über den Jahreswechsel")
         start, end = (date(2025, 3, 31), RationalAmount(80)), (TODAY, RationalAmount(100))
-        self.assertEqual(price_development(TODAY, 1, start, end).ratio, RationalAmount(1, 4))
-        self.assertIsNone(price_development(TODAY, 1, None, end).ratio)
-        self.assertIsNone(price_development(TODAY, 1, start, None).ratio)
-        self.assertIsNone(price_development(TODAY, 1, (date(2025, 3, 31), RationalAmount(0)), end).ratio)
-        other_scale = price_development(TODAY, 1, start, (TODAY, RationalAmount(30000)), RationalAmount(95))
+        self.assertEqual(price_development(TODAY, 12, start, end).ratio, RationalAmount(1, 4))
+        self.assertIsNone(price_development(TODAY, 12, None, end).ratio)
+        self.assertIsNone(price_development(TODAY, 12, start, None).ratio)
+        self.assertIsNone(price_development(TODAY, 12, (date(2025, 3, 31), RationalAmount(0)), end).ratio)
+        other_scale = price_development(TODAY, 12, start, (TODAY, RationalAmount(30000)), RationalAmount(95))
         self.assertIsNone(other_scale.ratio, "Zertifikat in anderer Notierung: unbekannt statt tausende Prozent")
         self.assertIn("passen nicht zusammen", other_scale.reason)
 
@@ -43,8 +45,8 @@ class CacheTests(unittest.TestCase):
             db.executemany("INSERT INTO observations VALUES(?,?,?,?,?,?,?,'2026-03-31')",
                            [(kind, instrument, provider, currency, basis, day, value) for day, value in values])
 
-    def _development(self, years=1, as_of=TODAY):
-        return self.workflow.get_price_developments(as_of, years, (self.instrument,))[self.instrument]
+    def _development(self, months=12, as_of=TODAY):
+        return self.workflow.get_price_developments(as_of, (months,), (self.instrument,))[self.instrument][months]
 
     def test_missing_cache_is_unknown_and_not_created(self):
         self.assertIsNone(self._development().ratio)
@@ -54,10 +56,16 @@ class CacheTests(unittest.TestCase):
         self._prices("EUR", ("2025-03-28", "80"), ("2025-04-01", "1"), ("2026-03-30", "100"))
         found = self._development()
         self.assertEqual((found.ratio, found.start, found.end), (RationalAmount(1, 4), date(2025, 3, 28), date(2026, 3, 30)))
-        self.assertIsNone(self._development(3).ratio, "kein Kurs von vor drei Jahren")
+        self.assertIsNone(self._development(36).ratio, "kein Kurs von vor drei Jahren")
         self._prices("EUR", ("2023-03-31", "50"))
-        self.assertEqual(self._development(3).ratio, RationalAmount(1))
+        self.assertEqual(self._development(36).ratio, RationalAmount(1))
         self.assertIsNone(self._development(as_of=date(2026, 9, 30)).ratio, "letzter Kurs zu alt")
+
+    def test_several_periods_at_once(self):
+        self._prices("EUR", ("2016-03-31", "25"), ("2025-12-31", "125"), ("2026-03-31", "100"))
+        found = self.workflow.get_price_developments(TODAY, (3, 12, 120), (self.instrument,))[self.instrument]
+        self.assertEqual({months: item.ratio for months, item in found.items()},
+                         {3: RationalAmount(-1, 5), 12: None, 120: RationalAmount(3)})
 
     def test_foreign_currency_needs_the_exchange_rate_of_the_day(self):
         self._prices("USD", ("2025-03-31", "100"), ("2026-03-31", "120"))

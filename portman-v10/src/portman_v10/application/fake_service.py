@@ -2138,9 +2138,9 @@ class FakeService(OfflineOnlineService):
         self.get_instrument(instrument_id)
         return price_history(getattr(self, "daily_closes", {}).get(instrument_id, ()))
 
-    def get_price_developments(self, as_of, years, instrument_ids):
+    def get_price_developments(self, as_of, periods, instrument_ids):
         known = getattr(self, "price_developments", {})
-        return {key: known[key, years] for key in instrument_ids if (key, years) in known}
+        return {key: {period: known[key, period] for period in periods if (key, period) in known} for key in instrument_ids}
 
     def get_price_marks(self):
         return dict(getattr(self, "price_marks", {}))
@@ -2158,6 +2158,9 @@ class FakeService(OfflineOnlineService):
 
     def get_security_details(self):
         return dict(getattr(self, "security_details", {}))
+
+    def get_automatic_security_details(self, isins, as_of=None):
+        return {isin: dict(getattr(self, "automatic_details", {}).get(isin, {})) for isin in isins}
 
     def save_security_details(self, key, value):
         if value.problem() or not key:

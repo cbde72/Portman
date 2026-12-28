@@ -33,6 +33,17 @@ class SizeGroup:
     positions: tuple[SizePosition, ...]
 
 
+def size_class(row, as_of: date):
+    """Größenklasse, Marktkapitalisierung in EUR und deren Datensatz laut Datenserver; None = unbekannt."""
+    snapshots = [item for item in row.get("market_cap_snapshots", ()) if item.get("as_of", "") <= as_of.isoformat()
+                 and item.get("market_cap_eur") is not None]
+    snapshot = max(snapshots, key=lambda item: item["as_of"], default=None)
+    value = Decimal(str(snapshot["market_cap_eur"])) if snapshot else None
+    if value is None or not value.is_finite() or value <= 0:
+        return None, None, None
+    return next(name for threshold, name in SIZE_CLASSES if value >= threshold), value, snapshot
+
+
 def size_groups(rows, as_of: date):
     groups = {}
     total = RationalAmount(0)
@@ -40,17 +51,9 @@ def size_groups(rows, as_of: date):
         ratio = row_ratio(row)
         if not ratio.numerator:
             continue
-        snapshots = [item for item in row.get("market_cap_snapshots", ()) if item.get("as_of", "") <= as_of.isoformat()
-                     and item.get("market_cap_eur") is not None]
-        snapshot = max(snapshots, key=lambda item: item["as_of"], default=None)
-        value = Decimal(str(snapshot["market_cap_eur"])) if snapshot else None
-        label = UNCLASSIFIED
-        if value is not None and value.is_finite() and value > 0:
-            label = next(name for threshold, name in SIZE_CLASSES if value >= threshold)
-        else:
-            value = None
-            if row.get("is_fund"):
-                label = FUNDS
+        label, value, snapshot = size_class(row, as_of)
+        if label is None:
+            label = FUNDS if row.get("is_fund") else UNCLASSIFIED
         source = snapshot.get("source") if value is not None else None
         if row.get("size_class"):       # Angabe von Hand
             label, source = row["size_class"], MANUAL

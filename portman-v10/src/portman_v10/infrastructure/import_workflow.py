@@ -2317,17 +2317,17 @@ class ImportWorkflow(OnlineServiceMixin):
                     break
         return closes, error
 
-    def get_price_developments(self, as_of, years, instrument_ids):
-        """V10-429: Kursentwicklung über N Jahre; Datenstand = Datenrevision und Änderungszeit des Kurscaches."""
+    def get_price_developments(self, as_of, periods, instrument_ids):
+        """V10-429: Kursentwicklung je Zeitraum (Monate); Datenstand = Datenrevision und Änderungszeit des Kurscaches."""
         from portman_v10.infrastructure.price_development import build_price_developments
 
         cache = self.store.path.parent / "market_cache.sqlite"
         with closing(self.store.connect()) as connection:
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
-        key = (as_of, years, tuple(instrument_ids), revision, cache.stat().st_mtime_ns if cache.exists() else None)
+        key = (as_of, tuple(periods), tuple(instrument_ids), revision, cache.stat().st_mtime_ns if cache.exists() else None)
         remembered = getattr(self, "_price_developments", None)
         if remembered is None or remembered[0] != key:
-            remembered = self._price_developments = (key, build_price_developments(self, as_of, years, tuple(instrument_ids)))
+            remembered = self._price_developments = (key, build_price_developments(self, as_of, tuple(periods), tuple(instrument_ids)))
         return remembered[1]
 
     def get_price_marks(self):
@@ -2775,6 +2775,14 @@ class ImportWorkflow(OnlineServiceMixin):
         from portman_v10.infrastructure.security_details import load_details
 
         return load_details(self.store.path.parent)
+
+    def get_automatic_security_details(self, isins, as_of=None):
+        """V10-432: vom Datenserver ermittelte Werte je ISIN, wie sie die Gewichtungen ohne Angabe von Hand verwenden."""
+        from portman_v10.application.security_details import automatic_details
+        from portman_v10.infrastructure.xray import security_facts
+
+        day = as_of or date.today()
+        return automatic_details(security_facts(isins, as_of=day), day)
 
     def save_security_details(self, key, value):
         from portman_v10.infrastructure.security_details import save_details

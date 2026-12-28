@@ -8,11 +8,12 @@ from contextlib import closing
 from datetime import date
 
 from portman_v10.application.price_development import (
-    END_LOOKBACK_DAYS, START_LOOKBACK_DAYS, PriceDevelopment, price_development, years_before)
+    END_LOOKBACK_DAYS, START_LOOKBACK_DAYS, PriceDevelopment, months_before, price_development)
 from portman_v10.domain.rational import RationalAmount
 
 
-def build_price_developments(service, as_of: date, years: int, instrument_ids: tuple[str, ...]) -> dict[str, PriceDevelopment]:
+def build_price_developments(service, as_of: date, periods: tuple[int, ...],
+                             instrument_ids: tuple[str, ...]) -> dict[str, dict[int, PriceDevelopment]]:
     from portman_v10.infrastructure.cached_closes import CachedCloses
     from portman_v10.infrastructure.performance_bridge import _PriceBook, _RateBook
     from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
@@ -27,17 +28,19 @@ def build_price_developments(service, as_of: date, years: int, instrument_ids: t
             value = rates.convert(price.price, price.currency, "EUR", price.day)
             if value is not None:
                 ends[instrument_id] = (price.day, value)
-    result, target = {}, years_before(as_of, years)
+    result = {}
     with CachedCloses(service.store.path.parent, splits) as closes:
         for instrument in service.store.get_instruments(instrument_ids):
             key = instrument.instrument_id
-            start = closes.last(instrument, target, START_LOOKBACK_DAYS, as_of)
             newest = closes.last(instrument, as_of, END_LOOKBACK_DAYS, as_of)
             end = ends.get(key)
             if newest is not None and (end is None or end[0] < newest[0]):
                 end = newest
-            result[key] = price_development(as_of, years, start, end, newest[1] if newest else None)
-    return {key: result.get(key) or price_development(as_of, years, None, ends.get(key)) for key in instrument_ids}
+            result[key] = {months: price_development(
+                as_of, months, closes.last(instrument, months_before(as_of, months), START_LOOKBACK_DAYS, as_of), end,
+                newest[1] if newest else None) for months in periods}
+    return {key: result.get(key) or {months: price_development(as_of, months, None, ends.get(key)) for months in periods}
+            for key in instrument_ids}
 
 
 __all__ = ["build_price_developments"]

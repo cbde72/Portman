@@ -119,21 +119,30 @@ class NeuBestandPageTests(unittest.TestCase):
         from portman_v10.application.price_development import PriceDevelopment
         key = self.instrument.instrument_id
 
-        def developments(_self, as_of, years, ids):
-            return {item: PriceDevelopment(RationalAmount(years, 4), as_of, date(2026 - years, 3, 31), as_of) if item == key
-                    else PriceDevelopment(None, as_of, reason="kein Kurs von damals im Kurscache") for item in ids}
+        def developments(_self, as_of, periods, ids):
+            return {item: {months: PriceDevelopment(RationalAmount(months, 48), as_of, date(2025, 3, 31), as_of) if item == key
+                           else PriceDevelopment(None, as_of, reason="kein Kurs von damals im Kurscache") for months in periods} for item in ids}
+
+        def page(query=""):
+            html = unescape(self._get("/neu/bestand?date=2026-03-31" + query)[0].get_data(as_text=True))
+            return html, [part.split("</td>")[0] for part in html.split("data-development=")[1:]]
         with patch("portman_v10.infrastructure.import_workflow.ImportWorkflow.get_price_developments", developments):
-            html = unescape(self._get("/neu/bestand?date=2026-03-31")[0].get_data(as_text=True))
-            cells = [part.split("</td>")[0] for part in html.split("data-development")[1:]]
-            self.assertEqual(len(cells), 2)
-            self.assertIn("+25,00", cells[0])
-            self.assertIn("seit 31.03.2025", cells[0])
-            self.assertIn("kein Kurs von damals", cells[1])
-            self.assertIn("–", cells[1], "ohne Kurs unbekannt, nie 0")
-            chosen = unescape(self._get("/neu/bestand?date=2026-03-31&entwicklung=3")[0].get_data(as_text=True))
-            self.assertIn("+75,00", chosen.split("data-development")[1].split("</td>")[0])
-            again = unescape(self._get("/neu/bestand?date=2026-03-31&entwicklung=7")[0].get_data(as_text=True))
-            self.assertIn("Kurs 1\u00a0J</th>", again, "unbekannter Zeitraum: ein Jahr")
+            html, cells = page()
+            self.assertEqual([cell[:5].split('"')[1] for cell in cells], ["3", "12", "36", "60", "120"] * 2)
+            self.assertIn("+6,25", cells[0])
+            self.assertIn("+250,00", cells[4])
+            self.assertIn("gegenüber 31.03.2025", cells[1])
+            self.assertIn("kein Kurs von damals", cells[5])
+            self.assertIn("–", cells[5], "ohne Kurs unbekannt, nie 0")
+            self.assertIn('colspan="12"', html)
+            for label in ("3\u00a0M", "10\u00a0J"):
+                self.assertIn(f"{label}</th>", html)
+            html, cells = page("&zeitraeume=12,120")
+            self.assertEqual(len(cells), 4)
+            self.assertIn('colspan="9"', html)
+            self.assertEqual(len(page()[1]), 4, "Auswahl gemerkt")
+            self.assertEqual(len(page("&zeitraeume=0")[1]), 0)
+            self.assertEqual(len(page("&zeitraeume=7")[1]), 10, "unbekannter Zeitraum: alle")
 
     def test_all_depots_show_positions_and_core_totals_in_german_notation(self):
         response, core = self._get("/neu/bestand?date=2026-03-31")

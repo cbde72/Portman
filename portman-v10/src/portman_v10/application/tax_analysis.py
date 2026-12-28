@@ -187,6 +187,25 @@ def infer_zero_exemption_for_advance(items: list[dict]) -> list[dict]:
             else item for item in items]
 
 
+def _gross_before_source_tax(components: tuple[TaxComponentValue, ...]) -> tuple[TaxComponentValue, ...]:
+    """V10-434: Der ING-Ertrag „brutto“ ist bereits um die ausländische Quellensteuer gekürzt (Parser 4.44), der von Baader
+    nicht. Ergibt er mit der belegten Quellensteuer die Bemessungsgrundlage (Rundung bis 0,02 €), zählt für die Summen der volle
+    Ertrag, also Betrag und Quellensteuer zusammen."""
+    def amounts(kind, subtype):
+        found = [value for value in components if (value.component_type, value.subtype) == (kind, subtype)]
+        known = found and all(value.amount is not None and (value.currency or "EUR") == "EUR" for value in found)
+        return [Decimal(value.amount.text) for value in found] if known else []
+
+    gross, source_tax, basis = amounts(*GROSS_KEY), amounts("tax", "WITHHOLDING_TAX"), amounts("other", "assessment_basis")
+    if len(gross) != 1 or len(source_tax) != 1 or len(basis) != 1 or not source_tax[0]:
+        return components
+    full = gross[0] + abs(source_tax[0])
+    if abs(full - basis[0]) > Decimal("0.02") or abs(gross[0] - basis[0]) <= Decimal("0.02"):
+        return components
+    return tuple(replace(value, amount=ExactValue(format(full, "f")), derived=True)
+                 if (value.component_type, value.subtype) == GROSS_KEY else value for value in components)
+
+
 def taxable_gross_components(components: tuple[TaxComponentValue, ...]) -> tuple[TaxComponentValue, ...]:
     """Baader B7: Leistung aus dem steuerlichen Einlagekonto ist kein Kapitalertrag. Für Summen „Ertrag brutto“ wird sie vom
     belegten Bruttoertrag abgezogen (exakt, als abgeleitet gekennzeichnet); unbekannte Werte bleiben unbekannt."""
@@ -194,7 +213,7 @@ def taxable_gross_components(components: tuple[TaxComponentValue, ...]) -> tuple
     repayments = [value for value in components
                   if value.component_type == "other" and value.subtype == "capital_repayment" and value.amount is not None]
     if not repayments:
-        return components
+        return _gross_before_source_tax(components)
     gross = [value for value in components if (value.component_type, value.subtype) == GROSS_KEY]
     if (len(gross) != 1 or len(repayments) != 1 or gross[0].amount is None
             or (gross[0].currency or "EUR") != (repayments[0].currency or "EUR")):

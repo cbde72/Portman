@@ -132,6 +132,18 @@ class CapitalRepaymentTests(unittest.TestCase):
         unknown = (other("gross_income", None), other("capital_repayment", "4.10"))
         self.assertIsNone(taxable_gross_components(unknown)[0].amount)
 
+    def test_ing_gross_after_foreign_tax_counts_in_full(self):
+        def values(gross, basis, *source_tax):
+            return (TaxComponentValue("other", "gross_income", "EUR", ExactValue(gross)),
+                    TaxComponentValue("other", "assessment_basis", "EUR", ExactValue(basis)),
+                    *(TaxComponentValue("tax", "WITHHOLDING_TAX", "EUR", ExactValue(tax) if tax else None) for tax in source_tax))
+        found = taxable_gross_components(values("85", "100", "15"))[0]
+        self.assertEqual((found.amount.text, found.derived), ("100", True))
+        self.assertEqual(taxable_gross_components(values("84.99", "100", "15"))[0].amount.text, "99.99", "Rundung der Bank")
+        for unchanged in (values("100", "100", "15"), values("85", "99", "15"), values("85", "100", None), values("85", "100"),
+                          values("85", "100", "0")):
+            self.assertEqual(taxable_gross_components(unchanged), unchanged, "Baader nennt den vollen Ertrag; Unklares bleibt")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,8 +80,8 @@ def _copy_result(result):
     return {**result, "rows": [dict(row) for row in result["rows"]]}
 
 
-def combined_positions(weighting, holdings, masters, *, all_positions=False, industry_groups=False, geography=False, market_caps=False, market_cap_as_of=None, holdings_as_of=None):
-    """Bewerteten Depotbestand übertragen und die aufgelösten Positionen abrufen."""
+def _connection():
+    """Adresse und Lesefunktionen des Datenservers; Antworten werden begrenzt lange zwischengespeichert."""
     base = os.environ.get("PORTMAN_V10_DATASERVER_URL", "http://192.168.22.81:8765").rstrip("/")
     if not base.endswith("/api/v1"):
         base += "/api/v1"
@@ -104,6 +104,30 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
             with urlopen(url, timeout=20) as response:
                 return response.read().decode("utf-8-sig")
         return _cached(_resource_cache, ("text", url), _RESOURCE_ENTRIES, load)
+
+    return base, fetch, call, fetch_text
+
+
+def security_facts(isins, *, as_of=None):
+    """Zeilen mit Sektor, Branche, Land und Marktkapitalisierung je ISIN nach denselben Regeln wie die Gewichtungen, aber
+    ohne Depotbestand und ohne die lange kombinierte Positionsliste (V10-432)."""
+    base, fetch, call, fetch_text = _connection()
+    rows = [{"name": isin, "isin": isin, "total_weight_pct": 1} for isin in sorted(set(isins))]
+    if not rows:
+        return []
+    catalog = fetch("/holdings" + ("?" + urlencode({"as_of": as_of.isoformat()}) if as_of else ""))
+    for row in rows:      # ohne Depotbestand kommt jede Fondsliste als Quelle in Frage
+        row["funds"] = [{"isin": fund["isin"]} for fund in catalog["data"]]
+    _enrich_sectors(rows, catalog["data"], base, call, fetch_text)
+    _enrich_countries(rows, catalog["data"], base, call, fetch_text)
+    _enrich_industries(rows, call)
+    _enrich_market_caps(rows, call, as_of)
+    return rows
+
+
+def combined_positions(weighting, holdings, masters, *, all_positions=False, industry_groups=False, geography=False, market_caps=False, market_cap_as_of=None, holdings_as_of=None):
+    """Bewerteten Depotbestand übertragen und die aufgelösten Positionen abrufen."""
+    base, fetch, call, fetch_text = _connection()
 
     asset = weighting.dimensions[0]
     quantities = {item.instrument_id: item.current_quantity for item in holdings.combined}
@@ -164,44 +188,52 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
         return result
 
     if market_caps:
-        # Der Datenserver filtert die wachsende Historie vor der Übertragung.
-        query = urlencode({"as_of": market_cap_as_of.isoformat()}) if market_cap_as_of else ""
-        try:
-            response = call("/market-capitalizations" + ("?" + query if query else ""))
-            values = {item["isin"]: (item,) for item in response.get("data", ()) if item.get("isin")}
-        except HTTPError as failure:
-            if failure.code != 404:
-                raise
-            # Kompatibilität mit älteren Datenserver-Versionen.
-            fundamentals = call("/fundamentals")
-            values = {item["isin"]: item["market_cap_snapshots"] for item in fundamentals.get("data", ())
-                      if item.get("isin") and item.get("market_cap_snapshots")}
-        for row in result["rows"]:
-            row["market_cap_snapshots"] = values.get(row.get("isin"), ())
-        return result
-
-    if geography:
+        _enrich_market_caps(result["rows"], call, market_cap_as_of)
+    elif geography:
         _enrich_countries(result["rows"], catalog["data"], base, call, fetch_text)
-        return result
+    elif industry_groups:
+        _enrich_industries(result["rows"], call)
+    else:
+        _enrich_sectors(result["rows"], catalog["data"], base, call, fetch_text)
+    return result
 
-    if industry_groups:
-        # Der zentrale ISIN-Branchenstamm ist in den Stammdaten der
-        # Fundamentaldaten-API enthalten. Fehlende Zuordnungen bleiben sichtbar.
+
+def _enrich_market_caps(rows, call, as_of):
+    # Der Datenserver filtert die wachsende Historie vor der Übertragung.
+    query = urlencode({"as_of": as_of.isoformat()}) if as_of else ""
+    try:
+        response = call("/market-capitalizations" + ("?" + query if query else ""))
+        values = {item["isin"]: (item,) for item in response.get("data", ()) if item.get("isin")}
+    except HTTPError as failure:
+        if failure.code != 404:
+            raise
+        # Kompatibilität mit älteren Datenserver-Versionen.
         fundamentals = call("/fundamentals")
-        classifications = {item["isin"]: item["industry_classification"]
-                           for item in fundamentals.get("data", ())
-                           if item.get("isin") and item.get("industry_classification")}
-        for row in result["rows"]:
-            row["industry_classification"] = classifications.get(row.get("isin"))
-        return result
+        values = {item["isin"]: item["market_cap_snapshots"] for item in fundamentals.get("data", ())
+                  if item.get("isin") and item.get("market_cap_snapshots")}
+    for row in rows:
+        row["market_cap_snapshots"] = values.get(row.get("isin"), ())
 
+
+def _enrich_industries(rows, call):
+    # Der zentrale ISIN-Branchenstamm ist in den Stammdaten der
+    # Fundamentaldaten-API enthalten. Fehlende Zuordnungen bleiben sichtbar.
+    fundamentals = call("/fundamentals")
+    classifications = {item["isin"]: item["industry_classification"]
+                       for item in fundamentals.get("data", ())
+                       if item.get("isin") and item.get("industry_classification")}
+    for row in rows:
+        row["industry_classification"] = classifications.get(row.get("isin"))
+
+
+def _enrich_sectors(rows, funds, base, call, fetch_text):
     # Manche Emittentenlisten enthalten keine Sektorinformation. Bei gleicher ISIN
     # kann eine andere datierte Positionsliste die fehlende Klassifikation liefern.
     from portman_v10.application.sector_analysis import sector_label
-    missing = {row["isin"] for row in result["rows"]
+    missing = {row["isin"] for row in rows
                if row.get("isin") and row["total_weight_pct"] and not sector_label(row.get("sector"))}
     classifications = {}
-    for fund in catalog["data"]:
+    for fund in funds:
         snapshot = fund.get("latest")
         if not missing or not snapshot or snapshot.get("format") != "csv":
             continue
@@ -218,11 +250,11 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
             continue
 
     missing_by_fund = {}
-    for row in result["rows"]:
+    for row in rows:
         if row.get("isin") in missing:
             for fund in row.get("funds", ()):
                 missing_by_fund.setdefault(fund["isin"], set()).add(row["isin"])
-    for fund in catalog["data"]:
+    for fund in funds:
         snapshot = fund.get("latest")
         needed = missing_by_fund.get(fund["isin"], set()) & missing
         if not needed or not snapshot or snapshot.get("format") != "xlsx":
@@ -263,9 +295,8 @@ def combined_positions(weighting, holdings, masters, *, all_positions=False, ind
                         break
         except (OSError, ValueError):
             pass
-    for row in result["rows"]:
+    for row in rows:
         row["sector"] = sector_label(row.get("sector")) or classifications.get(row.get("isin"))
-    return result
 
 
 def _read_text(url):
