@@ -82,6 +82,13 @@ class ImportWorkflow(OnlineServiceMixin):
         self.store.mark_interrupted_import_jobs()
         self.store.repair_stale_balance_index()
 
+    def begin_page_reads(self) -> None:
+        """Beginn eines lesenden Seitenaufrufs: Bis ``end_page_reads`` im selben Thread teilen sich die Abfragen Verbindungen."""
+        self.store.connection_reuse.begin()
+
+    def end_page_reads(self) -> None:
+        self.store.connection_reuse.end()
+
     def upload_document(self, upload: DocumentUpload) -> DocumentUploadResult:
         document, duplicate = self.storage.add(upload)
         with self._lock:

@@ -20,6 +20,7 @@ from typing import Iterator
 from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.connection_reuse import BUSY_TIMEOUT_SECONDS, ConnectionReuse
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
@@ -669,6 +670,7 @@ class SQLiteStore:
         self.migrations_dir = Path(migrations_dir) if migrations_dir else Path(str(files("portman_v10.infrastructure.migrations")))
         # Je Thread: Datenbankkopie für Ergänzungsprobeläufe innerhalb eines Prüfdurchlaufs (complement_preview_session).
         self._complement_snapshot = threading.local()
+        self.connection_reuse = ConnectionReuse()
         self._search_totals: dict[tuple, tuple] = {}  # Buchungssuche: Anzahl und Summen je Datenstand und Filter
         local_actor = getpass.getuser().strip() or None
         local_device = socket.gethostname().strip() or None
@@ -832,7 +834,11 @@ class SQLiteStore:
             )
 
     def connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, isolation_level=None, timeout=30.0)
+        """Innerhalb eines lesenden Seitenaufrufs eine zurückgelegte Verbindung (connection_reuse), sonst immer eine neue."""
+        return self.connection_reuse.connect(self._open_connection)
+
+    def _open_connection(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, isolation_level=None, timeout=BUSY_TIMEOUT_SECONDS)
         self._configure_connection(connection)
         return connection
 
@@ -12180,7 +12186,7 @@ class SQLiteStore:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        connection = self.connect()
+        connection = self._open_connection()  # Schreibzugriffe nie auf einer wiederverwendeten Verbindung
         try:
             connection.execute("BEGIN IMMEDIATE")
             yield connection

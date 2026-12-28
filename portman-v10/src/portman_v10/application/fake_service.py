@@ -239,6 +239,9 @@ class FakeService(OfflineOnlineService):
     def list_import_folder_first_files(self, limit=50):
         return ()
 
+    def begin_page_reads(self): return None
+    def end_page_reads(self): return None
+
     def get_last_change(self):
         return None
 

@@ -1505,6 +1505,18 @@ def create_app(
     note_activity = getattr(background, "note_user_activity", None)
 
     @app.before_request
+    def share_connections_while_reading():
+        # V10-446: nur Seitenaufrufe; Formulare und Uploads arbeiten wie bisher mit eigenen Verbindungen.
+        if request.method in ("GET", "HEAD") and request.endpoint not in (None, "static", "health"):
+            workflow.begin_page_reads()
+            g.page_reads = True
+
+    @app.teardown_request
+    def release_connections(_error=None):
+        if g.pop("page_reads", False):
+            workflow.end_page_reads()
+
+    @app.before_request
     def pause_historical_computation():
         # V10-375: solange Seiten geöffnet werden, ruht die historische Vorberechnung.
         if note_activity is not None and request.endpoint not in (None, "static", "health"):

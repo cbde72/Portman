@@ -16,7 +16,7 @@ from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 
 class ReadOnlyStore(SQLiteStore):
-    def connect(self) -> sqlite3.Connection:
+    def _open_connection(self) -> sqlite3.Connection:
         uri = self.path.resolve().as_uri() + "?mode=ro"
         return self._configure_connection(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=30.0))
 

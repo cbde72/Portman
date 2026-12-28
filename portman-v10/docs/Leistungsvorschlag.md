@@ -42,19 +42,16 @@ Erster Aufruf ohne gespeicherte Ergebnisse, etwa nach einer Programmaktualisieru
 
 **Optimierung und Vergleichsliste (V10-445, 28. Dezember 2026):** Optimierung 0,50 → 0,15 s: Die Kurstage zählt jetzt die Datenbank, 246 Vergleiche alt gegen neu ohne Abweichung. Antwortet der Datenserver nicht, wartet die Vergleichsliste nur noch einmal statt zweimal.
 
-## Offen: Datenbankverbindungen wiederverwenden
+**Datenbankverbindungen wiederverwenden (V10-446, 28. Dezember 2026):** Je Seite öffnete das Programm bis zu 60 Verbindungen; jede kostet rund 2 ms, weil SQLite dabei das Schema neu liest. Jetzt teilen sich die Abfragen eines lesenden Seitenaufrufs wenige Verbindungen (`infrastructure/connection_reuse.py`). Am Ende des Aufrufs werden alle geschlossen, damit Sicherung und Serverabgleich die Datei frei vorfinden. Formulare, Importe, Hintergrund und jede schreibende Transaktion arbeiten mit eigenen Verbindungen. Warme Aufrufe an einer Kopie, in ms:
 
-Je Seite öffnet das Programm bis zu 60 Verbindungen; jede kostet rund 2 ms, weil SQLite dabei das Schema neu liest. Versuch an einer Kopie, warme Aufrufe in ms:
-
-| Seite | jetzt | mit Wiederverwendung |
+| Seite | vorher | nachher |
 |---|---|---|
-| Dashboard | 319 | 212 |
-| Steuern | 745 | 545 |
-| Depots | 260 | 149 |
-| Vermögensübersicht (bisherige Oberfläche) | 98 | 54 |
-| Portfolioanalyse | 56 | 36 |
-
-Betrifft jeden Datenbankzugriff, auch Buchen, Serverabgleich und Sicherung (dort muss die Datei frei sein). Deshalb nur für lesende Seitenaufrufe, mit unabhängiger Prüfung.
+| Dashboard | 336 | 225 |
+| Steuern | 639 | 483 |
+| Depots | 209 | 146 |
+| Wertpapiere | 315 | 102 |
+| Wertpapier bearbeiten | 279 | 98 |
+| Zuordnungen | 216 | 54 |
 
 ## Geprüft und verworfen
 
