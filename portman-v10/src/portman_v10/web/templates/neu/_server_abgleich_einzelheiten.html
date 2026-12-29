@@ -1,0 +1,17 @@
+{% macro line(entry) %}{% if entry.day %}<span class="sync-day">{{ entry.day }}</span> {% endif %}{% if entry.kind %}{{ entry.kind }}: {% endif %}{{ entry.text }}{% if entry.amount %} <span class="sync-amount">{{ entry.amount }}</span>{% endif %}{% endmacro %}
+<h3>Was ist verschieden?</h3>
+<div class="fee-table-wrap"><table class="fee-table sync-table" aria-label="Unterschiede je Bereich">
+  <thead><tr><th scope="col">Bereich</th><th scope="col" class="num">Dieser PC</th><th scope="col" class="num">Server</th><th scope="col" class="num">Nur PC</th><th scope="col" class="num">Geändert</th><th scope="col" class="num">Nur Server</th></tr></thead>
+  <tbody>{% for area in job.details.areas %}<tr{% if area.total %} class="sync-differs"{% endif %}><th scope="row">{% if area.total %}<a href="#abgleich-{{ area.key }}">{{ area.label }}</a>{% else %}{{ area.label }}{% endif %}</th><td class="num">{{ area.pc }}</td><td class="num">{{ area.server }}</td>{% for count in (area.new, area.changed, area.gone) %}<td class="num">{{ count or "–" }}</td>{% endfor %}</tr>
+  {% endfor %}</tbody></table></div>
+{% if not job.details.different %}<p>Buchungen, Belege, Konten und Zuordnungen sind auf beiden Seiten gleich.</p>{% endif %}
+{% if job.details.missing_documents %}<p>Dem Server {% if job.details.missing_documents == 1 %}fehlt 1 Beleg{% else %}fehlen {{ job.details.missing_documents }} Belege{% endif %} ({{ job.details.missing_size }}&nbsp;MB).</p>{% endif %}
+<p>{% if job.details.settings %}Einstellungen mit anderem Inhalt: {{ job.details.settings | join(", ") }}.{% else %}Die Einstellungen sind auf beiden Seiten gleich.{% endif %}</p>
+{% for area in job.details.different %}<details class="sync-area"{% if area.total <= 10 %} open{% endif %}>
+  <summary><strong>{{ area.label }}</strong> ({{ area.total }})</summary><div id="abgleich-{{ area.key }}">
+  {% for group in area.groups %}<h4>{{ group.title }}: {{ group.count }} <small>– {{ group.effect }}</small></h4>
+  <ul>{% for found in group.entries %}<li>{{ line(found.entry) }}{% if found.other %}<br><small>Auf dem Server: {{ line(found.other) }}</small>{% elif found.same_text %}<br><small>Weicht in einer hier nicht gezeigten Angabe ab.</small>{% endif %}</li>
+  {% endfor %}</ul>
+  {% if group.more %}<p class="muted">und {{ group.more }} weitere</p>{% endif %}
+  {% endfor %}</div></details>
+{% endfor %}

@@ -1,0 +1,178 @@
+{# Seite „Steuern“, Belege & Abgleich: Monate, Steuerarten, Wertpapiere, Abgleich mit der Bank und alle Einzelwerte. #}
+    <details id="an-tax-months-section" class="tax-section" open>
+      <summary><h3 id="an-tax-months-title">Steuern nach Monaten</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-months-title">
+      <figure class="card return-chart" id="an-tax-chart">
+        <figcaption class="cap-legend"><span class="cap-key tax-key-paid" aria-hidden="true"></span>Einbehaltene Steuern <span class="cap-key tax-key-refund" aria-hidden="true"></span>Erstattung</figcaption>
+        {% if tax.chart.bars %}
+        <svg viewBox="-4 0 {{ tax.chart.width + 72 }} {{ tax.chart.height }}" role="img" aria-label="Einbehaltene Steuern je Monat {{ tax.year }}">
+          {% for tick in tax.chart.ticks %}<line x1="0" x2="{{ tax.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ tax.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+          {% for bar in tax.chart.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.w }}" height="{{ bar.h }}" rx="2" class="{{ 'tax-refund' if bar.negative else 'tax-paid' }}{% if bar.partial %} is-partial{% endif %}"><title>{{ bar.tip }}</title></rect>{% endfor %}
+          {% for label in tax.chart.labels %}<text x="{{ label.x }}" y="{{ tax.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+        </svg>
+        {% else %}<p class="empty-title tax-chart-empty">Keine einbehaltenen Steuern belegt</p>{% endif %}
+      </figure>
+      {% if tax.months %}
+      <div class="card fee-table-wrap">
+        <table class="fee-table tax-table" id="an-tax-months">
+          <thead><tr><th scope="col">Monat</th>{% for column in tax.columns %}<th scope="col" class="num">{{ column }}</th>{% endfor %}</tr></thead>
+          <tbody>
+          {% for month in tax.months %}
+            <tr class="tax-month">
+              <th scope="row">{{ month.name }}</th>
+              {% for c in month.cells %}<td class="num">{{ tax_value(c) }}</td>{% endfor %}
+            </tr>
+            {% if month.notices %}
+            <tr class="tax-notices">
+              <td colspan="{{ tax.columns|length + 1 }}">
+                <details class="tax-fold"><summary>{{ month.notices|length }} {{ "Steuermitteilung" if month.notices|length == 1 else "Steuermitteilungen" }}</summary>
+                  <ul class="tax-notice-list">
+                    {% for notice in month.notices %}
+                    <li><span class="tax-notice-date">{{ notice.date }}</span> <a href="{{ notice.url }}">{{ notice.kind }}</a>{% if notice.instruments %} · {{ notice.instruments }}{% endif %}{% if notice.bank %} · {{ notice.bank }}{% endif %}{% if not notice.instruments and not notice.bank %} · –{% endif %}
+                      <span class="tax-notice-values">{% if notice.note %}<span class="muted">{{ notice.note }}</span>{% endif %}{% if notice.gross_income %}<span>{{ "Dividende" if notice.kind == "Ertrag/Dividende" else "Ertrag brutto" }} {{ notice.gross_income.text }}{% if notice.gross_income.currency %}&nbsp;{{ notice.gross_income.currency }}{% endif %}</span>{% elif notice.kind == "Ertrag/Dividende" %}<span>Dividende unbekannt</span>{% endif %}{% for value in notice.cells %}{% if value %}<span>{{ ("KapESt", "Soli")[loop.index0] }} {{ value.text }}{% if value.currency %}&nbsp;{{ value.currency }}{% endif %}{% if value.derived %} <span class="count" title="Aus dem Steuerbezug abgeleitet (keine Kirchensteuerpflicht)">abgeleitet</span>{% endif %}</span>{% endif %}{% endfor %}</span></li>
+                    {% endfor %}
+                  </ul>
+                </details>
+              </td>
+            </tr>
+            {% endif %}
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if tax.truncated %}<p class="note">Einzelliste gekürzt; die Summen enthalten alle Belege.</p>{% endif %}
+      {% endif %}
+    </section>
+    </details>
+
+    {% if tax.kinds %}
+    <details id="an-tax-kinds-section" class="tax-section">
+      <summary><h3 id="an-tax-kinds-title">Aufteilung nach Steuerart</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-kinds-title">
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-tax-kinds">
+          <thead><tr><th scope="col">Steuerart</th><th scope="col" class="num">Betrag</th><th scope="col" class="num">Belege</th></tr></thead>
+          <tbody>{% for kind in tax.kinds %}<tr><th scope="row">{{ kind.label }}</th><td class="num">{{ tax_value(kind) }}</td><td class="num">{{ kind.count }}</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+    </section>
+    </details>
+    {% endif %}
+
+    {% if tax.by_instrument %}
+    <details id="an-tax-instruments-section" class="tax-section">
+      <summary><h3 id="an-tax-instruments-title">Steuern nach Wertpapier</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-instruments-title">
+      <div class="card fee-table-wrap">
+        <table class="fee-table" id="an-tax-instruments">
+          <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num" aria-sort="descending">Einbehaltene Steuern</th><th scope="col" class="num">Steuer auf<br>Vorabpauschale</th><th scope="col" class="num">Ertrag brutto</th><th scope="col" class="num">Belege</th></tr></thead>
+          <tbody>
+            {% for row in tax.by_instrument %}
+            <tr{% if row.group != "instrument" %} class="tax-group-row"{% endif %}>
+              <td>{% if row.url %}<a class="fee-name" href="{{ row.url }}">{{ row.label }}</a>{% else %}<span class="fee-name">{{ row.label }}</span><span class="fee-meta">{{ row.hint }}</span>{% endif %}</td>
+              <td class="num">{{ tax_value(row.withheld) }}</td>
+              <td class="num">{{ tax_value(row.advance) }}</td>
+              <td class="num">{{ tax_value(row.gross) }}</td>
+              <td class="num">{{ row.count }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="note" id="an-tax-instruments-note">Ein Vorgang zählt beim Wertpapier, wenn er genau eines nennt; Vorgänge mit mehreren Wertpapieren werden nicht geschätzt aufgeteilt. Negative Beträge sind Erstattungen.</p>
+    </section>
+    </details>
+    {% endif %}
+    <details id="an-tax-checks-section" class="tax-section"{% if tax.deviations %} open{% endif %}>
+      <summary><h3 id="an-tax-checks-title">Abgleich mit der Bank</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-checks-title">
+      {% if tax.checks %}
+      <p class="section-sub">{{ tax.checked_states }} Stände laut Bank geprüft (Jahresstände und Quellensteuertopf) · {{ tax.deviations }} {{ "Hinweis" if tax.deviations == 1 else "Hinweise" }} offen</p>
+      <ul class="card tax-checks" id="an-tax-checks">
+        {% for check in tax.checks %}
+        <li class="{{ 'is-explained' if check.explained else 'is-open' }}"><span class="chip{% if not check.explained %} chip-warn{% endif %}">{{ check.kind }}</span>{% if check.as_of %} {{ check.as_of }}:{% endif %} {{ check.message }}{% for url in check.documents %} <a href="{{ url }}">Beleg</a>{% endfor %}{% if check.event_url %} <a href="{{ check.event_url }}">Buchung</a>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% elif tax.checked_states %}
+      <p class="section-sub" id="an-tax-checks">{{ tax.checked_states }} Stände laut Bank geprüft (Jahresstände und Quellensteuertopf), keine Abweichung.</p>
+      {% else %}
+      <p class="section-sub" id="an-tax-checks">Keine Jahresstände oder Quellensteuertopf-Stände der Bank im Steuerjahr belegt.</p>
+      {% endif %}
+    </section>
+    </details>
+    {% if tax.bank_sums %}
+    <details id="an-tax-banksums-section" class="tax-section">
+      <summary><h3 id="an-tax-banksums-title">Jahressummen laut Bank und Portman</h3></summary>
+      <section class="weight-section" aria-labelledby="an-tax-banksums-title">
+      <p class="section-sub">Summennachweis der Bank (Erträgnisaufstellung bzw. Steuerbescheinigung); Bankwerte werden nur angezeigt, nie gebucht. „laut Portman“ rechnet Portman je Steuerbezug selbst aus den Abrechnungen und Vorabpauschalen; ohne Bescheinigung im Jahr steht nur die Portman-Summe. „–“: nicht berechenbar (Grund darunter).</p>
+      {% for statement in tax.bank_sums %}
+      <div class="card tax-banksums">
+        <div class="tax-banksums-heading">
+          <strong>{{ statement.bank }}</strong>
+          <span>{{ statement.depot }}</span>
+          <span>{{ statement.period }}</span>
+          {% if statement.document %}<a href="{{ statement.document }}">Beleg öffnen</a>{% endif %}
+          {% if statement.portman_only %}<span class="chip">keine Bescheinigung der Bank</span>{% endif %}
+        </div>
+        <table class="table tax-banksums-table" data-no-sort>
+          <thead><tr><th>Summenzeile</th><th>Anlage KAP</th>{% if not statement.portman_only %}<th class="num">Bank</th>{% endif %}{% if statement.compared %}<th class="num">Portman</th>{% endif %}</tr></thead>
+          <tbody>
+          {% for row in statement.rows %}
+            <tr><td>{{ row.label }}{% if row.note %}<br><small class="muted tax-banksum-note">{{ row.note }}</small>{% endif %}</td><td>{% if row.line %}Zeile {{ row.line }}{% endif %}</td>
+              {% if not statement.portman_only %}<td class="num">{{ row.bank.text }}&nbsp;{{ row.bank.currency }}</td>{% endif %}
+              {% if statement.compared %}<td class="num">{% if row.portman %}{{ row.portman.text }}&nbsp;{{ row.portman.currency }}{% if row.differs and row.explained %} <span class="chip">erklärt</span>{% elif row.differs %} <span class="chip chip-warn">weicht ab</span>{% endif %}{% elif row.note %}–{% endif %}</td>{% endif %}</tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    </section>
+    </details>
+    {% endif %}
+{% if statements %}
+{% if statements.error %}<p class="alert" role="alert">{{ statements.error }}</p>{% endif %}
+{% if statements.bank_states %}
+<details id="tax-bank-state-section" class="tax-section">
+  <summary><h3>Jahresstand laut Bank</h3></summary>
+  <div class="card fee-table-wrap"><table class="fee-table" id="tax-bank-state">
+    <thead><tr><th scope="col">Konto</th><th scope="col">Stand</th>{% for label in statements.state_columns %}<th scope="col" class="num">{{ label }}</th>{% endfor %}<th scope="col">Beleg</th></tr></thead>
+    <tbody>{% for row in statements.bank_states %}<tr><th scope="row">{{ row.account }}</th><td>{{ row.as_of }}</td>{% for cell in row.cells %}<td class="num">{{ cell }}</td>{% endfor %}<td><a href="{{ row.document }}">Beleg</a></td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Kumulierte Werte der Bank aus der letzten Steuermitteilung; sie werden nicht zu den Einzelwerten addiert.</p>
+</details>
+{% endif %}
+{% if statements.groups %}
+<details id="tax-totals-section" class="tax-section">
+  <summary><h3>Alle Steuerpositionen des Jahres</h3></summary>
+  {% for group in statements.groups %}
+  <h4>{{ group.title }}</h4>
+  {% if group.lines %}<div class="card fee-table-wrap"><table class="fee-table" id="tax-totals-{{ group.key }}">
+    <thead><tr><th scope="col">Position</th><th scope="col" class="num">Summe</th><th scope="col" class="num">Belege</th><th scope="col">Stand</th></tr></thead>
+    <tbody>{% for line in group.lines %}<tr><th scope="row">{{ line.label }}{% if line.hint %}<span class="sub">{{ line.hint }}</span>{% endif %}</th><td class="num">{{ line.amount }}</td><td class="num">{{ line.count }}</td><td>{% if line.flag %}<span class="chip chip-warn">{{ line.completeness }}</span>{% else %}{{ line.completeness }}{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  {% if group.missing %}<p class="note" id="tax-missing-{{ group.key }}">Unbekannt (in keinem Beleg geliefert): {{ group.missing|join(", ") }}.</p>{% endif %}
+  {% endfor %}
+</details>
+{% endif %}
+{% if statements.notices %}
+<details id="tax-notices-section" class="tax-section">
+  <summary><h3>Einzelwerte je Steuermitteilung ({{ statements.notices|length }})</h3></summary>
+  <div class="card fee-table-wrap"><table class="fee-table" id="tax-notices">
+    <thead><tr><th scope="col">Datum</th><th scope="col">Wertpapier</th><th scope="col">Vorgang</th>{% for label in statements.columns %}<th scope="col" class="num">{{ label }}</th>{% endfor %}<th scope="col">Beleg</th></tr></thead>
+    <tbody>{% for notice in statements.notices %}<tr><td><a href="{{ notice.url }}">{{ notice.date }}</a></td><td>{% for item in notice.instruments %}<a href="{{ item.url }}">{{ item.label }}</a>{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}</td><td>{{ notice.kind }}</td>{% for cell in notice.cells %}<td class="num">{{ cell }}</td>{% endfor %}<td>{% for link in notice.documents %}<a href="{{ link }}">Beleg</a>{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if statements.truncated %}<p class="note">Einzelliste gekürzt; die Summen enthalten alle Belege.</p>{% endif %}
+</details>
+{% endif %}
+{% if statements.advance %}
+<details id="tax-advance-section" class="tax-section">
+  <summary><h3>Belegte Vorabpauschalen ({{ statements.advance|length }})</h3></summary>
+  <div class="card fee-table-wrap"><table class="fee-table" id="tax-advance">
+    <thead><tr><th scope="col">Zufluss</th><th scope="col">Wertpapier</th><th scope="col">Depot</th>{% for label in statements.advance_columns %}<th scope="col" class="num">{{ label }}</th>{% endfor %}<th scope="col">Beleg</th></tr></thead>
+    <tbody>{% for row in statements.advance %}<tr><td>{{ row.date }}</td><td><a href="{{ row.instrument_url }}">{{ row.instrument }}</a></td><td>{{ row.depot }}</td>{% for cell in row.cells %}<td class="num">{{ cell }}</td>{% endfor %}<td>{% if row.document %}<a href="{{ row.document }}">Beleg</a>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="note">Steuerinformation ohne Buchung; „Freistellungsauftrag genutzt“ zeigt den Betrag, der die Vorabpauschale deckt.</p>
+</details>
+{% endif %}
+{% endif %}
+<p class="note" id="an-tax-note">Einbehaltene Steuern = Kapitalertragsteuer + Solidaritätszuschlag + Kirchensteuer der Abrechnungen; Steuern auf Vorabpauschalen getrennt. * unvollständig: mindestens ein Beleg ohne Betrag; „–“: kein Beleg, „unbekannt“: nicht ausgewiesen (nie 0).</p>

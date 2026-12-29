@@ -1,0 +1,74 @@
+{% extends "neu/base.html" %}
+{% block title %}Dividenden{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/heatgrid.css') }}">
+<div class="analysis-view dividends-view" id="dividends-view">
+  <div class="filterbar">
+    <h1 class="page-title">Dividenden</h1>
+    <form method="get" action="{{ url_for('neu_dividends_page') }}" class="toolbar-form" id="dividends-filter">
+      <label class="visually-hidden" for="dividends-depot">Depot</label>
+      <select class="select" id="dividends-depot" name="depot" title="Depot"><option value="">Alle Depots</option>{% for item in depots %}<option value="{{ item.account_id }}"{% if item.account_id == selected %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select>
+      <label class="visually-hidden" for="dividends-art">Betrag</label>
+      <select class="select" id="dividends-art" name="art" title="Betrag"><option value="netto"{% if net %} selected{% endif %}>netto (Gutschrift)</option><option value="brutto"{% if not net %} selected{% endif %}>brutto</option></select>
+      <button type="submit" class="btn btn-primary">Anzeigen</button>
+    </form>
+  </div>
+  <div class="analysis-body">
+  {% if error %}<p class="alert" role="alert" id="dividends-error">{{ error }}</p>{% endif %}
+  {% if calendar %}
+  {% if depot_tiles %}
+  <section class="card" id="dividend-depots">
+    <h2>Gesamtdividenden je Depot <small>in EUR, {{ "netto" if net else "brutto" }}</small></h2>
+    <div class="heat-tiles">{% for tile in depot_tiles %}
+      <div class="heat-tile lv{{ tile.level }}">
+        <div class="heat-tile-name">{{ tile.name }}</div>
+        <dl>
+          <div><dt>Gesamt seit Beginn</dt><dd class="heat-tile-main">{{ tile.total }}{% if tile.total_flag %}<sup>*</sup>{% endif %}</dd></div>
+          <div><dt>Geschätzt {{ calendar.forecast.year }}</dt><dd class="heat-tile-main heat-tile-estimate">{{ tile.estimate }}{% if tile.estimate_flag %}<sup>*</sup>{% endif %}</dd></div>
+          <div><dt>{{ calendar.as_of.year }}</dt><dd>{{ tile.current }}{% if tile.current_flag %}<sup>*</sup>{% endif %}</dd></div>
+          <div><dt>{{ calendar.as_of.year - 1 }}</dt><dd>{{ tile.previous }}{% if tile.previous_flag %}<sup>*</sup>{% endif %}</dd></div>
+        </dl>
+      </div>{% endfor %}
+    </div>
+  </section>
+  {% endif %}
+  <section class="card">
+    <h2>Dividenden je Monat <small>in EUR, {{ "netto" if net else "brutto" }}</small></h2>
+    {% if rows|length > 1 %}
+    <div class="table-wrap"><table class="heat-grid" id="dividend-grid" data-no-sort aria-label="Dividenden je Jahr und Monat">
+      <thead><tr><th scope="col"></th><th scope="col">Gesamt</th>{% for month in months %}<th scope="col">{{ month }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in rows %}
+        <tr{% if row.estimated %} class="estimate" id="dividend-forecast"{% endif %}>
+          <th scope="row">{{ row.year }}{% if row.estimated %} <span class="tag">Schätzung</span>{% endif %}</th>
+          <td class="total lv{{ row.total_level }}">{{ row.total }}{% if row.total_flag %}<sup title="unvollständig: mindestens ein Betrag unbekannt">*</sup>{% endif %}</td>
+          {% for cell in row.cells %}<td class="lv{{ cell.level }}{% if cell.announced %} announced{% endif %}" title="{{ cell.month }} {{ row.year }}{% if cell.announced %} – enthält von DivvyDiary bestätigte Zahlungen{% endif %}">{{ cell.text }}{% if cell.announced %}<sup title="angekündigt">✓</sup>{% endif %}{% if cell.flag %}<sup title="unvollständig: mindestens ein Betrag unbekannt">*</sup>{% endif %}</td>{% endfor %}
+        </tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="heat-hint"><small>Schätzung {{ calendar.forecast.year }}: jede Dividende vom {{ calendar.basis_from.strftime("%d.%m.%Y") }} bis
+      {{ calendar.basis_to.strftime("%d.%m.%Y") }} im selben Monat, hochgerechnet auf den heutigen Bestand (Stückzahl heute ÷ Stückzahl
+      am Vortag der Zahlung). Verkaufte Papiere fallen weg; Papiere ohne Zahlung in diesem Zeitraum (z. B. Neukäufe) fehlen; Kürzungen,
+      Erhöhungen und Sonderausschüttungen sind nicht berücksichtigt – außer DivvyDiary meldet die Zahlung schon als bestätigt:
+      ✓ = Monat enthält angekündigte Zahlungen (Betrag je Stück neu ÷ Vorjahr, im angekündigten Monat). * = unvollständig (Betrag oder damalige Stückzahl unbekannt).
+      Erhaltene Dividenden wie im Reiter „Zahlungen“ der Portfolioanalyse.</small></p>
+    {% else %}<p id="dividends-empty">Für die Auswahl liegen keine Dividenden vor.</p>{% endif %}
+  </section>
+  {% if lines %}
+  <section class="card">
+    <h2>Schätzung {{ calendar.forecast.year }} je Wertpapier</h2>
+    <div class="table-wrap"><table class="heat-grid heat-lines" id="dividend-lines" aria-label="Schätzung je Wertpapier">
+      <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="amount">Gezahlt (Bezugszeitraum)</th><th scope="col" class="amount">Zahlungen</th>
+        <th scope="col" class="amount">Schätzung {{ calendar.forecast.year }}</th>{% for month in months %}<th scope="col">{{ month }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for line in lines %}
+        <tr><th scope="row">{{ line.name }}{% if line.sold %} <span class="tag">verkauft</span>{% endif %}</th>
+          <td class="amount">{{ line.paid }}</td><td class="amount">{{ line.payments }}</td>
+          <td class="total lv{{ line.level }}">{{ line.estimate }}{% if line.flag %}<sup>*</sup>{% endif %}</td>
+          {% for cell in line.months %}<td>{{ cell.text }}</td>{% endfor %}
+        </tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+  {% endif %}
+  {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block status %}{% if calendar and calendar.data_revision is not none %}<span class="hide-small" id="data-revision" title="Datenrevision">Rev. {{ calendar.data_revision }}</span>{% endif %}{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "neu/base.html" %}
+{% block title %}Kreditkarte ausgleichen{% endblock %}
+{% macro hidden() %}<input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ plan.data_revision }}">{% endmacro %}
+{% macro amount(cell) %}<span{% if cell.tone %} class="{{ cell.tone }}"{% endif %}>{{ cell.text }}</span>{% endmacro %}
+{% block content %}
+<div class="analysis-view everyday-view household-view">
+  <header class="analysis-head"><h1 class="page-title">Kreditkarte ausgleichen</h1><p>{{ plan.account_name }}</p></header>
+  <div class="analysis-body">
+    {% for kind, message in get_flashed_messages(with_categories=true, category_filter=["karte-ok", "karte-fehler"]) %}<p class="{{ 'alert' if kind == 'karte-fehler' else 'notice' }}" role="status">{{ message }}</p>{% endfor %}
+    {% if not plan.supported %}<div class="card empty" id="cc-unsupported"><p class="empty-title">Kartennummer fehlt</p><p>Portman erkennt die Zahlungen an der vollständigen Kartennummer. Hinterlege sie beim Kartenkonto. Möglich ist das bisher nur für Miles &amp; More.</p><p><a class="btn" href="{{ url_for('account_detail', account_id=plan.account_id) }}">Zum Kartenkonto</a></p></div>
+    {% else %}
+    <dl class="kpis card" id="cc-balance"><div class="kpi"><dt>Kartenstand jetzt</dt><dd>{{ amount(balance) }}</dd></div>{% if proposals %}<div class="kpi"><dt>Nach allen Vorschlägen</dt><dd>{{ amount(after) }}</dd></div>{% endif %}</dl>
+    {% if outside_household %}<p class="notice">Dieses Kartenkonto zählt im Haushaltsbuch nicht mit; dort bleiben die Zahlungen als Ausgabe stehen. <a href="{{ url_for('household_page', ansicht='einstellungen') }}">Konten auswählen</a></p>{% endif %}
+    <h2 class="section-title">Vorschläge</h2>
+    {% if proposals %}<form method="post" action="{{ url_for('neu_card_settlement_save', account_id=plan.account_id) }}" id="cc-form">{{ hidden() }}
+      <p>Betrag und Zeitraum passen genau. Fehlt die Gutschrift auf der Karte, bucht Portman sie. Danach zählen beide Buchungen als Umbuchung und nicht mehr als Ausgabe.</p>
+      <div class="card fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col" aria-label="Auswahl"></th><th scope="col">Zahlung am</th><th scope="col">Von</th><th scope="col">Gehört zu</th><th scope="col">Was passiert</th><th scope="col" class="num">Betrag</th></tr></thead>
+        <tbody>{% for row in proposals %}<tr><td><input type="checkbox" name="zahlung" value="{{ row.id }}" checked aria-label="Zahlung vom {{ row.day }} ausgleichen"></td><td><a href="{{ row.url }}">{{ row.day }}</a></td><td>{{ row.account }}</td><td>{{ row.target }}</td><td>{{ "Gutschrift buchen und verknüpfen" if row.book else "Nur verknüpfen" }}</td><td class="num">{{ row.amount.text }}</td></tr>{% endfor %}</tbody></table></div>
+      <p><button class="btn btn-primary">Ausgewählte ausgleichen</button></p></form>
+    {% else %}<div class="card empty" id="cc-done"><p class="empty-title">Keine neuen Vorschläge</p></div>{% endif %}
+
+    {% if unmatched or statements %}<h2 class="section-title">Noch offen</h2>
+    <div class="card fee-table-wrap" id="cc-open"><table class="fee-table"><thead><tr><th scope="col">Tag</th><th scope="col">Was fehlt</th><th scope="col" class="num">Betrag</th></tr></thead>
+      <tbody>{% for row in statements %}<tr><td>{{ row.day }}</td><td>Zahlung zur Abrechnung bis {{ row.day }}</td><td class="num">{{ amount(row.amount) }}</td></tr>{% endfor %}
+      {% for row in unmatched %}<tr><td><a href="{{ row.url }}">{{ row.day }}</a></td><td>Zahlung von {{ row.account }} ohne eindeutig passende Abrechnung oder Gutschrift</td><td class="num">{{ row.amount.text }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+    {% if plan.earlier %}<p class="note" id="cc-earlier">{{ plan.earlier }} {{ "Zahlung liegt" if plan.earlier == 1 else "Zahlungen liegen" }} vor dem ersten Kartenumsatz und {{ "bleibt" if plan.earlier == 1 else "bleiben" }} unverändert.</p>{% endif %}
+
+    {% if settled %}<h2 class="section-title">Ausgeglichen</h2>
+    <div class="card fee-table-wrap" id="cc-settled"><table class="fee-table"><thead><tr><th scope="col">Zahlung am</th><th scope="col">Von</th><th scope="col">Gehört zu</th><th scope="col" class="num">Betrag</th><th scope="col"></th></tr></thead>
+      <tbody>{% for row in settled %}<tr><td><a href="{{ row.url }}">{{ row.day }}</a></td><td>{{ row.account }}</td><td>{{ row.target }}</td><td class="num">{{ row.amount.text }}</td><td><form method="post" action="{{ url_for('neu_card_settlement_undo', account_id=plan.account_id) }}">{{ hidden() }}<input type="hidden" name="zahlung" value="{{ row.id }}"><button class="btn">Zurücknehmen</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

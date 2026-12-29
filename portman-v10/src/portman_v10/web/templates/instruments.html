@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+{% from "_ui.html" import instrument_mark, empty_state, icon %}
+{% set active = "instruments_page" %}
+{# Sektor, Branche, Land, Größe (V10-432): Angabe von Hand oder der nachgeladene automatische Wert. #}
+{% macro fact(key, field, manual) %}<span class="fact" data-fact="{{ field }}" data-key="{{ key }}"{% if manual %} data-manual{% endif %}>{% if manual %}{{ manual }} <small class="fact-manual">von Hand</small>{% endif %}<small class="fact-auto">{{ "" if manual else "automatisch" }}</small></span>{% endmacro %}
+{% block title %}Wertpapiere{% endblock %}
+{% block content %}
+  <div class="page-head">
+  <h1>Wertpapiere</h1>
+  <nav class="toolbar" aria-label="Filter">
+    <a href="{{ url_for('instruments_page') }}"{% if not review_filter %} aria-current="true"{% endif %}>Alle</a>
+    <a href="{{ url_for('instruments_page', review='pending') }}"{% if review_filter %} aria-current="true"{% endif %}>Automatisch angelegte prüfen</a>
+    {% if lookup_enabled and rows %}
+    <form method="post" action="{{ url_for('instrument_suggestions') }}" id="figi-all">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary" title="Fragt nur ISIN bzw. WKN ab und zeigt die Vorschläge zur Prüfung; gespeichert wird erst nach Auswahl.">{{ icon("search") }}OpenFIGI-Vorschläge für alle abrufen</button>
+    </form>
+    {% endif %}
+    {% if rows %}
+    <form method="post" action="{{ url_for('refresh_all_factsheets') }}" id="factsheet-all">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary" title="Ruft TER und Ausschüttungsart für alle ETF/Fonds mit ISIN ab und speichert die Werte lokal.">Factsheet-Daten abrufen</button>
+    </form>
+    {% endif %}
+  </nav>
+  </div>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if factsheet_batch == "done" %}<p class="notice" role="status" id="factsheet-batch-result">{{ factsheet_updated }} ETF/Fonds aktualisiert; {{ factsheet_no_data }} ohne Factsheet-Daten; {{ factsheet_failed }} Abruffehler; {{ factsheet_skipped }} ohne ISIN ausgelassen.</p>{% endif %}
+  {% if saved %}<p class="notice" role="status">Art gespeichert: {{ saved }}</p>{% endif %}
+  {% if applied is not none %}<p class="notice" role="status" id="figi-applied">{{ applied }} Instrument{% if applied != 1 %}e{% endif %} mit OpenFIGI-Vorschlag aktualisiert.</p>{% endif %}
+  <p><small>{{ rows|length }} Instrument{% if rows|length != 1 %}e{% endif %}{% if review_filter %} zur Prüfung{% else %} im Testprofil{% endif %}. Art und TER (laufende Kosten laut Basisinformationsblatt, nicht für Aktien; leer = unbekannt) direkt in der Liste änderbar; der Import ordnet nur über ISIN bzw. eindeutige WKN zu.</small></p>
+  {% if details.dim %}<p><a href="{{ url_for('neu_analysis_page', tab='gewichtung', dim=details.dim) }}#an-further">Zurück zur Gewichtung</a></p>{% endif %}
+  {% if details.ok %}<p class="notice" role="status">{{ details.ok }}</p>{% endif %}
+  {% if details.selected %}{% set chosen = details.selected %}
+  <form method="post" action="{{ url_for('save_security_details') }}" class="details-form" id="details-form">
+    <fieldset>
+    <legend>Sektor, Branche, Land und Größe: {{ chosen.name }}</legend>
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">{% if details.dim %}<input type="hidden" name="dim" value="{{ details.dim }}">{% endif %}
+    <input type="hidden" name="wertpapier" value="{{ chosen.key }}"><input type="hidden" name="name" value="{{ chosen.name }}">
+    {% if details.error %}<p class="error" role="alert">Nicht gespeichert: {{ details.error }}</p>{% endif %}
+    {% for field, label, options in details.fields %}<div class="field"><label for="detail-{{ field }}">{{ label }}</label>
+      <select id="detail-{{ field }}" name="{{ field }}"><option value="" data-fact-option="{{ field }}" data-key="{{ chosen.key }}">automatisch</option>{% for value, text in options %}<option value="{{ value }}"{% if chosen.entry and chosen.entry[field] == value %} selected{% endif %}>{{ text }}</option>{% endfor %}</select></div>{% endfor %}
+    <button type="submit">Angaben speichern</button> <a href="{{ url_for('instruments_page', dim=details.dim) }}">Abbrechen</a>
+    <p><small>Deine Angabe hat Vorrang. „automatisch“ übernimmt den in Klammern genannten Wert des Datenservers.</small></p>
+    </fieldset>
+  </form>
+  {% endif %}
+  <p id="facts-status" role="status" hidden></p>
+  {% set stock_rows = rows|selectattr("stock")|list %}
+  {% set other_rows = rows|rejectattr("stock")|list %}
+  {% if stock_rows %}
+    <h2 id="instrument-stocks-heading">Aktien <small>({{ stock_rows|length }})</small></h2>
+    <div class="table-scroll instrument-table-scroll">
+    <table id="instrument-stock-list" class="instrument-list-compact">
+      <thead><tr><th class="instrument-name-col">Wertpapier</th><th>Art</th>{% for _field, label, _options in details.fields %}<th>{{ label }}</th>{% endfor %}<th>Kennungen</th><th></th></tr></thead>
+      <tbody>
+        {% for row in stock_rows %}
+          <tr id="instrument-{{ row.instrument_id }}">
+            <td class="instrument-name-col"><span class="instrument-name-cell">{{ instrument_mark(row.name, row.logo_url) }}<a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a></span>{% if row.review_status == 'auto_created' %} <span class="badge badge-warn">Bitte prüfen</span>{% endif %}</td>
+            <td>
+              <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                <label class="visually-hidden" for="type-{{ row.instrument_id }}">Art von {{ row.name }}</label>
+                <select id="type-{{ row.instrument_id }}" name="asset_type" class="instrument-compact-select">
+                  {% if not row.asset_type_known %}<option value="{{ row.asset_type }}" selected disabled>{{ row.asset_type }} (nicht festgelegt)</option>{% endif %}
+                  {% for value, label in types %}<option value="{{ value }}"{% if value == row.asset_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="small-button" title="Art speichern" aria-label="Art speichern">S</button>
+              </form>
+            </td>
+            {% for field, _label, manual in row.details.cells %}<td>{{ fact(row.details.key, field, manual) }}</td>
+            {% endfor %}<td>{{ row.isin }}<br><small>WKN {{ row.wkn }}{% if row.tickers %} · {{ row.tickers|join(", ") }}{% endif %}</small></td>
+            <td><a href="{{ url_for('instruments_page', wertpapier=row.details.key, dim=details.dim) }}#details-form">Zuordnen</a><br><a href="{{ url_for('edit_instrument', instrument_id=row.instrument_id) }}">Bearbeiten</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% endif %}
+  {% if other_rows %}
+    <h2 id="instrument-funds-heading">ETF/Fonds &amp; Sonstige <small>({{ other_rows|length }})</small></h2>
+    <div class="table-scroll instrument-table-scroll">
+    <table id="instrument-fund-list" class="instrument-list-compact">
+      <thead><tr><th class="instrument-name-col">Wertpapier</th><th>Art</th><th>Teilfreistellung</th><th>TER</th><th>A/T</th><th>ISIN</th><th>WKN</th><th>Ticker</th><th></th></tr></thead>
+      <tbody>
+        {% for row in other_rows %}
+          <tr id="instrument-{{ row.instrument_id }}">
+            <td class="instrument-name-col"><span class="instrument-name-cell">{{ instrument_mark(row.name, row.logo_url) }}<a href="{{ url_for('instrument_detail', instrument_id=row.instrument_id) }}">{{ row.name }}</a></span>{% if row.review_status == 'auto_created' %} <span class="badge badge-warn">Bitte prüfen</span>{% endif %}{% if row.details %}<div class="instrument-facts">{% for field, label, manual in row.details.cells %}<span class="fact-pair"><small>{{ label }}:</small> {{ fact(row.details.key, field, manual) }}</span>{% endfor %}<a href="{{ url_for('instruments_page', wertpapier=row.details.key, dim=details.dim) }}#details-form">Zuordnen</a></div>{% endif %}</td>
+            <td>
+              <form method="post" action="{{ url_for('save_instrument_type', instrument_id=row.instrument_id) }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                <label class="visually-hidden" for="type-{{ row.instrument_id }}">Art von {{ row.name }}</label>
+                <select id="type-{{ row.instrument_id }}" name="asset_type" class="instrument-compact-select">
+                  {% if not row.asset_type_known %}<option value="{{ row.asset_type }}" selected disabled>{{ row.asset_type }} (nicht festgelegt)</option>{% endif %}
+                  {% for value, label in types %}<option value="{{ value }}"{% if value == row.asset_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="small-button" title="Art speichern" aria-label="Art speichern">S</button>
+              </form>
+            </td>
+            <td class="partial-exemption-cell">
+              {% if row.fund and row.partial_exemption %}
+                {% set tf = row.partial_exemption %}
+                <div class="instrument-tfq-control">
+                <span class="instrument-tfq-status{% if tf.status in ('suggested', 'conflict', 'contradicted') %} check-point{% endif %}" title="{{ tf.status_text }}">{{ tf.rate or "unbekannt" }}</span>
+                {% if tf.editable %}
+                <form method="post" action="{{ url_for('confirm_partial_exemption', instrument_id=row.instrument_id) }}" class="instrument-tfq-form">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="expected_data_revision" value="{{ tf.data_revision }}">
+                  <input type="hidden" name="as_of" value="{{ tf.as_of }}">
+                  <input type="hidden" name="back" value="list">
+                  <label class="visually-hidden" for="tfq-{{ row.instrument_id }}">Teilfreistellung in Prozent für {{ row.name }}</label>
+                  <input id="tfq-{{ row.instrument_id }}" name="rate_percent" inputmode="decimal" size="4" value="{{ tf.rate_input }}" aria-describedby="tfq-status-{{ row.instrument_id }}" required>
+                  <button type="submit" class="small-button" title="Teilfreistellung speichern" aria-label="Teilfreistellung speichern">S</button>
+                </form>
+                {% endif %}
+                </div>
+                {% if not tf.editable %}<small class="instrument-tfq-note" id="tfq-status-{{ row.instrument_id }}">{{ tf.status_text }}</small>{% endif %}
+                {% if request.args.get('tfq_id') == row.instrument_id and tf.notice %}<small role="status" id="tfq-status-{{ row.instrument_id }}">{{ tf.notice }}</small>{% endif %}
+              {% else %}–{% endif %}
+            </td>
+            <td class="num">
+              {% if row.stock and not row.ter_percent %}–{% else %}
+              <div class="instrument-ter-control">
+                <form method="post" action="{{ url_for('save_instrument_ter', instrument_id=row.instrument_id) }}" class="instrument-ter-form">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="expected_revision" value="{{ row.revision }}">
+                  <input type="hidden" name="back" value="list">
+                  {% if review_filter %}<input type="hidden" name="review" value="pending">{% endif %}
+                  <label class="visually-hidden" for="ter-{{ row.instrument_id }}">TER von {{ row.name }} in % p. a.</label>
+                  <input id="ter-{{ row.instrument_id }}" name="ter_percent" inputmode="decimal" size="4" value="{{ row.ter_percent }}" placeholder="{% if row.fund %}fehlt{% else %}–{% endif %}"{% if row.fund and not row.ter_percent %} class="check-point"{% endif %}>
+                  <button type="submit" class="small-button" title="TER speichern" aria-label="TER speichern">S</button>
+                </form>
+                {% if row.isin != "–" %}
+                <form method="post" action="{{ url_for('refresh_instrument_factsheet', instrument_id=row.instrument_id) }}" class="instrument-factsheet-form">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="back" value="list">
+                  {% if review_filter %}<input type="hidden" name="review" value="pending">{% endif %}
+                  <button type="submit" class="secondary small-button" title="Factsheet aktualisieren" aria-label="Factsheet aktualisieren">A</button>
+                </form>
+                {% endif %}
+              </div>
+              {% if ter_status and ter_instrument == row.instrument_id %}<small role="status">{{ ter_status }}</small>{% endif %}
+              {% endif %}
+            </td>
+            <td class="instrument-distribution">{% if row.factsheet and row.factsheet.distribution_kind in ("A", "T") %}{{ row.factsheet.distribution_kind }}{% else %}–{% endif %}</td>
+            <td>{{ row.isin }}</td>
+            <td>{{ row.wkn }}</td>
+            <td>{% for value in row.tickers %}{{ value }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
+            <td><a href="{{ url_for('edit_instrument', instrument_id=row.instrument_id) }}">Bearbeiten</a></td>
+          </tr>
+          {% if factsheet_status and factsheet_instrument == row.instrument_id %}<tr class="instrument-inline-status"><td colspan="9"><small role="status">{{ {"saved": "gespeichert", "no_isin": "keine ISIN", "error": "Abruf fehlgeschlagen"}.get(factsheet_status, factsheet_status) }}</small></td></tr>{% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% endif %}
+  <details class="section-fold" id="fund-companies"{% if details.companies %} open{% endif %}>
+  <summary><h2>Unternehmen aus Fonds <small>({{ details.companies|length }})</small></h2></summary>
+  <p><small>X-Ray zerlegt Fonds und ETFs in ihre Unternehmen. Hier ordnest du ein Unternehmen zu, das du nicht direkt hältst.</small></p>
+  {% if details.companies %}<div class="table-scroll"><table id="company-list">
+    <thead><tr><th>Unternehmen</th>{% for _field, label, _options in details.fields %}<th>{{ label }}</th>{% endfor %}<th></th></tr></thead>
+    <tbody>{% for row in details.companies %}<tr><td>{{ row.name }}{% if row.key != row.name %}<br><small>{{ row.key }}</small>{% endif %}</td>{% for field, _label, manual in row.cells %}<td>{{ fact(row.key, field, manual) }}</td>{% endfor %}<td><a href="{{ url_for('instruments_page', wertpapier=row.key, name=row.name, dim=details.dim) }}#details-form">Zuordnen</a></td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+  <form method="get" action="{{ url_for('instruments_page') }}#details-form"><fieldset>
+    {% if details.dim %}<input type="hidden" name="dim" value="{{ details.dim }}">{% endif %}
+    <div class="field"><label for="company-isin">ISIN</label><input id="company-isin" name="wertpapier" required pattern="[A-Za-z]{2}[A-Za-z0-9]{9}[0-9]" title="12-stellige ISIN" maxlength="12" autocomplete="off"></div>
+    <div class="field"><label for="company-name">Name</label><input id="company-name" name="name" maxlength="200" autocomplete="off"></div>
+    <button type="submit">Zuordnen</button>
+  </fieldset></form>
+  </details>
+  {% if rows|selectattr("logo_url")|list %}<p id="logo-attribution" class="attribution">Logos: <a href="https://elbstream.com/logos" rel="noopener noreferrer" target="_blank">Elbstream</a> (einmal je ISIN abgerufen und lokal im Profil zwischengespeichert)</p>{% endif %}
+  {% if not rows %}
+    {{ empty_state("Noch keine Instrumente im Testprofil.", "#instrument-form", "Instrument anlegen") }}
+  {% endif %}
+
+  <details class="section-fold" id="instrument-form-box"{% if form.instrument_id or form.return_to or form.name or form.isin or form.wkn or lookup or derived_wkn or error or not rows %} open{% endif %}>
+  <summary><h2 id="instrument-form">{{ "Wertpapier bearbeiten" if form.instrument_id else "Neues Wertpapier anlegen" }}</h2></summary>
+  <form method="post" action="{{ url_for('save_instrument') }}">
+    <fieldset>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="instrument_id" value="{{ form.instrument_id }}">
+      <input type="hidden" name="expected_revision" value="{{ form.expected_revision }}">
+      <input type="hidden" name="return_to" value="{{ form.return_to }}">
+      <div class="field"><label for="instrument-name">Name</label><input id="instrument-name" name="name" value="{{ form.name }}" required maxlength="200"></div>
+      <div class="field"><label for="instrument-type">Art</label>
+        <select id="instrument-type" name="asset_type" required>
+          {% if not form.asset_type %}<option value="" selected disabled>bitte wählen</option>{% endif %}
+          {% if form.asset_type and form.asset_type not in types|map('first')|list %}<option value="{{ form.asset_type }}" selected>{{ form.asset_type }} (nicht festgelegt)</option>{% endif %}
+          {% for value, label in types %}<option value="{{ value }}"{% if value == form.asset_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+      <div class="field"><label for="instrument-isin">ISIN</label><input id="instrument-isin" name="isin" value="{{ form.isin }}" maxlength="12" autocomplete="off"></div>
+      <div class="field"><label for="instrument-wkn">WKN</label><input id="instrument-wkn" name="wkn" value="{{ form.wkn }}" maxlength="6" autocomplete="off"></div>
+      {% if derived_wkn %}<p class="notice" id="derived-wkn" role="status">Vorschlag: WKN <strong>{{ derived_wkn }}</strong> – aus der deutschen ISIN abgeleitet, nicht aus einem Beleg. <button type="submit" class="secondary" name="apply_derived_wkn" value="1" formaction="{{ url_for('suggest_instrument') }}" formnovalidate>WKN übernehmen</button></p>{% endif %}
+      {% if form.kept_identifiers %}<p>Weitere Kennungen bleiben unverändert: {{ form.kept_identifiers|join(", ") }}</p>{% endif %}
+      <p>ISIN oder WKN ist erforderlich. Der Import ordnet nur über diese Kennungen zu{% if form.return_to %}; nach dem Speichern geht es zurück zur Importseite – für die Zuordnung den Beleg danach erneut zur Vorschau einreichen{% endif %}. Ausnahme Krypto: ohne ISIN/WKN; der Import ordnet über das Kürzel bzw. den im Kontoauszug gedruckten Namen zu.</p>
+      {% if lookup and lookup.suggestion %}{% set s = lookup.suggestion %}
+      <div class="notice" id="figi-suggestion" role="status">
+        <strong>Vorschlag von OpenFIGI</strong> für {{ s.identifier }}: {{ s.name }} · Art: {{ type_labels.get(s.asset_type, "nicht eindeutig – bitte wählen") if s.asset_type else "nicht eindeutig – bitte wählen" }}{% if s.ticker %} · Ticker {{ s.ticker }}{% endif %}{% if s.figi %} · FIGI {{ s.figi }}{% endif %}.
+        Nur leere Felder wurden vorausgefüllt; bitte prüfen und dann speichern.
+      </div>
+      {% elif lookup and lookup.message %}<p class="warning" id="figi-note" role="status">{{ lookup.message }}</p>{% endif %}
+      <button type="submit">{{ "Änderung speichern" if form.instrument_id else "Anlegen" }}</button>
+      {% if lookup_enabled %}<button type="submit" class="secondary" formaction="{{ url_for('suggest_instrument') }}" formnovalidate>{{ icon("search") }}Vorschlag von OpenFIGI holen</button>{% endif %}
+      {% if form.instrument_id or form.return_to %}<a href="{{ form.return_to or url_for('instruments_page') }}">Abbrechen</a>{% endif %}
+      {% if lookup_enabled %}<p class="lookup-hint"><small>Der Vorschlag sendet nur ISIN bzw. WKN an <a href="https://www.openfigi.com" rel="noopener noreferrer" target="_blank">OpenFIGI</a>; Antworten werden im Profil zwischengespeichert. Abschalten mit <code>PORTMAN_V10_ONLINE_LOOKUP=0</code>.</small></p>{% endif %}
+    </fieldset>
+  </form>
+  </details>
+{% endblock %}
+{% block scripts %}
+<script nonce="{{ csp_nonce() }}">
+// V10-432: automatisch ermittelte Werte nachladen; ohne Datenserver bleibt „automatisch“ stehen.
+(async () => {
+  const cells = document.querySelectorAll('[data-fact]'), options = document.querySelectorAll('[data-fact-option]');
+  if (!cells.length && !options.length) return;
+  const status = document.getElementById('facts-status');
+  const say = (text) => { status.textContent = text; status.hidden = !text; };
+  const slow = setTimeout(() => say('Automatische Werte werden geladen …'), 400);
+  try {
+    const response = await fetch({{ url_for('automatic_security_details', wertpapier=details.selected.key if details.selected else none)|tojson }},
+                                 { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    const data = await response.json();
+    clearTimeout(slow);
+    if (!response.ok) { say(data.error || 'Automatische Werte sind gerade nicht verfügbar.'); return; }
+    say('');
+    for (const cell of cells) {
+      const found = (data.values[cell.dataset.key] || {})[cell.dataset.fact], note = cell.querySelector('.fact-auto');
+      const manual = 'manual' in cell.dataset;
+      if (manual) note.textContent = found ? `automatisch: ${found.text}` : 'automatisch: unbekannt';
+      else if (found) { cell.prepend(`${found.text} `); note.textContent = 'automatisch'; }
+      else { note.textContent = 'unbekannt'; cell.classList.add('fact-missing'); }
+      if (found) cell.title = `Automatisch: ${found.text}${found.source ? ` (${found.source})` : ''}`;
+    }
+    for (const option of options) {
+      const found = (data.values[option.dataset.key] || {})[option.dataset.factOption];
+      option.textContent = `automatisch (${found ? found.text : 'unbekannt'})`;
+    }
+  } catch (_) {
+    clearTimeout(slow);
+    say('Automatische Werte sind gerade nicht verfügbar.');
+  }
+})();
+</script>
+{% endblock %}

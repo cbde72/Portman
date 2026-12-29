@@ -1,0 +1,21 @@
+{# Abschnitt „Eigene Regeln“ im Reiter Ist & Soll (V10-390, V10-426): Regeln, Einordnung je Wertpapier, Fondsdurchschau. #}
+{% set s = ist %}{% set link_args = {"date": as_of_input, "depot": selected_depot or none} %}
+<details class="card check-rules" id="an-rules"{% if not s.rules.active or manual_error %} open{% endif %}>
+  <summary>Deine Regeln</summary>
+  <form method="post" action="{{ url_for('neu_check_rules_save') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="date" value="{{ as_of_input }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="depot" value="{{ selected_depot }}">
+    <p class="note">Leeres Feld = Regel aus. Ohne Regeln bewertet Portman nichts.</p>
+    <div class="check-fields">{% for field in s.rules.fields %}<label><span>{{ field.label }}</span><span><input class="drift-input" type="text" inputmode="decimal" name="{{ field.key }}" value="{{ field.value }}" autocomplete="off"> {{ field.unit }}</span></label>{% endfor %}</div>
+    {% for part in s.rules.targets %}<details class="check-targets"><summary>{{ part.title }}{% if part.count %} <span class="chip">{{ part.count }}</span>{% endif %}</summary>
+      <div class="check-fields">{% for row in part.rows %}<label><span>{{ row.label }}</span><span><input class="drift-input" type="text" inputmode="decimal" name="{{ row.field }}" value="{{ row.value }}" autocomplete="off"> %</span></label>{% endfor %}</div></details>{% endfor %}
+    <p class="drift-actions"><a href="#an-classes">Ziele je Anlageklasse</a><button type="submit" class="btn btn-primary">Regeln speichern</button></p>
+  </form>
+</details>
+{% if s.rules.active %}
+<section class="weight-section" aria-label="Einordnung">
+  {% set check = s.list %}{% set oob = false %}{% include "neu/_ist_liste.html" %}
+</section>
+{% else %}<div class="empty"><p class="empty-title">Noch keine Regeln gespeichert</p></div>{% endif %}
+<h3 id="an-gaps">Fondsdurchschau</h3>
+  {% set look_link = url_for('neu_check_look_through', q=query or none, **link_args) %}
+  <div id="an-look" hx-get="{{ look_link }}" hx-trigger="{{ 'load' if s.overlap else 'intersect once' }}"><p class="note" role="status">Fondsdurchschau wird geladen … <a href="{{ look_link }}">Direkt öffnen</a></p></div>

@@ -1,0 +1,383 @@
+{% extends "base.html" %}
+{% block title %}Onlineabruf{% endblock %}
+{% block content %}
+<section class="page-section" id="onlineabruf" data-status-url="{{ url_for('neu_onlineabruf_status') }}"
+         data-tan-url="{{ url_for('neu_onlineabruf_tan') }}" data-cancel-url="{{ url_for('neu_onlineabruf_cancel') }}"
+         data-credentials-url="{{ url_for('neu_onlineabruf_reveal_credentials') }}"
+         data-credentials-metadata-url="{{ url_for('neu_onlineabruf_credential_metadata') }}"
+         data-credentials-save-url="{{ url_for('neu_onlineabruf_save_credentials') }}"
+         data-credentials-delete-url="{{ url_for('neu_onlineabruf_delete_credentials') }}"
+         data-assignments-save-url="{{ url_for('neu_onlineabruf_save_assignments') }}"
+         data-credential-status='{{ credential_status|tojson }}'>
+  <header class="toolbar"><h1 class="page-title">Onlineabruf</h1></header>
+  <div class="card" id="online-progress" aria-live="polite">
+    <h2>Abrufstatus <span id="online-state" class="badge badge-info">{{ initial_status.state if initial_status else "Bereit" }}</span></h2>
+    <p id="online-progress-text">{{ initial_status.progress if initial_status else "Noch kein Abruf gestartet." }}</p>
+    <p id="online-error" class="error notice-error" role="alert"{% if not initial_status or not initial_status.error %} hidden{% endif %}>{{ initial_status.error if initial_status else "" }}</p>
+    <form method="post" action="{{ url_for('neu_onlineabruf_tan') }}" id="online-tan-form"{% if not initial_status or not initial_status.challenge %} hidden{% endif %}>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><p id="online-tan-message">{{ initial_status.challenge if initial_status else "" }}</p>
+      <div class="form-actions"><label for="online-tan">TAN</label><input id="online-tan" name="tan" inputmode="numeric" autocomplete="one-time-code" required>
+        <button type="submit">TAN senden</button></div>
+    </form>
+    <form method="post" action="{{ url_for('neu_onlineabruf_cancel') }}" id="online-cancel-form"{% if not initial_status or initial_status.state != 'running' %} hidden{% endif %}>
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><button class="secondary" type="submit">Abruf abbrechen</button>
+    </form>
+  </div>
+  <div class="card" id="online-request">
+    {% if error %}<p class="error notice-error" role="alert">{{ error }}</p>{% endif %}
+    {% if credentials_deleted %}<p class="notice notice-ok" role="status">Gespeicherte Zugangsdaten wurden entfernt.</p>{% endif %}
+    {% if credential_error %}<p class="error notice-error" role="alert">{{ credential_error }}</p>{% endif %}
+    {% if not credential_store_available %}<p class="warning" role="note">Dauerhaftes Speichern ist hier nicht verfügbar. Du kannst Zugangsdaten weiterhin für einen einzelnen Abruf eingeben.</p>{% endif %}
+    <form method="post" action="{{ url_for('neu_onlineabruf_start') }}" autocomplete="off" id="onlineabruf-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <div class="online-steps">
+      <div class="online-step" role="group" aria-labelledby="online-step-bank">
+        <h2 id="online-step-bank">1. Bank und Zugang</h2>
+        <div class="online-field"><label for="online-provider">Bank</label>
+        <select id="online-provider" name="provider" required>
+          {% for value, label in [("ing", "ING"), ("baader", "Baader / finanzen.net ZERO"), ("comdirect", "comdirect"), ("renault", "Renault Bank direkt"), ("milesandmore", "Miles & More Kreditkarte"), ("fnz", "FNZ Bank / finvesto"), ("all", "Alle gespeicherten Banken synchronisieren")] %}<option value="{{ value }}"{% if selected_provider == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+        <p id="online-credential-hint" class="credential-status" role="status"></p>
+        <details id="online-credentials" open><summary>Zugangsdaten ansehen oder ändern</summary>
+          <div class="online-fints-fields">
+            <div class="online-field"><label for="online-user">Benutzername / Zugangsnummer</label><input id="online-user" name="fints_username" autocomplete="off"></div>
+            <div class="online-field"><label for="online-pin">PIN / Passwort</label><input id="online-pin" type="password" name="fints_pin" autocomplete="new-password"></div>
+            <div class="online-field online-product-field"><label for="online-product">FinTS-Produkt-ID</label><input id="online-product" name="product_id" autocomplete="off" placeholder="Registrierte Produkt-ID"></div>
+            <div class="online-field online-card-field" hidden><label for="online-tan-medium">Gerätename der Bank-App</label><input id="online-tan-medium" name="tan_medium" autocomplete="off" maxlength="32"></div>
+            <p class="form-help online-card-field" hidden>Anmeldung mit der Deutsche-Bank-ID und dem Passwort der Kartenanmeldung. Der Gerätename steht in der Sicherheits-App der Bank und muss genau übereinstimmen. Freigegeben wird in der App, nicht per TAN.</p>
+            <p class="form-help online-fnz-help" hidden>Zugangsnummer und PIN des Kundenportals portal.fnz.de. Freigegeben wird in der FNZsecure-App. Die FNZ Bank bietet keine offizielle Schnittstelle: Portman liest die Daten über das Kundenportal. Das kann gegen die Nutzungsbedingungen der Bank verstoßen, und nach Änderungen am Portal kann der Abruf ausfallen.</p>
+          </div>
+          <div class="online-comdirect-fields">
+            <div class="online-field"><label for="online-cd-user">Zugangsnummer</label><input id="online-cd-user" name="comdirect_username" autocomplete="off"></div>
+            <div class="online-field"><label for="online-cd-pin">Online-Banking-PIN</label><input id="online-cd-pin" type="password" name="comdirect_pin" autocomplete="new-password"></div>
+            <div class="online-field"><label for="online-client-id">API Client-ID</label><input id="online-client-id" name="client_id" autocomplete="off"></div>
+            <div class="online-field"><label for="online-client-secret">API Client-Secret</label><input id="online-client-secret" type="password" name="client_secret" autocomplete="new-password"></div>
+            <p class="form-help"><a href="https://www.comdirect.de/cms/kontakt-zugaenge-api.html" target="_blank" rel="noopener noreferrer">comdirect REST-API einrichten ↗</a></p>
+          </div>
+          <div class="form-actions"><button type="button" class="secondary" id="online-save-credentials"{% if not credential_store_available %} hidden{% endif %}>Zugangsdaten speichern</button>
+            <button type="button" class="secondary" id="online-show-credentials" hidden>Zugangsdaten laden</button>
+            <button type="button" class="secondary" id="online-toggle-secrets" hidden>Passwort anzeigen</button>
+            <button type="button" class="secondary online-delete" id="online-delete-credentials" hidden>Gespeicherten Zugang löschen</button></div>
+          {% if credential_store_available %}<label class="form-check"><input type="checkbox" name="remember_credentials" value="1"> Nach erfolgreichem Abruf {{ "in Windows" if credential_windows else "auf diesem Server" }} speichern bzw. aktualisieren</label>{% endif %}
+        </details>
+        <p id="online-credential-message" role="status" aria-live="polite"></p>
+      </div>
+      <div class="online-step" role="group" aria-labelledby="online-step-range">
+        <h2 id="online-step-range">2. Zeitraum und Umfang</h2>
+        <label class="form-check"><input type="checkbox" id="online-history-auto" name="history_auto" value="1" checked> Startdatum je Konto automatisch wählen</label>
+        <div id="online-history-planned">
+          <p class="form-help">Bereits vorhandene Umsätze werden übersprungen. Für ältere Umsätze kann die Bank eine TAN verlangen.</p>
+          <details><summary>{% if history_plan %}Geplante Startdaten ({{ history_plan|length }}){% else %}Wie das Startdatum gewählt wird{% endif %}</summary>
+            {% if history_plan %}<div class="table-scroll"><table class="online-plan"><thead><tr><th>Konto</th><th>Ab</th><th>Grund</th></tr></thead><tbody>{% for row in history_plan %}<tr><td>{{ row.account }}</td><td class="online-date">{{ row.start[8:10] }}.{{ row.start[5:7] }}.{{ row.start[:4] }}</td><td>{{ row.reason }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+            <p class="form-help">Beginnt je Konto kurz vor dem letzten Tag, an dem der V10-Saldo nachweislich stimmt, sonst kurz vor der letzten Buchung aus einem Beleg; höchstens 400 Tage zurück.</p>
+          </details>
+        </div>
+        <div id="online-history-range">
+          <div class="online-field"><label for="online-from">Umsätze ab</label><input id="online-from" type="date" name="history_start" value="{{ month_start }}"></div>
+          <div class="online-field"><label for="online-to">Umsätze bis</label><input id="online-to" type="date" name="history_end" value="{{ today }}"></div>
+          <p class="form-help">Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
+        </div>
+        <label class="form-check" id="online-documents-option"><input type="checkbox" name="fetch_documents" value="1"> <span><span id="online-documents-label">Verfügbare ING-PDF-Kontoauszüge abrufen</span> <small class="muted" id="online-documents-note">(kein vollständiger Postfachabruf)</small></span></label>
+      </div>
+      </div>
+      <div class="form-actions online-submit"><button id="online-start" type="submit"{% if initial_status and initial_status.state == 'running' %} disabled{% endif %}>Online abfragen</button>
+        <span class="muted">Für eine Freigabe per TAN oder App bleibt der Abruf höchstens drei Minuten offen.</span></div>
+    </form>
+  </div>
+  <div id="online-results">
+    <p id="online-no-results" class="muted">Konten, Depotpositionen und Umsätze erscheinen nach dem Abruf hier.</p>
+    <div id="online-results-content" hidden>
+    <div class="card" id="online-notes" hidden><h2>Hinweise</h2><ul id="online-errors" class="error"></ul><ul id="online-warnings" class="warning"></ul></div>
+    <div class="card" id="online-balance-card" hidden><h2>Saldoabgleich</h2><p id="online-balance-warning" class="error notice-error" role="alert" hidden>Mindestens ein Kontosaldo weicht vom Banksaldo ab.</p><div class="table-scroll"><table><thead><tr><th>Konto</th><th>Stand</th><th class="online-num">Bank</th><th class="online-num">V10</th><th class="online-num">Differenz</th><th>Ergebnis</th></tr></thead><tbody id="online-balance-checks"></tbody></table></div></div>
+    <div class="card"><h2>Konten zuordnen und Buchungen übernehmen</h2><p class="form-help">Gespeicherte eindeutige Zuordnungen werden nach dem Abruf automatisch verwendet. Neue oder unklare Zuordnungen hier prüfen. Salden dienen nur dem Vergleich, ohne Korrekturbuchung.</p><form method="post" action="{{ url_for('neu_onlineabruf_import') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div id="online-assignments"></div><label class="form-check"><input type="checkbox" name="include_documents" value="1"> Abgerufene PDFs ebenfalls in die Importvorschau aufnehmen</label><div class="form-actions"><button type="submit">Eindeutige Buchungen übernehmen</button><button class="secondary" id="online-save-assignments" type="button">Kontozuordnungen speichern</button></div><p id="online-assignment-message" role="status" aria-live="polite"></p></form></div>
+    <details class="card" open><summary><h2>Konten und Depots <small id="online-account-count"></small></h2></summary><div class="table-scroll"><table><thead><tr><th>Konto / Depot</th><th>Art</th><th class="online-num">Stand</th><th>Datum</th><th class="online-num">Positionen</th></tr></thead><tbody id="online-accounts"></tbody></table></div><p id="online-accounts-empty" class="muted" hidden>Die Bank hat keine Konten oder Depots geliefert.</p></details>
+    <details class="card" id="online-positions-card"><summary><h2>Depotpositionen <small id="online-position-count"></small></h2></summary><div class="table-scroll"><table><thead><tr><th>Depot</th><th>Wertpapier</th><th>ISIN</th><th class="online-num">Stück</th><th class="online-num">Kurswert</th></tr></thead><tbody id="online-positions"></tbody></table></div><p id="online-positions-empty" class="muted" hidden>Die Bank hat keine Depotpositionen geliefert.</p></details>
+    <details class="card" open><summary><h2>Umsätze <small id="online-transaction-count"></small></h2></summary><div class="online-field"><label for="online-search">Buchungen durchsuchen</label><input id="online-search" type="search" placeholder="Konto, Empfänger, Text oder Betrag"></div><div class="table-scroll online-transactions"><table><thead><tr><th>Buchungstag</th><th>Konto</th><th>Empfänger / Zahler</th><th>Buchungstext</th><th class="online-num">Betrag</th></tr></thead><tbody id="online-transactions"></tbody></table></div><p id="online-transactions-empty" class="muted" hidden>Keine Buchungen für diese Auswahl gefunden.</p><div class="form-actions"><button class="secondary" id="online-prev" type="button">Zurück</button><span id="online-page"></span><button class="secondary" id="online-next" type="button">Weiter</button></div></details>
+    <div class="card" id="online-documents-card" hidden><h2>PDF-Kontoauszüge</h2><ul id="online-documents"></ul></div>
+    </div>
+  </div>
+  <details class="card" id="online-help"><summary>So funktioniert der Onlineabruf</summary>
+    <ul>
+      <li>Fragt Kontostände, Umsätze und Depotpositionen direkt bei der Bank ab, nur lesend.</li>
+      <li>„Eindeutige Buchungen übernehmen“ bucht eindeutig zugeordnete Umsätze und vollständige Depotbestände. Offene Fälle stehen in der Importprüfung.</li>
+      <li>Übernahmen sind über die Importhistorie rücknehmbar.</li>
+      <li>PDF-Belege sind führend; Online-Umsätze überschreiben keine PDF-Buchungen.</li>
+      {% if credential_windows or not credential_store_available %}<li>Zugangsdaten können im Windows-Anmeldeinformationsspeicher für dein Windows-Benutzerkonto gespeichert werden. Windows verschlüsselt sie dort; Portman legt sie nicht in der Datenbank, in Konfigurationsdateien oder im Abrufprotokoll ab. TANs werden nie gespeichert.</li>{% else %}<li>Zugangsdaten können auf diesem Server gespeichert werden, getrennt von Datenbank, Portman-Sicherung und Server-Abgleich. Die Datei ist nur für den Portman-Dienst lesbar, aber nicht verschlüsselt: Wer den Server verwaltet oder eine Proxmox-Sicherung davon hat, kann sie lesen. Portman zeigt PIN und Client-Secret nicht wieder an. TANs werden nie gespeichert.</li>{% endif %}
+    </ul>
+  </details>
+  {% if credential_windows %}
+  <details class="card" id="online-migrate"><summary>Vorhandene Bankzugänge übernehmen</summary><p class="form-help">Die Übernahme liest ausschließlich Windows-Zugangsdaten. Vorhandene Zugänge dieses V10-Profils bleiben erhalten. Für V09 das dort verwendete Banking-Verzeichnis angeben.</p><form method="post" action="{{ url_for('neu_onlineabruf_migrate_credentials') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div class="online-field"><label for="legacy-directory">V09-Banking-Verzeichnis</label><input id="legacy-directory" name="legacy_directory"></div><div class="form-actions"><button class="secondary" name="legacy_source" value="v09" type="submit">V09-Zugänge übernehmen</button><button class="secondary" name="legacy_source" value="v10" type="submit">Bisherige V10-Zugänge diesem Profil zuordnen</button></div></form></details>
+  {% endif %}
+</section>
+<script nonce="{{ csp_nonce() }}">
+(() => {
+  const root = document.getElementById('onlineabruf');
+  const provider = document.getElementById('online-provider');
+  const fints = root.querySelector('.online-fints-fields');
+  const direct = root.querySelector('.online-comdirect-fields');
+  const saved = JSON.parse(root.dataset.credentialStatus || '{}');
+  const credentialHint = document.getElementById('online-credential-hint');
+  const loadButton = document.getElementById('online-show-credentials');
+  const saveButton = document.getElementById('online-save-credentials');
+  const toggleButton = document.getElementById('online-toggle-secrets');
+  const deleteButton = document.getElementById('online-delete-credentials');
+  const credentialMessage = document.getElementById('online-credential-message');
+  const credentialFields = {
+    fints: {username:'online-user', pin:'online-pin', product_id:'online-product', tan_medium:'online-tan-medium'},
+    comdirect: {username:'online-cd-user', pin:'online-cd-pin', client_id:'online-client-id', client_secret:'online-client-secret'}
+  };
+  const secretIds = ['online-pin','online-cd-pin','online-client-secret'];
+  const canStore = {{ credential_store_available|tojson }};
+  const canReveal = {{ credential_windows|tojson }};
+  let credentialGeneration = 0;
+  let secretsVisible = false;
+  const fieldsFor = bank => credentialFields[bank === 'comdirect' ? 'comdirect' : 'fints'];
+  const resetFields = () => {
+    for (const id of Object.values(credentialFields.fints).concat(Object.values(credentialFields.comdirect))) {
+      const field = document.getElementById(id);
+      field.value = '';
+      if (secretIds.includes(id)) { field.type = 'password'; field.placeholder = ''; }
+    }
+    secretsVisible = false;
+    toggleButton.textContent = 'Passwort anzeigen';
+    credentialMessage.textContent = '';
+  };
+  const credentialDetails = document.getElementById('online-credentials');
+  const updateCredentialHint = () => {
+    const all = provider.value === 'all', stored = Boolean(saved[provider.value]);
+    credentialHint.textContent = all ? 'Gespeicherte Zugänge aller Banken werden nacheinander abgefragt.'
+        : stored ? 'Zugang ist gespeichert.'
+        : 'Für diese Bank sind keine Zugangsdaten gespeichert.';
+    loadButton.hidden = all || !stored || !canReveal;
+    deleteButton.hidden = all || !stored;
+    saveButton.hidden = all || !canStore;
+    toggleButton.hidden = all;
+    credentialHint.classList.toggle('is-missing', !all && !stored);
+    credentialDetails.hidden = all;
+  };
+  const switchFields = () => {
+    credentialGeneration++;
+    resetFields();
+    const isDirect = provider.value === 'comdirect', all = provider.value === 'all';
+    direct.hidden = !isDirect; fints.hidden = isDirect || all;
+    const card = provider.value === 'milesandmore', fnz = provider.value === 'fnz';
+    fints.querySelector('.online-product-field').hidden = fnz; fints.querySelector('.online-fnz-help').hidden = !fnz;
+    for (const field of fints.querySelectorAll('.online-card-field')) field.hidden = !card;
+    credentialDetails.open = !saved[provider.value];
+    for (const input of direct.querySelectorAll('input')) input.disabled = !isDirect;
+    for (const input of fints.querySelectorAll('input')) input.disabled = isDirect || all || (input.id === 'online-tan-medium' && !card) || (input.id === 'online-product' && fnz);
+    const documents = document.querySelector('[name="fetch_documents"]');
+    documents.disabled = !all && provider.value !== 'ing' && !fnz;
+    document.getElementById('online-documents-label').textContent = fnz ? 'PDF-Belege aus dem FNZ-Postkorb abrufen' : all ? 'PDF-Belege der ING und der FNZ Bank abrufen' : 'Verfügbare ING-PDF-Kontoauszüge abrufen';
+    document.getElementById('online-documents-note').hidden = fnz || all;
+    if (documents.disabled) documents.checked = false;
+    document.getElementById('online-documents-option').hidden = documents.disabled;
+    const remember = document.querySelector('[name="remember_credentials"]');
+    if (remember) { remember.disabled = all; remember.checked = false; }
+    updateCredentialHint();
+  };
+  const state = {{ initial_status|tojson }};
+  const statusBox = document.getElementById('online-progress');
+  const text = document.getElementById('online-progress-text');
+  const stateLabel = document.getElementById('online-state');
+  const tanForm = document.getElementById('online-tan-form');
+  const cancelForm = document.getElementById('online-cancel-form');
+  const errorBox = document.getElementById('online-error');
+  const resultBox = document.getElementById('online-results');
+  const csrf = document.querySelector('#onlineabruf-form [name="_csrf_token"]').value;
+  const onlineForm = document.getElementById('onlineabruf-form');
+  const historyAuto = document.getElementById('online-history-auto');
+  const switchHistory = () => { for (const id of ['online-from','online-to']) document.getElementById(id).disabled = historyAuto.checked;
+    document.getElementById('online-history-range').hidden = historyAuto.checked;
+    document.getElementById('online-history-planned').hidden = !historyAuto.checked; };
+  historyAuto.addEventListener('change', switchHistory); switchHistory();
+  const startButton = document.getElementById('online-start');
+  const targets = {{ target_accounts|tojson }};
+  let pageNumber = 1, totalPages = 1, sourceKeys = '', autoImportStarted = false, credentialRefreshDone = false;
+  const fetchPage = async () => {
+    const url = new URL(root.dataset.statusUrl,window.location.href);
+    url.searchParams.set('page',pageNumber); url.searchParams.set('q',document.getElementById('online-search').value);
+    const response = await fetch(url,{credentials:'same-origin',cache:'no-store'});
+    update(await response.json());
+  };
+  document.getElementById('online-prev').addEventListener('click',() => { if (pageNumber > 1) { pageNumber--; fetchPage(); } });
+  document.getElementById('online-next').addEventListener('click',() => { if (pageNumber < totalPages) { pageNumber++; fetchPage(); } });
+  let searchTimer;
+  document.getElementById('online-search').addEventListener('input',() => { clearTimeout(searchTimer); searchTimer=setTimeout(() => {pageNumber=1;fetchPage();},250); });
+  const credentialRequest = async (url, data) => {
+    const response = await fetch(url, {method:'POST', body:data, credentials:'same-origin', cache:'no-store'});
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error || 'Zugangsdaten konnten nicht verarbeitet werden.');
+    return value;
+  };
+  const bankData = bank => {
+    const data = new FormData(); data.set('_csrf_token',csrf); data.set('provider',bank); return data;
+  };
+  const applyMetadata = (bank, value) => {
+    saved[bank] = Boolean(value.stored);
+    for (const [key,id] of Object.entries(fieldsFor(bank))) {
+      const field = document.getElementById(id);
+      if (key === 'pin' || key === 'client_secret') {
+        field.placeholder = value[key === 'pin' ? 'pin_saved' : 'secret_saved'] ? 'Gespeichert' : '';
+      } else if (!field.value && value[key]) field.value = value[key];
+    }
+    updateCredentialHint();
+  };
+  const loadMetadata = async () => {
+    const bank = provider.value, generation = credentialGeneration;
+    if (bank === 'all' || !canStore) return;
+    try {
+      const value = await credentialRequest(root.dataset.credentialsMetadataUrl, bankData(bank));
+      if (provider.value === bank && credentialGeneration === generation) applyMetadata(bank, value);
+    } catch (error) {
+      if (provider.value === bank && credentialGeneration === generation) credentialMessage.textContent = error.message;
+    }
+  };
+  provider.addEventListener('change', () => { switchFields(); loadMetadata(); });
+  switchFields(); loadMetadata();
+  loadButton.addEventListener('click', async () => {
+    const bank = provider.value, generation = ++credentialGeneration;
+    try {
+      const value = await credentialRequest(root.dataset.credentialsUrl, bankData(bank));
+      if (provider.value !== bank || credentialGeneration !== generation) return;
+      for (const [key,id] of Object.entries(fieldsFor(bank))) document.getElementById(id).value = value[key] || '';
+      for (const id of secretIds) document.getElementById(id).type = 'password';
+      secretsVisible = false; toggleButton.textContent = 'Passwort anzeigen';
+      credentialMessage.textContent = 'Zugangsdaten geladen. PIN und Passwort sind verdeckt.';
+    } catch (error) {
+      if (provider.value === bank && credentialGeneration === generation) credentialMessage.textContent = error.message;
+    }
+  });
+  toggleButton.addEventListener('click', () => {
+    secretsVisible = !secretsVisible;
+    for (const id of secretIds) document.getElementById(id).type = secretsVisible ? 'text' : 'password';
+    toggleButton.textContent = secretsVisible ? 'Passwort verbergen' : 'Passwort anzeigen';
+  });
+  saveButton.addEventListener('click', async () => {
+    const bank = provider.value, generation = ++credentialGeneration;
+    try {
+      const value = await credentialRequest(root.dataset.credentialsSaveUrl, new FormData(onlineForm));
+      saved[bank] = Boolean(value.stored);
+      if (provider.value !== bank || credentialGeneration !== generation) return;
+      for (const id of secretIds) { document.getElementById(id).value = ''; document.getElementById(id).type = 'password'; }
+      secretsVisible = false; toggleButton.textContent = 'Passwort anzeigen';
+      applyMetadata(bank, value);
+      credentialMessage.textContent = 'Zugangsdaten gespeichert. Gültigkeit wird beim Bankabruf geprüft.';
+    } catch (error) {
+      if (provider.value === bank && credentialGeneration === generation) credentialMessage.textContent = error.message;
+    }
+  });
+  deleteButton.addEventListener('click', async () => {
+    const bank = provider.value, generation = ++credentialGeneration;
+    const data=bankData(bank); data.set('credential_provider',bank); data.set('json','1');
+    try {
+      await credentialRequest(root.dataset.credentialsDeleteUrl, data);
+      saved[bank] = false;
+      if (provider.value !== bank || credentialGeneration !== generation) return;
+      resetFields(); updateCredentialHint();
+      credentialMessage.textContent = 'Gespeicherter Zugang wurde gelöscht.';
+    } catch (error) {
+      if (provider.value === bank && credentialGeneration === generation) credentialMessage.textContent = error.message;
+    }
+  });
+  const assignmentButton = document.getElementById('online-save-assignments');
+  const assignmentMessage = document.getElementById('online-assignment-message');
+  assignmentButton.addEventListener('click', async () => {
+    try {
+      await credentialRequest(root.dataset.assignmentsSaveUrl, new FormData(assignmentButton.closest('form')));
+      assignmentMessage.textContent = 'Kontozuordnungen für den nächsten Abruf gespeichert.';
+    } catch (error) { assignmentMessage.textContent = error.message; }
+  });
+  onlineForm.addEventListener('submit', () => {
+    statusBox.hidden = false;
+    text.textContent = 'Abruf wird gestartet …';
+    startButton.disabled = true;
+    startButton.textContent = 'Wird gestartet …';
+  });
+  const numeric = new Set(['balance','position_count','quantity','market_value','bank','portman','difference','amount']);
+  const cell = (row, value, field) => { const td = document.createElement('td'); if (numeric.has(field)) td.className = 'online-num'; td.textContent = value == null || value === '' ? '–' : String(value); row.append(td); };
+  const drawRows = (target, values, fields) => { target.replaceChildren(); for (const item of values) { const tr=document.createElement('tr'); if (item.state === 'different') tr.className = 'online-different'; for (const field of fields) cell(tr, item[field], field); target.append(tr); } };
+  const display = (result) => {
+    resultBox.hidden = false;
+    document.getElementById('online-no-results').hidden = true;
+    document.getElementById('online-results-content').hidden = false;
+    const accounts = result.accounts || [], positions = result.positions || [];
+    drawRows(document.getElementById('online-accounts'), accounts, ['name','type','balance','date','position_count']);
+    drawRows(document.getElementById('online-positions'), positions, ['account','name','isin','quantity','market_value']);
+    document.getElementById('online-account-count').textContent = '(' + accounts.length + ')';
+    document.getElementById('online-position-count').textContent = '(' + positions.length + ')';
+    document.getElementById('online-accounts-empty').hidden = accounts.length !== 0;
+    document.getElementById('online-positions-empty').hidden = positions.length !== 0;
+    const checks = result.balance_checks || [];
+    document.getElementById('online-balance-card').hidden = checks.length === 0;
+    document.getElementById('online-balance-warning').hidden = !checks.some(check => check.state === 'different');
+    drawRows(document.getElementById('online-balance-checks'), checks, ['account','day','bank','portman','difference','message']);
+    const tx = result.transactions || []; drawRows(document.getElementById('online-transactions'), tx, ['date','account','counterparty','purpose','amount']);
+    document.getElementById('online-transaction-count').textContent = '(' + result.filtered_count + ' von ' + result.transaction_count + ')';
+    document.getElementById('online-transactions-empty').hidden = tx.length !== 0;
+    pageNumber=result.page; totalPages=result.pages;
+    document.getElementById('online-page').textContent='Seite '+pageNumber+' von '+totalPages;
+    document.getElementById('online-prev').disabled=pageNumber <= 1;
+    document.getElementById('online-next').disabled=pageNumber >= totalPages;
+    const docList=document.getElementById('online-documents'); docList.replaceChildren();
+    for (const doc of result.documents || []) { const li=document.createElement('li'), a=document.createElement('a'); a.textContent=doc.title+' · '+(doc.date || 'Datum unbekannt'); a.href={{ url_for('neu_onlineabruf_document',document_id='DOCUMENT_ID')|tojson }}.replace('DOCUMENT_ID',encodeURIComponent(doc.id)); li.append(a);docList.append(li); }
+    document.getElementById('online-documents-card').hidden = !(result.documents || []).length;
+    const sources=result.sources || [], keys=sources.map(s => s.key).join(',');
+    if (keys !== sourceKeys) { sourceKeys=keys; const container=document.getElementById('online-assignments');container.replaceChildren();
+      for (const source of sources) { const label=document.createElement('label'), select=document.createElement('select');select.name='account_'+source.key;select.id='target_'+source.key;label.htmlFor=select.id;label.textContent=source.name + (source.iban ? ' · ' + source.iban : '');
+        const reason=document.createElement('small'); reason.className='online-assignment-reason'; reason.textContent=source.assignment_reason || ''; label.append(reason);
+        select.add(new Option('Nicht übernehmen',''));
+        const eligible = source.eligible_account_ids || targets.map(target => target.id);
+        for (const target of targets.filter(target => eligible.includes(target.id))) select.add(new Option(target.name+' · '+target.subtype+(target.currency ? ' / '+target.currency : ''),target.id));
+        select.value=source.account_id || ''; const field=document.createElement('div'); field.className='online-field'; field.append(label,select); container.append(field); }
+    }
+    for (const [id, values] of [['online-warnings',result.warnings],['online-errors',result.errors]]) {
+      const list=document.getElementById(id); list.replaceChildren(); for (const value of (values || [])) { const li=document.createElement('li'); li.textContent=value; list.append(li); }
+      list.hidden = !(values || []).length;
+    }
+    document.getElementById('online-notes').hidden = !(result.warnings || []).length && !(result.errors || []).length;
+  };
+  const update = (s) => {
+    statusBox.hidden = false; text.textContent = s.progress || '';
+    stateLabel.textContent = ({running:'Läuft', completed:'Abgeschlossen', failed:'Fehlgeschlagen', cancelled:'Abgebrochen', expired:'Abgelaufen'})[s.state] || s.state || '';
+    stateLabel.className = 'badge ' + (s.state === 'completed' ? 'badge-ok' : ['failed','expired','cancelled'].includes(s.state) ? 'badge-warn' : 'badge-info');
+    startButton.disabled = s.state === 'running';
+    startButton.textContent = s.state === 'running' ? 'Abruf läuft …' : 'Online abfragen';
+    cancelForm.hidden = s.state !== 'running'; tanForm.hidden = !s.challenge;
+    document.getElementById('online-tan-message').textContent = s.challenge || '';
+    if (s.error) { errorBox.textContent=s.error; errorBox.hidden=false; } else errorBox.hidden=true;
+    if (s.result) {
+      display(s.result);
+      if (s.state === 'completed' && !credentialRefreshDone) { credentialRefreshDone = true; loadMetadata(); }
+      const sources = s.result.sources || [];
+      if (s.state === 'completed' && !s.import_job && !autoImportStarted && sources.length
+          && sources.some(source => source.account_id)
+          && sources.every(source => source.assignment_reason === 'Gespeichert: nicht übernehmen' || (source.account_id && source.assignment_reason === 'Gespeicherte Zuordnung' && targets.some(target => target.id === source.account_id)))
+          && !(s.result.errors || []).length) {
+        autoImportStarted = true;
+        const form = document.getElementById('online-assignments').closest('form');
+        text.textContent = 'Eindeutige Buchungen werden übernommen …';
+        form.requestSubmit();
+      }
+    }
+  };
+  if (state) update(state);
+  if (state && state.result) resultBox.scrollIntoView({behavior:'smooth', block:'start'});
+  if ({{ 'true' if job_id else 'false' }}) {
+    const poll = async () => {
+      try { const response=await fetch(root.dataset.statusUrl,{credentials:'same-origin',cache:'no-store'}); const value=await response.json(); update(value);
+        if (!response.ok && value.state !== 'expired') { errorBox.textContent='Abrufstatus konnte nicht geladen werden.'; errorBox.hidden=false; }
+        if (value.state === 'running') window.setTimeout(poll, 1200);
+      } catch (_) { text.textContent='Verbindung zum Abrufstatus unterbrochen; Portman versucht es erneut …'; window.setTimeout(poll, 2500); }
+    };
+    if (state && state.state === 'running') window.setTimeout(poll, 600);
+  }
+  tanForm.addEventListener('submit', async (event) => {
+    event.preventDefault(); const data=new FormData(tanForm); data.set('_csrf_token',csrf);
+    const response=await fetch(root.dataset.tanUrl,{method:'POST',body:data,credentials:'same-origin',redirect:'follow'});
+    if (response.ok) { tanForm.hidden=true; window.location.reload(); }
+  });
+})();
+</script>
+{% endblock %}
+{% block status %}<span class="hide-small">Onlineabfragen: nur lesend</span>{% endblock %}

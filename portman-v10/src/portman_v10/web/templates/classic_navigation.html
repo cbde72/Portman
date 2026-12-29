@@ -1,0 +1,36 @@
+{% from "nav_symbol.html" import nav_symbol %}
+{# Gemeinsame Navigation der bisherigen Oberfläche. Jede Fachseite behält ihren eigenen Einstiegspunkt. #}
+{% set sections = [
+  ("Vermögen", "grid", [("overview_page", "Übersicht"), ("depots_page", "Depots"), ("depot_holdings_page", "Bestände"), ("neu_depot_reconciliation_page", "Bestandsabgleich")]),
+  ("Auswertungen", "wallet", [("performance_page", "Performance"), ("income_page", "Erträge"), ("payments_page", "Zahlungen"), ("realized_gains_page", "Realisierte Gewinne"), ("household_page", "Haushaltsbuch")]),
+  ("Buchungen", "rows", [("transactions_page", "Buchungen"), ("transfers_page", "Überträge"), ("unknown_quantities_page", "Offene Stückzahlen")]),
+  ("Import", "upload", [("index", "Import"), ("imports_page", "Importe"), ("assignments_page", "Belege")]),
+  ("Marktdaten", "grid", [("neu_onlineabruf_page", "Onlineabruf"), ("neu_market_cache", "Kurscache")]),
+  ("Steuern", "wallet", [("neu_tax_page", "Steuern")]),
+  ("Stammdaten", "tag", [("accounts_page", "Konten & Depots"), ("instruments_page", "Wertpapiere")]),
+  ("Dokumentation", "list", [("docs_page", "Doku")])
+] %}
+{# Symbole der persönlichen Darstellung: im neuen Gerüst (neu) und auf Seiten unter /neu im bisherigen (own_look). #}
+{% set colored = {"Vermögen": "dashboard", "Auswertungen": "analyse", "Buchungen": "buchungen", "Import": "import", "Marktdaten": "markt",
+                  "Steuern": "steuern", "Stammdaten": "stammdaten", "Dokumentation": "doku"} %}
+{% macro primary(active, neu=false, own_look=false) -%}
+  {% from "_ui.html" import icon %}
+  {%- for title, symbol, items in sections %}
+    {% set current = active in items|map(attribute=0)|list %}
+    <a class="{{ 'nav-item ' if neu else '' }}classic-area{% if current %} is-active{% endif %}" href="{{ classic_nav_url(items[0][0]) }}" {% if current %}aria-current="{{ 'page' if items|length == 1 else 'true' }}"{% endif %} title="{{ title }}">
+      {%- if neu %}{{ nav_symbol(colored[title]) }}<span class="label">{{ title }}</span>
+      {%- elif own_look %}{{ nav_symbol(colored[title]) }}{{ title }}{% else %}{{ icon(symbol) }}{{ title }}{% endif %}
+      {%- if title == "Import" and nav_open_imports %} <span class="nav-count" id="nav-open-imports" title="laufende oder zu prüfende Importe">{{ nav_open_imports }} offen</span>{% endif %}
+      {%- if title == "Buchungen" and nav_booking_count is not none %} <span class="nav-count nav-count-neutral" id="nav-booking-count" title="Anzahl aller Buchungen">{{ nav_booking_count }}</span>{% endif %}
+    </a>
+  {%- endfor %}
+{%- endmacro %}
+{% macro tabs(active) -%}
+  {%- for title, symbol, items in sections %}
+    {%- if active in items|map(attribute=0)|list and items|length > 1 %}
+      <nav class="classic-tabs" aria-label="Reiter {{ title }}">
+        {% for endpoint, label in items %}<a href="{{ classic_nav_url(endpoint) }}"{% if endpoint == active %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+      </nav>
+    {%- endif %}
+  {%- endfor %}
+{%- endmacro %}

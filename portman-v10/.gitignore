@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.test-tmp/
+data/
+logs/
+*.sqlite*
+*.db
+.env
+
+# Lokale Dateien mit echten Konto-/Depotdaten (nie committen)
+/config.json
+/2026

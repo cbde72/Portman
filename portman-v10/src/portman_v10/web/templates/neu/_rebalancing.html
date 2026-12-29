@@ -1,0 +1,77 @@
+{# Reiter Simulator (V10-452): Plan und Ergebnis je Auftrag; Werte aus application/rebalancing_simulation.py. #}
+{% if sim %}
+{% macro trades(side, rows, unit, hint) %}<div class="card fee-table-wrap"><table class="fee-table sim-input" data-no-sort>
+  <thead><tr><th scope="col">Wertpapier und Depot</th><th scope="col" class="num">{{ unit }}</th><th scope="col" class="num">Gebühr in €</th></tr></thead>
+  <tbody>{% for row in rows %}<tr><td><select class="select" name="{{ side }}_position" aria-label="Wertpapier {{ loop.index }}"><option value="">–</option>
+    {% if row.gone %}<option value="{{ row.key }}" selected>{{ row.gone.name }} · {{ row.gone.depot }} (nicht im Bestand)</option>{% endif %}
+    {% for item in sim.choices %}<option value="{{ item.key }}"{% if item.key == row.key %} selected{% endif %}>{{ item.name }} · {{ item.depot }} ({{ item.quantity }} Stück)</option>{% endfor %}</select></td>
+    <td class="num"><input class="drift-input" type="text" inputmode="decimal" name="{{ side }}_wert" value="{{ row.value }}" placeholder="{{ hint }}" aria-label="{{ unit }} {{ loop.index }}" autocomplete="off"></td>
+    <td class="num"><input class="drift-input" type="text" inputmode="decimal" name="{{ side }}_gebuehr" value="{{ row.fee }}" placeholder="auto" aria-label="Gebühr {{ loop.index }}" autocomplete="off"></td></tr>{% endfor %}</tbody>
+</table></div>{% endmacro %}
+<h2 class="section-title">Rebalancing-Simulator</h2>
+<p class="section-sub">Geplante Verkäufe und Käufe über alle Depots mit heutigen Kursen, {{ sim.as_of }}. Es wird nichts gebucht und kein Auftrag erteilt. Schätzung, keine Anlage- oder Steuerberatung.</p>
+{% for kind, message in get_flashed_messages(with_categories=true, category_filter=["sim-ok", "sim-fehler"]) %}<p class="{{ 'alert' if kind == 'sim-fehler' else 'notice' }}" role="{{ 'alert' if kind == 'sim-fehler' else 'status' }}" id="an-sim-message">{{ "Nicht übernommen: " if kind == "sim-fehler" }}{{ message }}</p>{% endfor %}
+{% set t = sim.total %}
+{% if sim.rows %}<section class="weight-section" id="an-sim-result" aria-label="Ergebnis">
+<dl class="kpis card">
+  <div class="kpi"><dt>Verkaufserlös</dt><dd>{{ t.proceeds }}</dd></div>
+  <div class="kpi"><dt>FIFO-Gewinn nach Gebühren</dt><dd class="tone-{{ t.gain_tone }}">{{ t.gain }}</dd></div>
+  <div class="kpi"><dt>Steuern</dt><dd>{{ t.tax }}</dd></div>
+  <div class="kpi"><dt>Gebühren gesamt</dt><dd>{{ t.fees }}</dd></div>
+  <div class="kpi"><dt>Netto aus Verkäufen</dt><dd><strong>{{ t.net }}</strong></dd></div>
+  <div class="kpi"><dt>{{ "Fehlt für die Käufe" if t.short else "Nach Käufen übrig" }}</dt><dd>{{ t.left }}</dd></div>
+</dl>
+{% if sim.open %}<p class="notice">{{ sim.open }} {{ "Auftrag ist" if sim.open == 1 else "Aufträge sind" }} nicht berechenbar und in den Summen nicht enthalten. Der Grund steht beim Auftrag.</p>{% endif %}
+{% if sim.unknown %}<p class="notice">Bei mindestens einer Bank fehlen Freistellung, Verlusttopf oder Kirchensteuer. Gerechnet ist dort mit 0. <a href="#an-sim-tax">Angaben ergänzen</a></p>{% endif %}
+{% if sim.legacy_open %}<p class="notice">Mindestens ein Verkauf enthält Fondsanteile von vor 2018, deren Wert vom 31.12.2017 fehlt. Die Steuer kann dort höher sein als angezeigt. Betroffene Aufträge sind markiert.</p>{% endif %}
+{% if sim.next_year %}<p class="notice">Dieselben Verkäufe erst {{ sim.next_year.year }}, mit neuem Freistellungsauftrag: {{ sim.next_year.tax }} Steuern, {% if sim.next_year.less %}{{ sim.next_year.less }} weniger{% else %}{{ sim.next_year.more }} mehr{% endif %}. Vorabpauschalen im Januar verbrauchen denselben Auftrag und sind nicht abgezogen.</p>{% endif %}
+<div class="card fee-table-wrap"><table class="fee-table sim-table" id="an-sim-trades" data-no-sort>
+  <thead><tr><th scope="col">Auftrag</th><th scope="col" class="num">Erlös / Kauf</th><th scope="col" class="num">Gebühr</th><th scope="col" class="num">FIFO-Gewinn</th><th scope="col" class="num" title="Nach Abzug belegter Vorabpauschalen und der Teilfreistellung">Steuer&shy;pflichtig</th><th scope="col" class="num">Verluste verrechnet</th><th scope="col" class="num">Frei&shy;stellung</th><th scope="col" class="num">Steuer</th><th scope="col" class="num">Netto</th></tr></thead>
+  <tbody>{% for row in sim.rows %}<tr><th scope="row">{{ row.side }}: {{ row.name }}<small>{{ row.quantity }} Stück · {{ row.depot }}</small>{% if row.lots %}<small>{{ "1 Kaufposten" if row.lots == 1 else row.lots ~ " Kaufposten" }}{% if row.oldest %}, {{ row.oldest }}{% if row.oldest != row.youngest %} bis {{ row.youngest }}{% endif %}{% endif %}</small>{% endif %}{% if row.problem %}<small class="tone-negative">{{ row.problem }}</small>{% endif %}{% if row.legacy_open %}<small class="tone-negative">Steuer unsicher: Der Wert der Anteile von vor 2018 am 31.12.2017 fehlt, sie kann höher sein.</small>{% endif %}{% if row.advance_gaps %}<small>Vorabpauschale {{ row.advance_gaps }} nicht belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</small>{% endif %}</th>
+    <td class="num">{{ row.volume }}</td><td class="num">{{ row.fee }}</td>
+    {% if row.sale and not row.problem %}<td class="num"><span class="tone-{{ row.gain_tone }}">{{ row.gain }}</span><small>Einstand {{ row.cost }}</small></td><td class="num">{{ row.taxable }}{% if row.advance %}<small>Vorabpauschalen {{ row.advance }}</small>{% endif %}{% if row.legacy %}<small title="Dieser Teil bekommt keine Teilfreistellung (§ 56 InvStG)">bis Ende 2017: {{ row.legacy }}</small>{% endif %}</td>
+    <td class="num">{{ row.offset }}{% if row.to_pot %}<small>in den Topf {{ row.to_pot }}</small>{% endif %}</td><td class="num">{{ row.exemption }}</td><td class="num">{{ row.tax }}{% if row.refund %}<small>Erstattung</small>{% endif %}</td>
+    {% else %}<td class="num">–</td><td class="num">–</td><td class="num">–</td><td class="num">–</td><td class="num">{{ "unbekannt" if row.sale else "–" }}</td>{% endif %}
+    <td class="num"><strong>{{ row.net }}</strong></td></tr>{% endfor %}</tbody>
+</table></div>
+{% if sim.groups %}<h3>Gewichtung danach</h3>
+<div class="card fee-table-wrap"><table class="fee-table" id="an-sim-groups" data-no-sort>
+  <thead><tr><th scope="col">{{ "Baustein" if sim.basis == "bausteine" else "Anlageklasse" }}</th><th scope="col" class="num">Heute</th><th scope="col" class="num">Nach dem Plan</th><th scope="col" class="num" title="Rechnerische Verteilung des übrigen Nettobetrags nach deinen Zielen">Rest anlegen</th><th scope="col" class="num">Anteil heute</th><th scope="col" class="num">Anteil danach</th><th scope="col" class="num">Ziel</th></tr></thead>
+  <tbody>{% for row in sim.groups %}<tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num">{{ row.planned }}</td><td class="num">{{ row.share }}</td><td class="num">{{ row.before_weight }}</td><td class="num"><strong>{{ row.after_weight }}</strong></td><td class="num">{{ row.target }}</td></tr>{% endfor %}</tbody>
+</table></div>{% endif %}
+</section>{% endif %}
+<form method="post" action="{{ url_for('neu_rebalancing_save') }}" id="an-sim-form" data-scroll-top>
+<input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+<section class="weight-section" aria-label="Verkäufe"><h3>Verkäufe</h3>
+{{ trades("verkauf", sim.sales, "Stück", "alles") }}
+<p class="note">Leere Stückzahl verkauft den ganzen Bestand des Depots. Zum Entfernen „–“ wählen und die Felder leeren. Die Reihenfolge zählt: Ein früherer Verkauf nutzt Verlusttopf und Freistellung zuerst.</p></section>
+<section class="weight-section" aria-label="Käufe"><h3>Käufe</h3>
+{{ trades("kauf", sim.buys, "Betrag in €", "") }}</section>
+<section class="weight-section" aria-label="Vorschlag"><details class="scheme-fold" id="an-sim-proposal" data-merken="sim-vorschlag"{% if not sim.rows %} open{% endif %}><summary><h3>Verkäufe vorschlagen lassen</h3></summary>
+<div class="sale-form">
+  <label>Ziele aus <select class="select" name="basis"><option value="bausteine"{% if sim.basis == "bausteine" %} selected{% endif %}>Bausteinen</option><option value="klassen"{% if sim.basis == "klassen" %} selected{% endif %}>Anlageklassen</option></select></label>
+  <label>Ab Abweichung von <input class="drift-input" type="text" inputmode="decimal" name="threshold" value="{{ sim.settings.threshold }}" autocomplete="off"> Prozentpunkten</label>
+  <label>Mindestens je Auftrag <input class="drift-input" type="text" inputmode="decimal" name="min_order" value="{{ sim.settings.min_order }}" autocomplete="off"> €</label>
+  <label>Höchstens Steuern <input class="drift-input" type="text" inputmode="decimal" name="max_tax" value="{{ sim.settings.max_tax }}" placeholder="egal" autocomplete="off"> €</label>
+  <label>Höchstens Gebühr <input class="drift-input" type="text" inputmode="decimal" name="max_fee_percent" value="{{ sim.settings.max_fee_percent }}" placeholder="egal" autocomplete="off"> % vom Erlös</label>
+  <label>Nur aus <select class="select" name="depot"><option value="">allen Depots</option>{% for depot in depots if depot.active %}<option value="{{ depot.account_id }}"{% if selected_depot == depot.account_id %} selected{% endif %}>{{ depot.name }}</option>{% endfor %}</select></label>
+  <button type="submit" class="btn btn-primary" name="aktion" value="vorschlag">Verkäufe vorschlagen</button>
+</div>
+{% if not sim.has_targets %}<p class="notice">Für diese Grundlage sind noch keine Ziele gespeichert. <a href="{{ url_for('neu_analysis_page', tab='ziele') }}">Ziele eintragen</a></p>{% endif %}
+<p class="note">Baut Übergewichte bis zum Ziel ab und nimmt jeweils den Verkauf mit den geringsten Steuern und Gebühren je Euro Erlös. Das ist ein Näherungsverfahren, nicht zwingend das Minimum. Ersetzt die Verkäufe oben, Käufe bleiben. Mit 0 € Steuern bleiben nur Verkäufe, die Freistellung und Verlusttöpfe decken.</p></details></section>
+<section class="weight-section" aria-label="Gebühren und Steuerangaben"><details class="scheme-fold" id="an-sim-tax" data-merken="sim-steuer"{% if sim.unknown %} open{% endif %}><summary><h3>Gebühren und Steuerangaben</h3></summary>
+<div class="sale-form"><span>Gebühr je Auftrag:</span>
+  <label><input class="drift-input" type="text" inputmode="decimal" name="fee_fixed" value="{{ sim.settings.fee_fixed }}" autocomplete="off"> € fest</label>
+  <label>+ <input class="drift-input" type="text" inputmode="decimal" name="fee_percent" value="{{ sim.settings.fee_percent }}" autocomplete="off"> % vom Betrag</label>
+  <label>höchstens <input class="drift-input" type="text" inputmode="decimal" name="fee_max" value="{{ sim.settings.fee_max }}" placeholder="offen" autocomplete="off"> €</label></div>
+<div class="card fee-table-wrap"><table class="fee-table sim-table" id="an-sim-subjects" data-no-sort>
+  <thead><tr><th scope="col">Bank</th><th scope="col">Freistellung frei</th><th scope="col">Aktienverluste</th><th scope="col">Allgemeine Verluste</th><th scope="col">Kirchensteuer</th><th scope="col" class="num">Steuer im Plan</th></tr></thead>
+  <tbody>{% for item in sim.subjects %}<tr><th scope="row">{{ item.label }}{% if item.entered %}<small>Eigene Beträge vom {{ item.entered }}</small>{% endif %}{% if item.dropped %}<small class="tone-negative">Eigene Beträge aus {{ item.dropped }} gelten nicht mehr.</small>{% endif %}<input type="hidden" name="bezug" value="{{ item.id }}"></th>
+    {% for field in item.fields %}<td><input class="drift-input" type="text" inputmode="decimal" name="{{ field.name }}_{{ item.id }}" value="{{ field.own }}" placeholder="auto" aria-label="{{ field.label }} {{ item.label }}" autocomplete="off"><small>{{ field.now }}{% if field.after %} → {{ field.after }}{% endif %}</small>{% if field.portman %}<small>laut Portman: {{ field.portman }}</small>{% endif %}{% if field.name == "exemption" and item.bank_as_of %}<small>Bankstand {{ item.bank_as_of }}, spätere Verbräuche abgezogen</small>{% endif %}</td>{% endfor %}
+    <td><select class="select" name="church_{{ item.id }}" aria-label="Kirchensteuer {{ item.label }}"><option value="">{{ "ungeklärt" if item.church_open else "laut Steuerbezug" }}</option>{% for rate in sim.church_rates %}<option value="{{ rate }}"{% if item.church == rate %} selected{% endif %}>{{ rate }} %</option>{% endfor %}</select></td>
+    <td class="num">{{ item.tax or "–" }}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="note">Leere Felder übernehmen den Stand aus Portman; unbekannte Werte zählen als 0. Bei der Freistellung gilt der letzte Stand der Bank abzüglich späterer Verbräuche, siehe <a href="{{ url_for('neu_tax_page') }}">Steuern</a>. Eigene Beträge gelten bis zum Jahresende. Verluste als positiven Betrag eintragen. Rechts vom Pfeil steht der Stand nach dem Plan. Nicht enthalten: Ein Verlust kann bei der Bank in diesem Jahr schon einbehaltene Steuern zurückholen und schon verbrauchte Freistellung wieder frei machen; anrechenbare ausländische Quellensteuer kann die Steuer mindern.</p></details></section>
+<p class="drift-actions"><button type="submit" class="btn" name="aktion" value="leeren">Aufträge entfernen</button><button type="submit" class="btn btn-primary" name="aktion" value="rechnen">Speichern und berechnen</button></p>
+</form>
+{% endif %}

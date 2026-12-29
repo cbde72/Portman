@@ -1,0 +1,28 @@
+{# Steuern eines Jahres auf einen Blick: Kennzahlen, Freistellung und Verlusttöpfe (Seite „Steuern“ und Analyse-Reiter, V10-427). #}
+{% from "neu/_macros.html" import tax_value, fill_button %}
+<dl class="kpis card tax-kpis" id="an-tax-kpis">
+  <div class="kpi kpi-main"><dt>Einbehaltene Steuern</dt><dd>{{ tax_value(tax.withheld) }}</dd></div>
+  <div class="kpi kpi-main"><dt>Erträge brutto</dt><dd>{{ tax_value(tax.gross) }}</dd></div>
+  <div class="kpi kpi-main"><dt>Freistellung verbraucht</dt><dd>{% if tax.exemption_used %}{{ tax.exemption_used.text }}&nbsp;{{ tax.exemption_used.currency }}{% else %}<span title="Verbrauch bei mindestens einer Bank unbekannt">–</span>{% endif %}{% if tax.exemption_order %}<span class="pill">von {{ tax.exemption_order.text }}&nbsp;{{ tax.exemption_order.currency }}</span>{% endif %}</dd></div>
+  <div class="kpi"><dt>Anrechenbare Quellensteuer</dt><dd>{{ tax_value(tax.creditable) }}</dd></div>
+  {% if tax.untaxed and view is defined %}<div class="kpi" id="an-tax-untaxed"><dt>Erträge ohne Steuerbeleg</dt><dd>{{ fill_button(tax.untaxed.fill_url, (tax.untaxed.open ~ " offen") if tax.untaxed.open else "alle bestätigt", "Erträge ohne Abrechnung oder Steuermitteilung: „keine Steuer einbehalten“ bestätigen oder aufheben") }}{% if tax.untaxed.confirmed and tax.untaxed.open %}<span class="sub"> · {{ tax.untaxed.confirmed }} bestätigt</span>{% endif %}</dd></div>{% endif %}
+  {% if tax.advance_tax.present %}<div class="kpi"><dt>Steuer auf Vorabpauschalen</dt><dd>{{ tax_value(tax.advance_tax) }}</dd></div>{% endif %}
+</dl>
+{% if tax.foreign_currencies %}<p class="chip chip-warn" id="an-tax-currencies">Werte in {{ tax.foreign_currencies|join(', ') }} nicht enthalten (nicht umgerechnet)</p>{% endif %}
+<div class="everyday-grid tax-grid">
+  <section class="card" aria-labelledby="an-tax-orders-title">
+    <h3 id="an-tax-orders-title">Freistellung</h3>
+    {% if tax.orders %}<dl class="everyday-lines" id="an-tax-orders-short">
+      {% for order in tax.orders %}<div><dt><a href="{{ order.url }}">{{ order.label }}</a></dt><dd>{% if order.order %}{% if order.available %}{{ order.available.text }}&nbsp;€ frei{% else %}unbekannt{% endif %} <span class="muted">von {{ order.order.text }}&nbsp;€</span>{% else %}<span class="muted">kein Auftrag</span>{% endif %}</dd></div>{% endfor %}
+    </dl>{% else %}<p class="note">Noch kein Steuerbezug angelegt. <a href="{{ tax.manage_url }}">Steuerbezug anlegen</a></p>{% endif %}
+  </section>
+  {% if tax.loss_offsets %}<section class="card" aria-labelledby="an-tax-pots-title">
+    <h3 id="an-tax-pots-title">Verlust- und Quellensteuertöpfe</h3>
+    {% if tax.loss_offsets.error %}<p class="alert" role="alert">{{ tax.loss_offsets.error }}</p>{% endif %}
+    {% set known = tax.loss_offsets.rows|selectattr("known")|list %}{% set missing = tax.loss_offsets.rows|length - known|length %}
+    {% if known %}<dl class="everyday-lines" id="an-tax-pots-short">
+      {% for row in known %}<div><dt>{{ row.bank }} · {{ row.pot }}</dt><dd>{% if row.current %}{{ row.current.text }}&nbsp;€{% elif row.bank_balance %}{{ row.bank_balance.text }}&nbsp;€ <span class="muted">laut Bank</span>{% else %}unbekannt{% endif %}</dd></div>{% endfor %}
+    </dl>{% else %}<p class="note">Keine belegten Töpfe im Jahr {{ tax.year }}.</p>{% endif %}
+    <p class="note">{% if known and missing %}{{ missing }} {{ "weiterer Topf" if missing == 1 else "weitere Töpfe" }} ohne bekannten Stand. {% endif %}<a href="{{ url_for('neu_tax_page', ansicht='toepfe', jahr=tax.year, subject=tax.subject or none) }}">Stände und Abgleich ansehen</a></p>
+  </section>{% endif %}
+</div>

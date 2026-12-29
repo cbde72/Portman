@@ -1,0 +1,17 @@
+{# Wirkung der gedachten Käufe auf die Gewichtung (V10-463) #}
+{% macro change_cells(row) %}<td class="num">{{ row.before }}&nbsp;%</td><td class="num"><strong>{{ row.after }}&nbsp;%</strong></td><td class="num" data-sort-value="{{ row.sort }}">{{ row.change }}&nbsp;%-P.</td>{% endmacro %}
+{% if watch_plan %}
+<section class="weight-section" id="an-watch-plan">
+  <h3>Mit gedachten Käufen</h3>
+  <p class="notice" role="status">Alle Werte auf dieser Seite enthalten gedachte Käufe aus der Watchlist{% if watch_plan.added %} über {{ watch_plan.added.text }}&nbsp;€{% endif %}. Dein Bestand ist unverändert.</p>
+  {% if watch_plan.skipped %}<p class="chip chip-warn">ohne aktuellen Kurs, nicht mitgerechnet: {{ watch_plan.skipped|join(", ") }}</p>{% endif %}
+  {% if watch_plan.rows %}
+  <div class="card fee-table-wrap"><table class="fee-table" id="an-plan-securities">
+    <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Stück</th><th scope="col" class="num">Wert</th><th scope="col" class="num">Heute</th><th scope="col" class="num">Mit Kauf</th><th scope="col" class="num">Änderung</th></tr></thead>
+    <tbody>{% for row in watch_plan.rows %}<tr><td>{{ row.name }}</td><td class="num">{{ row.quantity }}</td><td class="num" data-sort-value="{{ row.value_sort }}">{{ row.value.text }}&nbsp;€</td>{{ change_cells(row) }}</tr>{% endfor %}</tbody></table></div>
+  <div class="card fee-table-wrap"><table class="fee-table" id="an-plan-classes">
+    <thead><tr><th scope="col">Anlageklasse</th><th scope="col" class="num">Heute</th><th scope="col" class="num">Mit Kauf</th><th scope="col" class="num">Änderung</th></tr></thead>
+    <tbody>{% for row in watch_plan.classes %}<tr><td>{{ row.name }}</td>{{ change_cells(row) }}</tr>{% endfor %}</tbody></table></div>
+  {% endif %}
+</section>
+{% elif watch_on %}<p class="note" id="an-watch-plan-empty">Auf der Watchlist steht noch keine gedachte Stückzahl; die Gewichtung zeigt deinen Bestand. <a href="{{ url_for('neu_analysis_page', tab='watchlist') }}">Stückzahl eintragen</a></p>{% endif %}

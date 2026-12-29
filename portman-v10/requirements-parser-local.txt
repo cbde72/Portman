@@ -1,0 +1,3 @@
+# Lokaler Parserstand aus dem Nachbar-Unterprojekt (seit Dezember 2026 im selben Repository).
+# Installation aus portman-v10: python -m pip install -r requirements-parser-local.txt
+-e ../portman-parsers

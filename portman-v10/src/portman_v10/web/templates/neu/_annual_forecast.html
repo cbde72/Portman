@@ -1,0 +1,35 @@
+{% macro value(cell) -%}
+  {% if cell.money %}{{ cell.money.text }}&nbsp;{{ cell.money.currency }}{% if cell.incomplete %}<sup title="Teilbetrag, Daten unvollständig">*</sup>{% endif %}{% else %}<span title="Unbekannt">–</span>{% endif %}
+{%- endmacro %}
+<section id="an-forecast" class="forecast-view">
+  <div class="section-head">
+    <div><h2 class="section-title">Vorschau {{ forecast.year }}</h2>
+      <p class="section-sub">Schätzung auf Basis der Bestände am Stichtag und der Erträge vom {{ forecast.basis_from }} bis {{ forecast.basis_to }}.</p>
+    </div>
+  </div>
+  <dl class="kpis card" id="an-forecast-kpis">
+    {% for label, amount in [('Kapitalerträge brutto', forecast.income), ('Dividenden', forecast.dividends), ('Zinsen', forecast.interest), ('Voraussichtliche Steuern', forecast.taxes), ('Netto nach Steuern', forecast.net_income)] %}
+    <div class="kpi"><dt>{{ label }}</dt><dd>{{ value(amount) }}</dd></div>
+    {% endfor %}
+  </dl>
+  <p class="note">Steuern je Bank und die Vorabpauschale im Januar {{ forecast.year }} stehen im Reiter <a href="{{ url_for('neu_analysis_page', tab='steuern', date=as_of_input, depot=selected_depot or none) }}#an-tax-preview">Steuern</a>.</p>
+  <h3 class="section-title">Monatliche Erträge</h3>
+  <div class="card table-wrap">
+    <table class="data-table" id="an-forecast-months">
+      <thead><tr><th>Monat</th><th>Dividenden</th><th>Zinsen</th><th>Bruttoerträge</th></tr></thead>
+      <tbody>{% for row in forecast.months %}<tr>
+        <td>{{ ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'][row.month-1] }}{% if row.announced %} <span class="pill">Ankündigung</span>{% endif %}</td>
+        <td class="num">{{ value(row.dividends) }}</td><td class="num">{{ value(row.interest) }}</td><td class="num">{{ value(row.income) }}</td>
+      </tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <details class="tax-section"><summary><h3>Dividenden nach Wertpapier</h3></summary>
+    <div class="card table-wrap"><table class="data-table"><thead><tr><th>Wertpapier</th><th>Erwartete Dividende</th></tr></thead><tbody>
+      {% for row in forecast.dividend_lines %}<tr><td>{{ row.name }}</td><td class="num">{{ value(row.amount) }}</td></tr>{% else %}<tr><td colspan="2">Keine prognostizierten Ausschüttungen.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+  <div class="card an-forecast-explanation"><h3>Berechnungsgrundlage</h3>
+    <p>Dividenden werden aus den letzten zwölf vollständigen Monaten auf den aktuellen Bestand hochgerechnet. Bestätigte Ausschüttungsankündigungen werden berücksichtigt, soweit Vorjahreszahlungen vorliegen. Zinsen werden aus dem gleichen Zeitraum fortgeschrieben. Neukäufe ohne historische Erträge, künftige Verkäufe und Kursgewinne aus Verkäufen sind nicht prognostiziert.</p>
+    <p class="note">* Teilbetrag mit unvollständiger Datenbasis. – unbekannt. Alle Beträge in EUR.</p>
+  </div>
+</section>

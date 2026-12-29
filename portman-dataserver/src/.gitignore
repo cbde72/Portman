@@ -1,0 +1,9 @@
+.env
+logs/
+data/
+# VM-Abbilder (enthalten Daten und .env)
+*.tar
+*.tar.gz
+portman-dataserver-vm.tar/
+# Einmalige Reparaturskripte mit Bestandsbezug
+repair_*.py

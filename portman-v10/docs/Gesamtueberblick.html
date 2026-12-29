@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portman V10 – Gesamtüberblick</title>
+<!--
+  Gesamtüberblick über Ziel, Architektur, Datenregeln, Importablauf und Stand von Portman V10.
+  Enthält keine echten Beträge, Belegnamen, Konto- oder Depotnummern. Maßgeblich bleiben
+  AGENTS.md, docs/BAUPLAN.md, docs/Schnittstelle.md, docs/Datenmodell.md und docs/TASKS.md.
+-->
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #5f5f5a; --line: #deded8;
+  --accent: #2f5d8a; --accent-bg: #eaf1f8; --ok: #067647; --ok-bg: #ecfdf3;
+  --warn: #b54708; --warn-bg: #fffaeb; --off: #475467; --off-bg: #f2f4f7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+    --accent: #8db8e3; --accent-bg: #1c2a38; --ok: #47cd89; --ok-bg: #0f2d1d;
+    --warn: #fdb022; --warn-bg: #36280c; --off: #b0b8c4; --off-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --surface: #1f1f1d; --text: #ececea; --muted: #a3a39d; --line: #34342f;
+  --accent: #8db8e3; --accent-bg: #1c2a38; --ok: #47cd89; --ok-bg: #0f2d1d;
+  --warn: #fdb022; --warn-bg: #36280c; --off: #b0b8c4; --off-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 940px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.75rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 44px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.02rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; }
+.meta { color: var(--muted); font-size: .92rem; }
+nav { margin: 20px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+nav a { color: var(--accent); text-decoration: none; border: 1px solid var(--line); border-radius: 999px;
+  padding: 3px 12px; font-size: .9rem; background: var(--surface); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card p:last-child, .card ul:last-child { margin-bottom: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 20px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.stat b { display: block; font-size: 1.5rem; line-height: 1.2; }
+.stat span { color: var(--muted); font-size: .88rem; }
+.layers { display: grid; gap: 8px; }
+.layer { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 8px; padding: 10px 14px; }
+.layer .name { font-weight: 600; }
+.layer .files { color: var(--muted); font-size: .88rem; }
+.arrow { text-align: center; color: var(--muted); font-size: .85rem; margin: -2px 0; }
+ol.flow { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+ol.flow li { counter-increment: s; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 14px 10px 52px; position: relative; }
+ol.flow li::before { content: counter(s); position: absolute; left: 14px; top: 10px; width: 26px; height: 26px;
+  border-radius: 50%; background: var(--accent-bg); color: var(--accent); font-weight: 700; font-size: .85rem;
+  display: flex; align-items: center; justify-content: center; }
+.tag { display: inline-block; font-size: .78rem; font-weight: 600; border-radius: 6px; padding: 1px 8px; white-space: nowrap; }
+.t-ok { color: var(--ok); background: var(--ok-bg); }
+.t-warn { color: var(--warn); background: var(--warn-bg); }
+.t-off { color: var(--off); background: var(--off-bg); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line);
+  font-size: .94rem; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .85rem; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+code { font: .87em ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--off-bg);
+  padding: 1px 5px; border-radius: 4px; }
+ul { margin: 4px 0 10px; padding-left: 20px; }
+li { margin: 2px 0; }
+.bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--line); }
+.bar i { display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .88rem; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Portman V10 – Gesamtüberblick</h1>
+<p class="meta">Stand 14. Dezember 2026 · Branch <code>main</code> (Meilenstein 9. Dezember 2026, seitdem laufend über PRs). Offene Einzelpunkte: <a href="../Offene-Punkte.html">Offene-Punkte.html</a>.</p>
+<nav>
+  <a href="#ziel">Ziel</a><a href="#architektur">Architektur</a><a href="#regeln">Datenregeln</a>
+  <a href="#import">Importablauf</a><a href="#banken">Banken &amp; Belege</a><a href="#web">Weboberfläche</a>
+  <a href="#stand">Stand</a><a href="#pruefung">Prüfung</a><a href="#doku">Dokumente</a>
+</nav>
+
+<div class="stats">
+  <div class="stat"><b>795</b><span>automatische Tests, alle grün (4 übersprungen)</span></div>
+  <div class="stat"><b>45</b><span>SQLite-Migrationen</span></div>
+  <div class="stat"><b>≈ 21.800</b><span>Zeilen Python im Kern</span></div>
+  <div class="stat"><b>11,6 ms</b><span>p95 Stichtagsblättern (Ziel &lt; 50 ms)</span></div>
+  <div class="stat"><b>0.12.1</b><span>portman-parsers (Schema 1.16.0)</span></div>
+</div>
+
+<h2 id="ziel">1. Ziel</h2>
+<p>Eine eigenständige, schlanke Portfolioverwaltung, unabhängig von V09. Zuerst <strong>korrekte Importe und
+überprüfbare Beträge</strong> – Mengen, Gebühren, Steuern, Suche und Rücknahme –, danach weitere Funktionen.
+Eine kleine Web-Testoberfläche dient der Prüfung; Desktop und Fernzugriff nutzen später denselben Fachkern.</p>
+<div class="grid">
+  <div class="card"><h3>Bewusst dabei</h3><ul>
+    <li>PDF-Import mit Vorschau, Prüfung und Übernahme</li>
+    <li>Vollständige Rücknahme einzelner, ausgewählter oder aller Importe</li>
+    <li>Schnelles Stichtagsblättern über einen Bestandsindex</li>
+    <li>Depotbestände, FIFO-Einstand, Steuer- und Freistellungsübersicht</li>
+    <li>Kapital, Rendite, Gebühren, Trades und Steuern je Depot (Portfolioanalyse), Vorabpauschale</li>
+    <li>Lokaler Kurscache, Onlineabruf (TAN durch dich), Hintergrundanwendung mit Tray</li></ul></div>
+  <div class="card"><h3>Bewusst (noch) nicht</h3><ul>
+    <li>V09 ändern oder importieren</li>
+    <li>Eigene Parser oder bankspezifische Ausweichlogik</li>
+    <li>Fundamentaldaten und externe Renditebibliotheken</li>
+    <li>Desktop- und Handyoberfläche, Fernzugriff (V10-32/33)</li></ul></div>
+</div>
+
+<h2 id="architektur">2. Architektur</h2>
+<p>Drei Schichten mit festen Grenzen. Oberflächen sprechen nur mit der Anwendungsschnittstelle – nie mit SQL und
+ohne eigene Finanzregeln.</p>
+<div class="layers">
+  <div class="layer"><div class="name">Web-Testoberfläche</div>
+    <div>Flask-Server nur auf <code>127.0.0.1:8765</code>, Formularschutz, Seiten für Import, Konten, Buchungen, Depots, Steuern.</div>
+    <div class="files">web/server.py, accounts.py, holdings.py, tax.py … · 27 Vorlagen</div></div>
+  <div class="arrow">↓ nur über die Anwendungsschnittstelle</div>
+  <div class="layer"><div class="name">application – Anwendungsschnittstelle</div>
+    <div>Typisierte Anwendungsfälle und DTOs, Revisionen, Fehlercodes; ein Fake-Dienst für Tests.</div>
+    <div class="files">contracts.py, fake_service.py, depot_totals.py, bank_calendar.py …</div></div>
+  <div class="arrow">↓</div>
+  <div class="layer"><div class="name">infrastructure – Speicher und Adapter</div>
+    <div>SQLite-Speicher mit Transaktionen und Bestandsindex, Dokumentablage, Importablauf, Adapter zu
+    portman-parsers sowie OpenFIGI, GLEIF und EZB-Kurse.</div>
+    <div class="files">sqlite_store.py, import_workflow.py, parser_adapter.py, document_storage.py, migrations/</div></div>
+  <div class="arrow">↓</div>
+  <div class="layer"><div class="name">domain – exakte Werte</div>
+    <div>Dezimal- und Bruchrechnung ohne Floats; keine Abhängigkeit zu HTTP, SQL oder Parser.</div>
+    <div class="files">values.py, rational.py</div></div>
+</div>
+<p class="meta" style="margin-top:10px">Extern: <code>portman-parsers</code> (eigenes Repository, als Wheel fest
+gepinnt). PDF Lab bleibt ein separates Prüfwerkzeug ohne Laufzeitabhängigkeit.</p>
+
+<h2 id="regeln">3. Datenregeln</h2>
+<div class="grid">
+  <div class="card"><h3>Konten</h3><p>Geldkonto oder Bestandskonto; Unterarten Giro, Tagesgeld, Festgeld, Verrechnung,
+  Kreditkarte, Depot, Krypto. Umbenennen erlaubt; Löschen nur ohne fachliche Verknüpfung, sonst deaktivieren.
+  Ein Depot kann mehrere Verrechnungskonten haben.</p></div>
+  <div class="card"><h3>Eine Bewegung, einmal</h3><p>Jede wirtschaftliche Bewegung wird einmal erfasst. Weitere Belege
+  (Abrechnung, Finanzreport, Steuermitteilung) ergänzen sie als Zweitbeleg, statt sie zu verdoppeln.</p></div>
+  <div class="card"><h3>Exakt und ehrlich</h3><p>Exakte Dezimalwerte. Fehlend heißt unbekannt, nicht null.
+  Gebühren- und Steuerdetails werden nicht doppelt gezählt. Originaltext, Referenz und Belegherkunft bleiben erhalten.</p></div>
+  <div class="card"><h3>Depotbestand</h3><p>Ein bestätigter Finanzreport ist der belegte Bestand am Stichtag. Danach
+  wird mit Stückbewegungen fortgeschrieben und als „berechnet“ gekennzeichnet. Beim nächsten Report wird die
+  Abweichung je Position gezeigt – ohne Korrekturbuchung.</p></div>
+  <div class="card"><h3>Bestandsindex</h3><p>Salden nur an Änderungstagen, dauerhaft gespeichert und im Speicher,
+  revisionsgleich mit den Buchungen. Stichtage werden über den Index geblättert, nicht durch erneutes Summieren.</p></div>
+  <div class="card"><h3>Steuern</h3><p>Freistellungsauftrag je Steuerjahr und Bank-/Inhaberbezug. „Verbraucht“ ist die
+  Summe der belegten Einzelverbräuche; kumulierte Bankstände („laut Bank“) werden nur angezeigt und verglichen, nie addiert.
+  Ertrag ohne Steuerbeleg: Steuer unbekannt, bis „keine Steuer“ bestätigt ist. Vorabpauschale: Rückrechnung und Prognose
+  nach § 18 InvStG mit Basiszins-Tabelle und bestätigter Teilfreistellungsquote (<a href="../Vorabpauschale.md">Vorabpauschale.md</a>).</p></div>
+</div>
+
+<h2 id="import">4. Importablauf</h2>
+<ol class="flow">
+  <li><strong>Beleg ablegen.</strong> PDF, Ordner oder Archiv wählen. Die Datei wird per SHA-256 erkannt; ein bereits
+  importierter Beleg kann übersprungen oder samt Buchungen überschrieben werden.</li>
+  <li><strong>Parsen.</strong> portman-parsers erkennt Bank und Belegtyp und liefert Ereignisse mit Fundstellen.
+  V10 erlaubt nur ausdrücklich freigegebene Belegtypen.</li>
+  <li><strong>Vorschau.</strong> Der Adapter übersetzt Ereignisse in Kandidaten: Konto- und Depotzuordnung
+  (IBAN, Depotnummer, gemerkte Abschnitte), Instrument, Geld- und Stückbewegungen, Saldenkette, Warnungen und Sperrgründe.</li>
+  <li><strong>Dubletten erkennen.</strong> Drei Ebenen: identische Datei, sichere Bankreferenz im richtigen Kontext,
+  fachlicher Vergleich (Konto, Art, Datum, Betrag, Instrument, Menge). Datum und Betrag allein führen nie zusammen.</li>
+  <li><strong>Prüfen.</strong> Kandidaten ohne Warnung werden automatisch angenommen; die übrigen nimmt der Nutzer
+  einzeln an oder ignoriert sie. Jede Entscheidung ist revisioniert, damit nichts doppelt übernommen wird.</li>
+  <li><strong>Übernehmen.</strong> Buchungen, Belegherkunft und Bestandsindex werden atomar in einer Transaktion
+  geschrieben; Dubletten werden direkt davor erneut geprüft.</li>
+  <li><strong>Nachträglich zuordnen.</strong> Zweitbelege (Abrechnung, Steuermitteilung, Storno) werden über Vorschläge
+  einer vorhandenen Buchung zugeordnet oder wieder gelöst.</li>
+  <li><strong>Zurücknehmen.</strong> Vorschau der Auswirkungen, dann Rücknahme einzeln, als Auswahl oder insgesamt.
+  Manuelle Änderungen und anderweitig belegte Vorgänge bleiben erhalten; Reimport ist danach möglich.</li>
+</ol>
+
+<h2 id="banken">5. Banken und Belegtypen</h2>
+<p>Alle fünf Banken sind im Arbeitsprofil angebunden. Einzelheiten je Belegtyp und offene Parseraufträge stehen in
+<code>docs/TASKS.md</code> und <code>docs/Parserauftrag.md</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Bank</th><th>Belegtypen</th><th>Steuern und Vorabpauschale</th></tr></thead>
+  <tbody>
+    <tr><td>comdirect</td><td>Finanzreport (Konto, Depotstand, Steuerübersicht), Kauf/Verkauf/Einlösung, Dividende/Ertrag, Storno, Kostenausweis</td><td>Steuermitteilungen, Vorabpauschale vollständig, Bankstand Freistellung/Verlusttöpfe aus dem Finanzreport</td></tr>
+    <tr><td>ING</td><td>Kontoauszug, Kauf/Verkauf, Dividende/Ausschüttung, Depotauszug, Kostenaufstellung</td><td>Vorabpauschale mit Wert vor Teilfreistellung und Satz, Teilfreistellungssatz bei Ausschüttungen, Verlustverrechnung</td></tr>
+    <tr><td>Baader (auch finanzen.net zero)</td><td>Wertpapierabrechnung, Dividende, Depotauszug, Depoteinlieferung, Steuerausgleichsrechnung</td><td>Vorabpauschale je Monatszeile und Fondsart, Bemessungsgrundlage brutto/netto, Jahressummen laut Bank</td></tr>
+    <tr><td>FNZ</td><td>Umsatzabrechnung (Sparplan, VL, VL-Entgelt, Verkauf wegen Vorabpauschale), Depotauszug, Konto-Flex</td><td>Vorabpauschale mit „Freistellungsgründen“, Steuerbescheinigung, Steuereinbehalt aus Anteilsverkauf</td></tr>
+    <tr><td>Deka</td><td>Quartalsbericht, Jahresdepotauszug; Depot-Tagesauszug (Ertrag/Wiederanlage) noch Parserauftrag D5</td><td>Steuerbescheinigung (Jahressummen inkl. Kirchensteuer); Vorabpauschale ausschüttender Fonds mit Wiederanlage bleibt unbekannt</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="web">6. Weboberfläche</h2>
+<p>Start als Hintergrundanwendung mit <code>.\start_v10_tray.ps1</code> (Tray: „Web-GUI öffnen“, „Web-GUI Neu“, Status, Neu starten, Beenden)
+oder nur als Webserver mit <code>.\start_v10_web.ps1</code>. Es gibt zwei getrennte Oberflächen; ein Knopf oben in der Seitenleiste
+öffnet die jeweils andere in einem neuen Tab. Branch, Commit und Datenbankprofil stehen auf jeder Seite.</p>
+<div class="grid">
+  <div class="card"><h3>Neue Oberfläche <code>/neu/</code></h3><p>Dashboard, Onlineabruf, Depotbestand, Portfolioanalyse
+  (Überblick, Gewichtung, Rendite, Kapital, Gebühren, Trades, Steuern), zentrale Seite „Steuern“, Kurscache, Optimierung, Hintergrund.
+  Teure Auswertungen rechnet die Hintergrundanwendung vor (<code>rechenstand.sqlite</code>).</p></div>
+  <div class="card"><h3>Bisherige Oberfläche</h3><p>Import, Importe, Belege; Buchungen, Überträge, Offene Stückzahlen;
+  Übersicht, Depots, Bestände, Erträge, Performance, Zahlungen, Realisierte Gewinne; Steuern; Konten &amp; Depots, Wertpapiere; Doku.</p></div>
+</div>
+
+<h2 id="stand">7. Stand der Aufgaben</h2>
+<p>Gezählt sind die Aufgabenzeilen in <code>docs/TASKS.md</code> (14. Dezember 2026). „Teilweise“ heißt meist: umgesetzt und automatisch
+geprüft, aber Browser-Nutzerprüfung oder unabhängige Prüfung stehen noch aus.</p>
+<div class="bar" role="img" aria-label="173 erledigt, 182 teilweise, 13 offen">
+  <i style="width:47%;background:var(--ok)"></i><i style="width:49.5%;background:var(--warn)"></i><i style="width:3.5%;background:var(--off)"></i>
+</div>
+<div class="legend"><span><i style="background:var(--ok)"></i>173 erledigt</span>
+  <span><i style="background:var(--warn)"></i>182 teilweise</span><span><i style="background:var(--off)"></i>13 offen</span></div>
+<p>Was gerade offen ist, steht in <a href="../Offene-Punkte.html">Offene-Punkte.html</a>.</p>
+
+<h2 id="pruefung">8. Prüfung</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Prüfung</th><th>Befehl / Ort</th><th>Letztes Ergebnis</th></tr></thead>
+  <tbody>
+    <tr><td>Gesamtsuite</td><td><code>$env:PYTHONPATH='src;tests'; .venv\Scripts\python.exe -m unittest discover -s tests</code></td><td>1605 Tests OK, 5 übersprungen (13.12.; ohne <code>test_document_sorter_gui</code>, das im gemeinsamen Lauf abstürzt und einzeln läuft)</td></tr>
+    <tr><td>Ruff</td><td><code>.venv\Scripts\python.exe -m ruff check src tests scripts</code></td><td>sauber (13.12.)</td></tr>
+    <tr><td>Geschwindigkeit</td><td><code>scripts/benchmark_overview.py</code></td><td>p95 11,63 ms, 100 Konten, 100.000 Bewegungen (9.11.)</td></tr>
+    <tr><td>Parserkorpus</td><td><code>scripts/parser_corpus.py</code> (lokal, nur Zählungen)</td><td>je Parserversion</td></tr>
+    <tr><td>Unabhängige Prüfung</td><td>Prüfagent auf ausdrücklichen Auftrag</td><td>für mehrere jüngere Änderungen offen (siehe Offene Punkte)</td></tr>
+    <tr><td>Nutzerprüfung</td><td>Browser, <code>data/Pruefliste-Browser.md</code></td><td>nur nach deiner Rückmeldung als bestanden markiert</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="doku">9. Wo steht was?</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Datei</th><th>Inhalt</th></tr></thead>
+  <tbody>
+    <tr><td><code>AGENTS.md</code></td><td>Verbindliche Arbeits-, Architektur- und Datenregeln</td></tr>
+    <tr><td><code>docs/BAUPLAN.md</code></td><td>Bauplan 3.2: Schritte 1–10, Freistellungsaufträge, späterer Ausbau</td></tr>
+    <tr><td><code>docs/Schnittstelle.md</code>, <code>Datenmodell.md</code></td><td>Anwendungsschnittstelle, Revisionen, Kennungen, Tabellen</td></tr>
+    <tr><td><code>docs/TASKS.md</code></td><td>Aufgabenliste mit Umsetzung, automatischer Prüfung und Nutzerprüfung getrennt</td></tr>
+    <tr><td><code>docs/Parserauftrag.md</code>, <code>Parserpruefung.md</code></td><td>Aufträge an portman-parsers und Prüfstand des Pins</td></tr>
+    <tr><td><code>docs/Kernauslagerung.md</code></td><td>Verlagerung von Web-Logik in den Kern (A1–A5)</td></tr>
+    <tr><td><code>docs/Sicherung.md</code></td><td>Sicherung und Wiederherstellung</td></tr>
+    <tr><td><code>docs/Vorabpauschale.md</code></td><td>Rechenregel, Eingangsgrößen, Belege je Bank, Anzeige der Vorabpauschale</td></tr>
+    <tr><td><code>docs/Hintergrunddienst.md</code></td><td>Tray, Ordnerlauf, Kursabruf, Vorberechnung</td></tr>
+    <tr><td><code>docs/ONLINE_KONTOANBINDUNG.md</code>, <code>DOKUMENT_SORTIERER.md</code></td><td>Onlineabruf, Dokument-Sortierer</td></tr>
+    <tr><td><code>docs/Offene-Punkte.html</code></td><td>Offene Punkte und Prüfbefunde in Klartext</td></tr>
+  </tbody>
+</table>
+</div>
+</main>
+</body>
+</html>

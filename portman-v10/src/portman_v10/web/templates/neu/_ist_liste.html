@@ -1,0 +1,16 @@
+{# Einordnung je Wertpapier (V10-390); auch als Nachlieferung mit Fondsüberschneidung. #}
+<div id="an-check-list"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if not oob and ist and ist.overlap %}<p class="note" role="status">Überschneidungen der Fonds werden noch geprüft …</p>{% endif %}
+  <p class="check-counts">{% for status, title, count in check.counts %}<span class="chip check-{{ status }}">{{ title }}: {{ count }}</span> {% endfor %}</p>
+  {% for group in check.groups %}
+  <section class="check-group" aria-labelledby="an-check-{{ group.status }}">
+    <h3 id="an-check-{{ group.status }}">{{ group.title }}</h3><p class="note">{{ group.text }}</p>
+    <div class="lot-list">{% for row in group.rows %}
+      <details class="card lot-card"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.kind }}{% if row.reasons %} · {{ row.reasons[:2]|join(" ") }}{% if row.reasons|length > 2 %} Und {{ row.reasons|length - 2 }} weitere.{% endif %}{% endif %}</small></span>
+        <span class="lot-value"><small>Kurswert</small><strong>{{ row.amount }}</strong></span><span class="lot-value"><small>Anteil</small><strong>{{ row.weight }}</strong></span></summary>
+        {% if row.reasons|length > 2 %}<ul class="check-reasons">{% for reason in row.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+        {% if row.valued %}{% set link = url_for('neu_check_sale', wertpapier=row.id, **link_args) %}<div class="lot-body" hx-get="{{ link }}" hx-trigger="toggle from:closest details once"><a href="{{ link }}">Folgen eines Verkaufs anzeigen</a></div>{% endif %}
+      </details>{% endfor %}</div>
+  </section>
+  {% else %}<div class="empty"><p class="empty-title">Keine Wertpapiere gefunden</p></div>{% endfor %}
+</div>

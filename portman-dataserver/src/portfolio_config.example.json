@@ -1,0 +1,31 @@
+{
+  "_hinweis": "Vorlage. Als data/portfolio_config.json speichern und mit den eigenen Wertpapieren füllen; die echte Datei gehört nicht ins Repository.",
+  "known_etf_isins": [
+    "XX0000000001",
+    "XX0000000002"
+  ],
+  "alpha_vantage_symbol_overrides": {
+    "XX0000000001": "SYMBOL.DEX"
+  },
+  "yahoo_symbol_overrides": {
+    "XX0000000001": "SYMBOL.DE"
+  },
+  "ishares_product_ids": {
+    "XX0000000002": "000000"
+  },
+  "direct_factsheets": {
+    "XX0000000001": "https://anbieter.example/factsheet.pdf"
+  },
+  "direct_kids": {
+    "XX0000000001": "https://anbieter.example/kid.pdf"
+  },
+  "issuer_pages": {
+    "XX0000000001": "https://anbieter.example/produkt"
+  },
+  "yahoo_price_unit_fixes": {
+    "XX0000000002": [
+      "2014-01-02",
+      0.01
+    ]
+  }
+}

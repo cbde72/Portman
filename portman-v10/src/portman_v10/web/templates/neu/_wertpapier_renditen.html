@@ -1,0 +1,31 @@
+{# Reiter „Wertpapiere“ (V10-399): Rendite je Wertpapier seit dem ersten Kauf. #}
+{% macro cell(value) %}{% if value %}<strong{% if value.tone %} class="tone-{{ value.tone }}"{% endif %}>{{ value.text }}</strong>{% else %}–{% endif %}{% endmacro %}
+<h2 class="section-title">Rendite je Wertpapier</h2>
+<p class="section-sub">Seit dem ersten Kauf, mit Dividenden, Gebühren und Steuern. Ein Klick auf eine Spalte sortiert.</p>
+{{ watch_switch() }}
+{% if watch_on and watch %}
+{% if watch.rows %}{% include "neu/_watchlist_tabelle.html" %}
+{% else %}<p class="note">{{ "Kein Treffer auf der Watchlist." if query else "Noch kein Wertpapier auf der Watchlist." }} <a href="{{ url_for('neu_analysis_page', tab='watchlist') }}">Zur Watchlist</a></p>{% endif %}
+{% endif %}
+{% if returns_table %}
+<div class="fee-bar">
+  <a class="switch{% if include_sold %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if include_sold else 'false' }}" id="an-returns-sold"
+     href="{{ url_for('neu_analysis_page', tab='wertpapiere', date=as_of_input, depot=selected_depot or none, q=query or none, sold=none if include_sold else '1') }}"><span class="switch-knob" aria-hidden="true"></span>Verkaufte einblenden ({{ returns_table.sold_count }})</a>
+</div>
+{% if returns_table.rows %}
+<div class="card fee-table-wrap"><table class="fee-table security-returns" id="an-security-returns">
+  <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Gewinn</th><th scope="col" class="num" title="Zeitgewichtete Rendite: misst das Wertpapier selbst, unabhängig von Zeitpunkt und Höhe deiner Käufe">TTWROR</th><th scope="col" class="num" title="TTWROR umgerechnet auf ein Jahr; erst ab einem Jahr Haltedauer">TTWROR p.&nbsp;a.</th><th scope="col" class="num" title="Interner Zinsfuß: misst dein eingesetztes Geld, also auch, wann du gekauft hast; erst ab einem Jahr Haltedauer">IZF p.&nbsp;a.</th><th scope="col" class="num">Dividenden</th><th scope="col" class="num">Gebühren, Steuern</th></tr></thead>
+  <tbody>{% for row in returns_table.rows %}
+    <tr class="row{% if row.sold %} is-sold{% endif %}">
+      <td data-sort-value="{{ row.name }}"><a class="fee-name" href="{{ row.url }}">{{ row.name }}</a><span class="sub">{{ row.asset }}{% if row.sold %} · verkauft{% endif %} · {{ row.period }}</span>{% if not row.complete %}<span class="chip chip-warn" title="{{ row.problem }}: Der Zeitraum davor{% if not row.current %} bzw. danach{% endif %} ist nicht lückenlos bewertbar.">Zeitraum unvollständig</span>{% endif %}</td>
+      <td class="num" data-sort-value="{{ row.sort.gain }}">{{ cell(row.gain) }}</td>
+      <td class="num" data-sort-value="{{ row.sort.ttwror }}">{{ cell(row.ttwror) }}</td>
+      <td class="num" data-sort-value="{{ row.sort.ttwror_annual }}">{{ cell(row.annual) }}</td>
+      <td class="num" data-sort-value="{{ row.sort.irr }}">{{ cell(row.irr) }}</td>
+      <td class="num" data-sort-value="{{ row.sort.earnings }}">{{ row.earnings.text if row.earnings else "–" }}</td>
+      <td class="num" data-sort-value="{{ row.sort.costs }}">{{ row.costs.text if row.costs else "–" }}</td>
+    </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<div class="empty"><p class="empty-title">Keine passenden Wertpapiere</p></div>{% endif %}
+<p class="note">TTWROR zeigt, wie gut das Wertpapier war. IZF zeigt, wie gut dein Geld darin gearbeitet hat. Liegt der IZF über der TTWROR p.&nbsp;a., waren deine Kaufzeitpunkte günstig.{% if returns_table.partial %} Bei {{ returns_table.partial }} Wertpapieren fehlt für einen Teil der Haltedauer ein Kurs, eine Stückzahl oder ein Betrag; dort gelten die Werte nur für den genannten Zeitraum.{% endif %} Depotentgelte ohne Bezug zu einem Wertpapier sind nicht enthalten.</p>
+{% endif %}

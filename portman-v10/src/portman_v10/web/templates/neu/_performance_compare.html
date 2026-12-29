@@ -1,0 +1,24 @@
+{# Vergleich im Diagramm Performance (V10-356): Kacheln der gezeigten Linien und Auswahl über „+“. #}
+<div class="db-compare-row">
+{% if compare.chips %}
+<ul class="db-compare-chips" id="db-compare" aria-label="Gezeigte Linien">
+  <li class="db-compare-chip db-cmp-0"><span class="db-compare-name">{{ head.title }}</span>
+    <small>{{ dash.perf.base_text }}</small></li>
+  {% for item in compare.chips %}
+  <li class="db-compare-chip db-cmp-{{ item.slot }}{% if item.error %} is-missing{% endif %}">
+    <span class="db-compare-name" title="{{ item.name }}">{{ item.name }}</span>
+    <small>{% if item.pending %}wird berechnet …{% elif item.error %}{{ item.error }}{% else %}{{ item.text }}{% if item.quote %} · {{ item.quote }}{% endif %}{% endif %}</small>
+    {% if item.note %}<small>{{ item.note }}</small>{% endif %}
+    <a class="db-compare-remove" href="{{ item.remove_url }}" aria-label="{{ item.name }} aus dem Vergleich entfernen" title="Entfernen">×</a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if compare.free %}
+<details class="db-compare-add" id="db-compare-add"{% if compare.open %} open{% endif %}>
+  <summary aria-label="Vergleich hinzufügen" title="Vergleich hinzufügen: Index, Wertpapier oder eigenes Depot">+</summary>
+  <div class="db-compare-menu" id="db-compare-menu" data-load="{{ compare.picker_url }}">
+    {% if compare.options %}{% with options = compare.options %}{% include "neu/_performance_compare_options.html" %}{% endwith %}{% else %}<p class="db-hint">Auswahl wird geladen … <a href="{{ compare.open_url }}">Ohne Skript öffnen</a></p>{% endif %}
+  </div>
+</details>
+{% endif %}
+</div>

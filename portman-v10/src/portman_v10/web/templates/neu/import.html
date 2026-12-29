@@ -1,0 +1,101 @@
+{% extends "neu/base.html" %}
+{% block title %}Import{% endblock %}
+{% macro token() %}<input type="hidden" name="_csrf_token" value="{{ csrf_token }}">{% endmacro %}
+{% block content %}
+<div class="analysis-view import-view" id="import-view" data-csrf="{{ csrf_token }}" data-file-url="{{ url_for('neu_import_file') }}" data-check-url="{{ url_for('neu_import_recheck') }}" data-clarify-url="{{ url_for('neu_import_page', ansicht='klaeren') }}">
+  <header class="analysis-head"><h1 class="page-title">Import</h1></header>
+  <nav class="tabs" aria-label="Bereiche des Imports">
+    {% for key, label in views %}<a class="tab{% if key == view %} is-active{% endif %}" href="{{ url_for('neu_import_page', ansicht=key) }}"{% if key == view %} aria-current="page"{% endif %}>{{ label }}{% if key == "klaeren" %} <span class="chip{% if waiting %} chip-warn{% endif %}" id="import-waiting">{{ waiting }}</span>{% endif %}</a>{% endfor %}
+  </nav>
+  <div class="analysis-body">
+    {% for kind, message in get_flashed_messages(with_categories=true, category_filter=["import-ok", "import-fehler"]) %}<p class="{{ 'alert' if kind == 'import-fehler' else 'notice' }}" role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+
+    {% if view == "neu" %}
+    <form method="post" action="{{ url_for('neu_import_file') }}" enctype="multipart/form-data" id="import-form">
+      {{ token() }}
+      <div class="card import-drop" id="import-drop">
+        <svg class="i" aria-hidden="true"><use href="#i-upload"/></svg>
+        <p class="import-drop-title js-only">Dateien oder Ordner hierher ziehen</p>
+        <p class="note">PDF-Belege und Depotübersichten als CSV. Eindeutiges wird sofort gebucht und lässt sich im Verlauf zurücknehmen.</p>
+        <div class="import-pick">
+          <label class="btn btn-primary">Dateien wählen<input type="file" name="datei" id="import-files" accept=".pdf,.csv,application/pdf,text/csv" multiple></label>
+          <label class="btn js-only">Ordner wählen<input type="file" id="import-folder" webkitdirectory multiple></label>
+          <noscript><button class="btn">Importieren</button></noscript>
+        </div>
+        <details class="import-more"><summary>PDF mit Kennwort</summary><label>Kennwort <input type="password" name="pdf_password" id="import-password" autocomplete="off"></label></details>
+      </div>
+    </form>
+    <section class="card import-result" id="import-result" hidden aria-live="polite">
+      <p id="import-progress-text"></p>
+      <progress id="import-progress" max="1" value="0"></progress>
+      <dl class="import-counts">{% for key, label in outcomes.items() %}<div data-outcome="{{ key }}"><dt>{{ label }}</dt><dd>0</dd></div>{% endfor %}</dl>
+      <p id="import-clarify-link" hidden><a class="btn btn-primary" href="{{ url_for('neu_import_page', ansicht='klaeren') }}">Jetzt klären</a></p>
+      <ul class="import-files" id="import-problems"></ul>
+      <details id="import-all" hidden><summary>Alle Dateien anzeigen</summary><ul class="import-files" id="import-done"></ul></details>
+    </section>
+    <p class="note"><a href="{{ url_for('neu_onlineabruf_page') }}">Umsätze online abrufen</a> · <a href="{{ url_for('index') }}">Vor dem Buchen eine Vorschau ansehen</a> · <a href="/docs/Abgelehnte-Belege-ohne-Parser.html/ansicht">Nicht lesbare Belege</a></p>
+
+    {% elif view == "klaeren" and data %}
+    {% if data.groups %}
+    <p class="note">{{ data.count }} {{ "Vorgang" if data.count == 1 else "Vorgänge" }} in {{ data.blocked }} {{ "Import" if data.blocked == 1 else "Importen" }}. Gleiche Fälle stehen zusammen und lassen sich gemeinsam entscheiden. Ein Import wird abgeschlossen, sobald alle seine Vorgänge entschieden sind.{% if data.decided %} {{ data.decided }} {{ "Vorgang ist" if data.decided == 1 else "Vorgänge sind" }} schon entschieden.{% endif %}</p>
+    {% endif %}
+    <p class="notice" id="clarify-progress" role="status" hidden></p>
+    {% for group in data.groups %}
+    <form method="post" action="{{ url_for('neu_import_decide') }}" class="card clarify-group" data-clarify>
+      {{ token() }}
+      <header class="section-head"><div><h2 class="section-title">{{ group.reason }}</h2><p class="note">{{ group.rows|length }} × {{ group.kind }}</p></div>
+        <div class="clarify-actions">
+          {% if group.assign %}<a class="btn btn-primary" href="{{ group.rows[0].url }}">Zuordnen</a>{% endif %}
+          {% if "zuordnen" in group.actions %}<button class="btn btn-primary" name="aktion" value="zuordnen" title="Als weiteren Beleg an die vorhandene Buchung hängen">Vorhandener Buchung zuordnen</button>{% endif %}
+          {% if "buchen" in group.actions %}<button class="btn{% if 'zuordnen' not in group.actions %} btn-primary{% endif %}" name="aktion" value="buchen">Buchen</button>{% endif %}
+          {% if "ignorieren" in group.actions %}<button class="btn" name="aktion" value="ignorieren">Nicht buchen</button>{% endif %}
+        </div></header>
+      <div class="fee-table-wrap clarify-rows"><table class="fee-table">
+        <thead><tr><th><input type="checkbox" data-select-all checked aria-label="Alle auswählen" class="js-only"></th><th>Datum</th><th>Vorgang</th><th>Konto</th><th class="num">Betrag</th><th></th></tr></thead>
+        <tbody>{% for row in group.rows %}<tr>
+          <td><input type="checkbox" name="vorgang" value="{{ row.value }}" checked aria-label="Vorgang vom {{ row.day_text }} auswählen"></td>
+          <td>{{ row.day_text }}</td>
+          <td>{{ row.security or row.text }}{% if row.security and row.text and row.text != row.kind %}<span class="sub">{{ row.text }}</span>{% endif %}<span class="sub">{% if row.document_id %}<a href="{{ url_for('open_document', document_id=row.document_id) }}" target="_blank" rel="noopener">{{ row.document or "Beleg" }}</a>{% else %}{{ row.document }}{% endif %}</span>
+            {% for target in row.targets %}<span class="sub">Vorhanden: {{ target }}</span>{% endfor %}</td>
+          <td>{{ row.accounts or "–" }}</td>
+          <td class="num">{% for amount in row.amounts %}<span>{{ amount }}</span>{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
+          <td class="num">{% if "einzeln" in row.actions %}<button class="btn" name="einzeln" value="{{ row.value }}">{{ "Eigene Buchung" if row.decision == "accept_unmatched" and row.candidate.conflicts else "Buchen" }}</button> {% endif %}<a href="{{ row.url }}">Details</a></td>
+        </tr>{% endfor %}</tbody>
+      </table></div>
+    </form>
+    {% endfor %}
+    {% if data.ready %}
+    <form method="post" action="{{ url_for('neu_import_recheck') }}" class="card clarify-ready" data-recheck>
+      {{ token() }}
+      <header class="section-head"><div><h2 class="section-title">Alles geklärt, noch nicht gebucht</h2><p class="note">{% for item in data.ready[:5] %}{{ item.label }}{% if not loop.last %}, {% endif %}{% endfor %}{% if data.ready|length > 5 %} und {{ data.ready|length - 5 }} weitere{% endif %}</p></div>
+        <button class="btn btn-primary">Buchen</button></header>
+      {% for item in data.ready %}<input type="hidden" name="import_id" value="{{ item.import_id }}">{% endfor %}
+    </form>
+    {% endif %}
+    {% if data.groups %}
+    <form method="post" action="{{ url_for('neu_import_recheck') }}" class="clarify-foot" data-recheck>
+      {{ token() }}
+      {% for value in data.open_ids %}<input type="hidden" name="import_id" value="{{ value }}">{% endfor %}
+      <button class="btn">Alle neu prüfen</button><span class="note">Nach dem Anlegen eines Kontos oder Depots. Was dann eindeutig ist, wird gebucht.</span>
+    </form>
+    {% elif not data.ready %}<div class="card empty" id="clarify-empty"><p class="empty-title">Nichts zu klären.</p></div>{% endif %}
+
+    {% elif view == "verlauf" and data %}
+    <form method="get" class="sale-form import-search"><input type="hidden" name="ansicht" value="verlauf">
+      <label>Suchen <input type="search" name="q" value="{{ data.query }}" placeholder="Dateiname oder Bank"></label>
+      <label>Status <select class="select" name="status">{% for key, label in history_status.items() %}<option value="{{ key }}"{% if key == data.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <button class="btn">Anzeigen</button></form>
+    {% if data.rows %}
+    <div class="card fee-table-wrap"><table class="fee-table" id="import-history" data-no-sort>
+      <thead><tr><th>Datum</th><th>Beleg</th><th class="num">Vorgänge</th><th></th></tr></thead>
+      <tbody>{% for row in data.rows %}<tr><td>{{ row.when }}</td><td><a href="{{ row.url }}">{{ row.name }}</a>{% if row.more %}<span class="sub">und {{ row.more }} weitere</span>{% endif %}</td><td class="num">{{ row.count }}</td>
+        <td class="num">{% if data.status == "committed" %}<form method="post" action="{{ url_for('preview_rollback_route') }}">{{ token() }}<input type="hidden" name="import_id" value="{{ row.import_id }}"><button class="btn" title="Zeigt zuerst, was entfernt wird">Zurücknehmen</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+    {% if data.next %}<p><a class="btn" href="{{ url_for('neu_import_page', ansicht='verlauf', q=data.query or None, status=data.status, cursor=data.next) }}">Ältere anzeigen</a></p>{% endif %}
+    {% else %}<div class="card empty"><p class="empty-title">Keine Importe gefunden.</p></div>{% endif %}
+    <p class="note"><a href="{{ url_for('imports_page') }}">Ausführliche Importliste</a> mit Ordnern, Mehrfachauswahl und Nachauswertung</p>
+    {% endif %}
+  </div>
+</div>
+<script src="{{ url_for('static', filename='js/import.js') }}" defer></script>
+{% endblock %}

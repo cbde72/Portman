@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_ui.html" import status_badge %}
+{% set active = "imports_page" %}
+{% block title %}Ordner {{ path }}{% endblock %}
+{% block content %}
+  <p><a href="{{ url_for('imports_page', open=key) }}">← Importe nach Ordnern</a></p>
+  <h1>{{ path }}</h1>
+  {% if rows %}
+    <table class="folder-files" id="folder-file-list">
+      <thead><tr><th>Datei</th><th>Import</th><th>Status</th><th>Beleg</th><th></th></tr></thead>
+      <tbody>{% for file in rows %}
+        <tr><td><a href="{{ file.pdf_url }}">{{ file.name }}</a></td><td>{{ file.started_at }}</td>
+            <td>{{ status_badge(file.status_code, file.status) }}</td><td>{{ file.document_status }}</td>
+            <td><a href="{{ file.job_url }}">Import öffnen</a></td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% if next_url %}<p><a id="next-page" href="{{ next_url }}">Weitere Dateien</a></p>{% endif %}
+  {% else %}
+    <p>Keine Dateien direkt in diesem Ordner.</p>
+  {% endif %}
+{% endblock %}

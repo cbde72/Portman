@@ -1,0 +1,20 @@
+{# Reiter „Max. Drawdown“ der Kachel Wertentwicklung (V10-357). #}
+{% set fall = dash.drawdown %}
+{% if fall and fall.chart.line %}
+<dl class="db-drawdown-facts" id="db-drawdown-facts">
+  <div><dt>Maximaler Drawdown</dt><dd>{{ fall.maximum.text }}&nbsp;%</dd></div>
+  {% if not fall.none %}<div><dt>Höchststand → Tiefpunkt</dt><dd>{{ fall.peak }} → {{ fall.trough }}</dd></div>
+  <div><dt>Wieder aufgeholt</dt><dd>{{ fall.recovered or "noch nicht" }}</dd></div>{% endif %}
+  <div><dt>Aktuell unter Höchststand</dt><dd>{{ fall.current.text }}&nbsp;%</dd></div>
+</dl>
+<figure class="return-chart db-perf is-negative" id="db-drawdown-chart">
+  <svg viewBox="-4 0 {{ fall.chart.width + 60 }} {{ fall.chart.height }}" role="img" aria-label="Rückgang vom bisherigen Höchststand, tiefster Wert {{ fall.maximum.text }} %">
+    {% for tick in fall.chart.ticks %}<line x1="0" x2="{{ fall.chart.width }}" y1="{{ tick.y }}" y2="{{ tick.y }}" class="grid{% if tick.zero %} zero{% endif %}"/><text x="{{ fall.chart.width + 6 }}" y="{{ tick.y|float + 4 }}" class="tick">{{ tick.text }}</text>{% endfor %}
+    <path d="{{ fall.chart.area }}" class="db-perf-area"/>
+    <path d="{{ fall.chart.line }}" class="db-perf-line"/>
+    {% for label in fall.chart.labels %}<text x="{{ label.x }}" y="{{ fall.chart.height - 6 }}" class="axis-label">{{ label.text }}</text>{% endfor %}
+    {% for hit in fall.chart.hits %}<rect x="{{ hit.x }}" y="0" width="{{ hit.w }}" height="{{ fall.chart.height - 24 }}" class="cap-hit"><title>{{ hit.label }}: {{ hit.text }}</title></rect>{% endfor %}
+  </svg>
+  <figcaption class="cap-legend">Rückgang der zeitgewichteten Rendite (TTWROR) vom bisherigen Höchststand im Zeitraum; Ein- und Auszahlungen wirken nicht. {{ "Tageswerte" if range_daily else "Monatswerte: Rückgänge innerhalb eines Monats sind nicht enthalten" }}.{% if fall.partial %} {{ fall.partial }} {{ "Intervalle" if period_start else "Monate" }} nur über die bewerteten Wertpapiere.{% endif %}</figcaption>
+</figure>
+{% else %}<p class="empty-title">Keine lückenlose Rendite bis zum Stichtag</p>{% endif %}

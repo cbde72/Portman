@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active = "docs_page" %}
+{% block title %}Abhaken · {{ name }}{% endblock %}
+{% block content %}
+  <p><a href="{{ url_for('docs_page') }}">← Alle Dokumente</a> · <a href="{{ url_for('doc_html', name=name) }}">{{ name }} ansehen</a></p>
+  <h1>Abhaken: {{ name }}</h1>
+  <p>Gesetzte Haken werden mit dem heutigen Datum gespeichert (lokal in <code>data/doku-haken.json</code>, nicht im Repository)
+  und in der Ansicht als „(Haken)“ angezeigt. Agenten übernehmen sie später fest ins Dokument. Bereits im Dokument erledigte Punkte sind gesperrt.</p>
+  {% if saved %}<p class="notice" id="haken-gespeichert" role="status">Haken gespeichert.</p>{% endif %}
+  <form method="post" action="{{ url_for('doc_checklist_save', name=name) }}" id="haken-form">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    {% for section, items in sections %}
+      <h2>{{ section or "Ohne Abschnitt" }}</h2>
+      <table class="haken">
+        <thead><tr><th>✓</th><th>Punkt</th><th>Was tun</th><th>seit</th><th>erledigt am</th></tr></thead>
+        <tbody>{% for item in items %}
+          <tr id="punkt-{{ item.id }}">
+            <td><input type="checkbox" name="punkt" value="{{ item.id }}" aria-label="{{ item.title }} erledigt"
+                 {% if item.ticked or item.done_in_document %}checked{% endif %}{% if item.done_in_document %} disabled{% endif %}></td>
+            <td><strong>{{ item.title }}</strong></td><td>{{ item.text }}</td><td><small>{{ item.since }}</small></td>
+            <td><small>{% if item.done_in_document %}im Dokument{% elif item.ticked_text %}{{ item.ticked_text }}{% else %}–{% endif %}</small></td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+    {% endfor %}
+    <p><button type="submit">Haken speichern</button></p>
+  </form>
+{% endblock %}

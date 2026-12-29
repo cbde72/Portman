@@ -1,0 +1,9 @@
+# Leeway
+
+Der Schlüssel wird ausschließlich als `LEEWAY_API_KEY` in der ignorierten `.env` gespeichert. Leeway übermittelt das Token laut OpenAPI in der Abfrage als `apitoken`; der Fetcher gibt Request-URLs und damit das Token nie ins Log aus.
+
+`leeway_scheduler.py` verarbeitet die ISIN-Liste in kleinen Schritten und berücksichtigt das kostenlose Tageskontingent von 50 Einheiten. Gezählt werden Einheiten je Wertpapier, nicht Aufrufe: ISIN-Suche, Kurshistorie und Splits kosten je 1, Dividenden 2, Fundamentaldaten 10. Kurse werden wöchentlich, Dividenden und Splits alle 30 Tage erneuert, damit das Kontingent für alle Wertpapiere reicht; Tageskurse kommen von den anderen Anbietern. Je Wertpapier werden die Leeway-Notierung über die ISIN aufgelöst, tägliche historische OHLCV-Kurse sowie Dividenden und Splits abgerufen. Kurs- und Kapitalmaßnahmenzeilen werden anhand des Datums zusammengeführt; Abrufmarker verhindern unnötige Wiederholungen und die Kursabfrage überlappt den letzten Zeitraum für Korrekturen. Der Prozess setzt am gespeicherten Cursor fort.
+
+Leeway-Preise und Maßnahmen sind unter `/api/securities?provider=leeway`, `/api/prices?isin=…&provider=leeway` und `/api/actions?isin=…&provider=leeway` verfügbar. Der Scheduler führt täglich einen Durchlauf aus, wenn der Server mit `--auto-fetch` gestartet wurde. Kostenpflichtige Pakete können andere Kontingente und Nutzungsrechte haben; der Fetcher ist auf das kostenlose Testkontingent begrenzt. Weist Leeway einen Schlüssel mit HTTP 401 ab, pausiert der Scheduler, bis ein anderer eingetragen wird; bei HTTP 429 pausiert er sechs Stunden und setzt an derselben Stelle fort.
+
+Referenzen: [Leeway Data API](https://leeway.tech/en/api-doc/intraday), [OpenAPI-Spezifikation](https://api.leeway.tech/swagger_output.json), [Einheiten und Limits](https://leeway.tech/api-doc/general).

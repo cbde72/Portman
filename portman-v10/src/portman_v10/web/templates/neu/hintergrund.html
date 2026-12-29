@@ -1,0 +1,99 @@
+{% extends "neu/base.html" %}
+{% block title %}Hintergrund{% endblock %}
+{% block content %}
+<div class="analysis-view background-view" id="background-view">
+  <h1>Hintergrunddienst</h1>
+  {% if error %}<p class="alert" role="alert" id="bg-error">{{ error }}</p>{% endif %}
+  {% if notice %}<p class="notice" role="status" id="bg-notice">{{ notice }}</p>{% endif %}
+  {% if status is none %}
+  <p class="notice" role="status" id="bg-off">Der Hintergrunddienst läuft nicht. Start mit <code>start_v10_tray.ps1</code>
+    (Ordnerläufe und Kursabruf); diese Oberfläche funktioniert auch ohne ihn.</p>
+  {% else %}
+  <p id="bg-summary">{{ "Läuft" if status.running else "Angehalten" }} ·
+    {% if status.pending_review %}<strong id="bg-pending">{{ status.pending_review }} {{ "neuer Beleg" if status.pending_review == 1 else "neue Belege" }} zu prüfen</strong>{% else %}keine offenen Belege aus Ordnerläufen{% endif %}.
+    Übernommen wird nur nach Ihrer Prüfung im jeweiligen Import.</p>
+  <div class="toolbar" id="bg-actions">
+    <form method="post" action="{{ url_for('neu_background_run') }}" class="inline-form" id="bg-run-folders">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="task" value="ordner">
+      <button type="submit" class="btn"{% if not status.running or not status.folders %} disabled{% endif %}>Ordner jetzt durchsuchen</button>
+    </form>
+    <form method="post" action="{{ url_for('neu_background_run') }}" class="inline-form" id="bg-run-prices">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="task" value="kurse">
+      <button type="submit" class="btn"{% if not status.running %} disabled{% endif %}>Kurse jetzt abrufen</button>
+    </form>
+  </div>
+  {% if status.history is defined and status.history is not none %}
+  {% set history = status.history %}
+  <section class="bg-history" aria-labelledby="bg-history-title" id="bg-history">
+    <h2 id="bg-history-title">Historische Rechenstände</h2>
+    <div class="bg-history-overview">
+      <div><strong>{{ history.completed }} / {{ history.total }}</strong><span>Monatsenden vorbereitet</span></div>
+      <div><strong>{{ history.archived_results }}</strong><span>dauerhaft gespeicherte Ergebnisse</span></div>
+      <div><strong>{% if history.active_as_of %}{{ history.active_as_of[8:10] }}.{{ history.active_as_of[5:7] }}.{{ history.active_as_of[:4] }}{% elif history.next_as_of %}{{ history.next_as_of[8:10] }}.{{ history.next_as_of[5:7] }}.{{ history.next_as_of[:4] }}{% else %}Alle aktuell{% endif %}</strong><span>{{ "Wird gerade berechnet" if history.active_as_of else ("Nächster Monatsstichtag" if history.next_as_of else "Historie") }}</span></div>
+    </div>
+    {% if history.total %}<progress value="{{ history.completed }}" max="{{ history.total }}" aria-label="Historische Monatsenden"></progress>{% endif %}
+    <p class="muted">Alle abgeschlossenen Monate seit dem ersten belegten Bestand werden schrittweise vorbereitet. Laufende Kurse, Importe und der heutige Rechenstand haben Vorrang. Jahressteueranalysen werden an abgeschlossenen Jahresenden gespeichert. Historische Nachbuchungen oder Kursergänzungen können betroffene Stichtage erneut zur Berechnung vormerken.</p>
+    {% if history.failed_months %}<p class="notice">{{ history.failed_months }} vorbereitete Monatsenden enthalten nicht berechenbare Teilansichten. Details stehen im Laufprotokoll.</p>{% endif %}
+    {% if settings and not settings.history_enabled %}<p role="status" class="notice">Die historische Vorberechnung ist pausiert. Gespeicherte Ergebnisse stehen zur Verfügung.</p>{% endif %}
+  </section>
+  {% endif %}
+  <h2>Einstellungen</h2>
+  {% if settings and settings.problem %}<p class="warning" id="bg-settings-problem">{{ settings.problem }} Speichern ersetzt die Datei.</p>{% endif %}
+  {% if entered is not none %}
+  <form method="post" action="{{ url_for('neu_background_settings_save') }}" class="fill-form background-settings" id="bg-settings">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ entered.revision }}">
+    <label>Belegordner (je Zeile ein vollständiger Pfad; nur PDFs direkt im Ordner)
+      <textarea name="folders" rows="3" spellcheck="false" id="bg-folders-input">{{ entered.folders }}</textarea></label>
+    <label>Ordnerlauf alle … Minuten
+      <input type="number" name="folder_minutes" min="1" max="1440" required value="{{ entered.folder_minutes }}"></label>
+    <label class="check"><span><input type="checkbox" name="prices_enabled" value="1"{% if entered.prices_enabled %} checked{% endif %}>
+      Kurse regelmäßig abrufen</span></label>
+    <label>Kursabruf alle … Minuten
+      <input type="number" name="price_minutes" min="15" max="10080" required value="{{ entered.price_minutes }}"></label>
+    {% if status.history is defined and status.history is not none %}
+    <input type="hidden" name="history_settings_present" value="1">
+    <label class="check"><span><input type="checkbox" name="history_enabled" value="1"{% if entered.history_enabled %} checked{% endif %}>
+      Historische Monatsenden im Hintergrund vorberechnen</span></label>
+    {% endif %}
+    <button type="submit" class="btn btn-primary">Speichern</button>
+  </form>
+  <p class="muted">Gespeichert in <code>hintergrund.json</code> im Profilverzeichnis. Neue Belege werden nur als Vorschau
+    angelegt; übernommen wird ausschließlich durch Sie.</p>
+  {% endif %}
+  {% if not status.folders %}<p id="bg-no-folders">Noch keine Belegordner eingerichtet – oben eintragen und speichern.</p>{% endif %}
+  <h2>Importe aus Ordnerläufen</h2>
+  {% if status.imports %}
+  <table class="holdings" id="bg-imports" aria-label="Importe aus Ordnerläufen">
+    <thead><tr><th>Gestartet</th><th>Dateien</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for item in status.imports %}
+      <tr><td>{{ item.started_at[:16]|replace("T", " ") }}</td><td>{{ item.file_names|join(", ") }}</td>
+        <td>{{ state_text.get(item.state, item.state) }}</td>
+        <td>{% if item.state is not none %}<a href="{{ url_for('job_by_import', import_id=item.import_id) }}">{{ "Prüfen" if item.state == "needs_review" else "Öffnen" }}</a>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>Noch keine.</p>{% endif %}
+  <h2>Letzte Läufe</h2>
+  {% if status.runs %}
+  <table class="holdings" id="bg-runs" aria-label="Letzte Läufe">
+    <thead><tr><th>Beginn</th><th>Auftrag</th><th>Ergebnis</th><th>Meldung</th></tr></thead>
+    <tbody>
+    {% for run in status.runs %}
+      <tr><td>{{ run.started_at[:16]|replace("T", " ") }}</td><td>{{ task_text.get(run.task, run.task) }}</td>
+        <td>{{ outcome_text.get(run.outcome, run.outcome) }}</td><td>{{ run.message }}
+        {% if run.details %}
+          {% set opened = opened_run == (run.started_at, run.task) %}
+          <details class="bg-run-details"{% if opened %} open{% endif %}>
+            <summary>{{ run.details|length }} neu berechnete {{ "Ansicht" if run.details|length == 1 else "Ansichten" }} · eigene Rechenzeit {{ "%.3f"|format(run.details|sum(attribute="own_seconds"))|replace(".", ",") }} s</summary>
+            {% if opened %}{% with details = run.details %}{% include "neu/_lauf_details.html" %}{% endwith %}
+            {% else %}<div hx-get="{{ url_for('neu_background_run_details', lauf=run.started_at, auftrag=run.task) }}" hx-trigger="toggle from:closest details once"><a href="{{ url_for('neu_background_page', lauf=run.started_at, auftrag=run.task) }}">Einzelne Ansichten laden</a></div>{% endif %}
+          </details>
+        {% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>Noch keine Läufe protokolliert.</p>{% endif %}
+  {% endif %}
+</div>
+{% endblock %}

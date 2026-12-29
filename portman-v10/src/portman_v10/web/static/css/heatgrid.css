@@ -1,0 +1,46 @@
+/* Monatsraster (21.12.2026): Seite Dividenden in Blautönen, Reiter Kapital in Grautönen.
+   Stufe lv0 (kein Wert) bis lv8 (größter Betrag); --heat ist die Grundfarbe als RGB-Tripel. */
+.heat-grid { --heat: 37 99 235; border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }
+.heat-grid.heat-grey { --heat: 75 85 99; }
+.heat-grid th, .heat-grid td { padding: 6px 8px; text-align: center; white-space: nowrap; font-size: 0.85rem; border-radius: 2px; }
+.heat-grid thead th { color: var(--text-3); font-weight: 500; }
+.heat-grid tbody th { text-align: left; color: var(--accent); font-weight: 600; }
+.heat-grid.heat-grey tbody th { color: var(--text-2); }
+.heat-grid td { color: var(--text); background: var(--surface-2); }
+.heat-grid td.total { font-weight: 700; }
+.heat-grid td.amount, .heat-grid th.amount { text-align: right; background: transparent; }
+.heat-grid td.none { background: transparent; }
+.heat-grid .lv0 { background: var(--surface-2); color: var(--text-3); }
+.heat-grid .lv1 { background: rgb(var(--heat) / 0.10); }
+.heat-grid .lv2 { background: rgb(var(--heat) / 0.18); }
+.heat-grid .lv3 { background: rgb(var(--heat) / 0.28); }
+.heat-grid .lv4 { background: rgb(var(--heat) / 0.40); }
+.heat-grid .lv5 { background: rgb(var(--heat) / 0.52); color: #fff; }
+.heat-grid .lv6 { background: rgb(var(--heat) / 0.66); color: #fff; }
+.heat-grid .lv7 { background: rgb(var(--heat) / 0.80); color: #fff; }
+.heat-grid .lv8 { background: rgb(var(--heat) / 0.95); color: #fff; }
+.heat-grid tr.estimate td { outline: 1px dashed rgb(var(--heat) / 0.7); outline-offset: -2px; }
+.heat-grid tr.estimate td:not(.lv5):not(.lv6):not(.lv7):not(.lv8) { font-style: italic; }
+.heat-grid th .tag { font-size: 0.7rem; font-weight: 500; padding: 1px 6px; border-radius: 8px;
+  background: rgb(var(--heat) / 0.15); color: var(--text-2); margin-left: 4px; }
+.heat-grid sup { font-size: 0.7em; margin-left: 1px; }
+.heat-lines tbody th { color: var(--text); font-weight: 500; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+.heat-lines td { background: transparent; color: var(--text-2); }
+.heat-hint { color: var(--text-3); margin-top: 8px; }
+.heat-panel { margin-bottom: 16px; }
+.heat-panel .table-wrap { overflow-x: auto; }
+/* Kachel „Dividenden je Depot“ (21.12.2026): Farbstufe nach der Schätzung, gleiche Blautöne wie das Raster. */
+.heat-tiles { --heat: 37 99 235; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.heat-tile { border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); padding: 10px 12px; background: var(--surface-2); }
+.heat-tile.lv1 { background: rgb(var(--heat) / 0.08); } .heat-tile.lv2 { background: rgb(var(--heat) / 0.12); }
+.heat-tile.lv3 { background: rgb(var(--heat) / 0.16); } .heat-tile.lv4 { background: rgb(var(--heat) / 0.20); }
+.heat-tile.lv5 { background: rgb(var(--heat) / 0.25); } .heat-tile.lv6 { background: rgb(var(--heat) / 0.30); }
+.heat-tile.lv7 { background: rgb(var(--heat) / 0.36); } .heat-tile.lv8 { background: rgb(var(--heat) / 0.42); }
+.heat-tile-name { font-weight: 600; margin-bottom: 6px; }
+.heat-tile dl { margin: 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.heat-tile dl > div { display: flex; justify-content: space-between; gap: 8px; }
+.heat-tile dt { color: var(--text-2); font-size: 0.8rem; }
+.heat-tile dd { margin: 0; font-size: 0.85rem; }
+.heat-tile dd.heat-tile-main { font-weight: 700; font-size: 1rem; }
+.heat-tile dd.heat-tile-estimate { font-style: italic; color: rgb(var(--heat)); }
+.heat-grid tr.estimate td.announced { outline-style: solid; outline-width: 2px; }

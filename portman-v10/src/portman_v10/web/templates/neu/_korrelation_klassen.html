@@ -1,0 +1,21 @@
+{# Korrelation je Anlageklasse und in Stressphasen (V10-359); seit V10-426 im Reiter Korrelation. #}
+{% macro matrix(view, table, title) %}
+<div class="card fee-table-wrap corr-card">
+  <table class="corr-table" data-no-sort><caption>{{ title }}</caption>
+    <thead><tr><td></td>{% for name in view.names %}<th scope="col" title="{{ name.full }}">{{ name.short }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in view[table] %}{% set line = loop.index0 %}<tr><th scope="row" title="{{ view.names[line].full }}">{{ view.names[line].short }}</th>
+      {% for cell in row %}<td class="{{ cell.tone }}" title="{{ view.names[line].full }} und {{ view.names[loop.index0].full }}: {{ cell.text }}">{{ cell.text }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endmacro %}
+{% set r = class_corr %}
+<section class="weight-section" aria-labelledby="an-corr-title">
+  <h3 id="an-corr-title">Anlageklassen und Stressphasen</h3>
+  {% if r.classes or r.positions %}
+  <p class="section-sub">Gleichlauf der Wochenrenditen in EUR vom {{ r.since }} bis {{ r.until }} ({{ r.weeks }} Wochen). 1 = immer gleich, 0 = unabhängig, −1 = gegenläufig. Stressphasen: die {{ r.stress_weeks }} schlechtesten Wochen deines Depots.</p>
+  {% if r.classes %}<div class="corr-grid" id="an-corr-classes">{{ matrix(r.classes, "normal", "Anlageklassen · alle Wochen") }}{{ matrix(r.classes, "stress", "Anlageklassen · Stressphasen") }}</div>
+  <p class="note" id="an-corr-joint">{% if r.joint %}In Stressphasen fallen weitgehend gemeinsam (ab 0,70): {% for pair in r.joint %}{{ pair[0] }} und {{ pair[1] }}{% if not loop.last %}; {% endif %}{% endfor %}.{% else %}Keine zwei Anlageklassen laufen in Stressphasen weitgehend gemeinsam (ab 0,70).{% endif %}</p>{% endif %}
+  {% if r.positions %}<details class="corr-details"><summary>Größte Einzelpositionen</summary><div class="corr-grid" id="an-corr-positions">{{ matrix(r.positions, "normal", "Positionen · alle Wochen") }}{{ matrix(r.positions, "stress", "Positionen · Stressphasen") }}</div></details>{% endif %}
+  {% else %}<div class="empty"><p class="empty-title">Zu wenige gespeicherte Kurse für eine Korrelation</p></div>{% endif %}
+  <p class="note">Gerechnet mit den heutigen Gewichten aus dem <a href="{{ url_for('neu_market_cache') }}">lokalen Kurscache</a>, bereinigte Kurse. Einbezogen: {{ r.covered }}&nbsp;% des Depots.{% if r.missing %} Ohne durchgehende Kurse über drei Jahre: {{ r.missing|join(", ") }}.{% endif %} Wenige Stresswochen machen die rechte Matrix ungenauer als die linke.</p>
+</section>
