@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 
 from portman_v10.application.portfolio_check import KNOWN_CLASSES, distribute_new_money
-from portman_v10.application.portfolio_health import LotPosition, OpenLot, simulate_sale
+from portman_v10.application.portfolio_health import LotPosition, OpenLot, legacy_uncertain, simulate_sale, taxable_gain
 from portman_v10.domain.rational import RationalAmount
 
 ZERO, ONE, HUNDRED = RationalAmount(0), RationalAmount(1), RationalAmount(100)
@@ -53,6 +53,10 @@ class TaxAssumption:
     stock_pot: Decimal | None = None
     other_pot: Decimal | None = None
     church: Decimal | None = None           # Kirchensteuersatz in Prozent
+    entered_on: date | None = None          # Beträge gelten nur für dieses Kalenderjahr; None = Tag nicht erfasst
+
+    def outdated(self, today: date) -> bool:
+        return self.entered_on is not None and self.entered_on.year != today.year
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +70,11 @@ class RebalancingPlan:
     threshold: Decimal = Decimal(1)         # Vorschlag: erst ab dieser Abweichung in Prozentpunkten
     min_order: Decimal = Decimal(500)
     max_tax: Decimal | None = None          # Vorschlag: höchstens so viel Steuer
+    max_fee_percent: Decimal | None = Decimal(2)    # Vorschlag: höchstens so viel Gebühr je Auftrag in Prozent des Erlöses
 
     def problem(self) -> str | None:
         amounts = [self.fee_fixed, self.fee_percent, self.threshold, self.min_order,
-                   *(value for value in (self.fee_max, self.max_tax) if value is not None),
+                   *(value for value in (self.fee_max, self.max_tax, self.max_fee_percent) if value is not None),
                    *(value for trade in self.trades for value in (trade.value, trade.fee) if value is not None),
                    *(value for item in self.assumptions for value in (item.exemption, item.stock_pot, item.other_pot) if value is not None)]
         if any(not value.is_finite() or value < 0 for value in amounts):
@@ -102,6 +107,7 @@ class TaxState:
     church: RationalAmount | None           # Satz in Prozent; None = Kirchensteuerpflicht ungeklärt, gerechnet ohne
     next_exemption: RationalAmount | None = None
     own: tuple[str, ...] = ()               # vom Nutzer überschriebene Angaben
+    exemption_as_of: date | None = None     # Tag des Bankstands hinter ``exemption``; None = aus Auftrag und Verbräuchen
 
     @property
     def missing(self) -> tuple[str, ...]:
@@ -151,6 +157,9 @@ class TradeResult:
     lots: tuple[OpenLot, ...] = ()
     subject_id: str | None = None
     problem: str | None = None
+    legacy_gain: RationalAmount = ZERO      # Gewinn bis 31.12.2017 ohne Teilfreistellung
+    legacy_open: bool = False               # dieser Gewinn ist unbekannt, die Steuer kann höher sein
+    advance_gaps: tuple[int, ...] = ()      # Jahre ohne belegte Vorabpauschale, die Steuer kann niedriger sein
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,19 +246,22 @@ class _Book:
             problem = "Der FIFO-Gewinn ist nicht berechenbar."
         if problem is not None:
             return TradeResult(trade, quantity, volume, fee, subject_id=subject_id, problem=problem)
-        cost, advance, lots = sale.cost, sale.advance, sale.lots
+        cost, advance, legacy, lots = sale.cost, sale.advance, sale.legacy_gain, sale.lots
         if ZERO < before:                   # Zweiter Auftrag derselben Position: FIFO läuft dort weiter, wo der erste aufhörte
             earlier = simulate_sale(position, before)
-            cost, advance, lots = cost - earlier.cost, advance - earlier.advance, _rest(lots, before)
+            cost, advance, legacy = cost - earlier.cost, advance - earlier.advance, legacy - earlier.legacy_gain
+            lots = _rest(lots, before)
         gain = volume - fee - cost
-        taxable = (gain - advance) * (ONE - position.exemption)
+        taxable = taxable_gain(gain, advance, legacy, position.exemption)
         old = settle(self.states[subject_id], *self.totals[subject_id])
         new = settle(self.states[subject_id], *self._with(subject_id, asset_class, taxable))
         change = taxable - (new.base - old.base)
         tax = new.tax - old.tax
         return TradeResult(trade, quantity, volume, fee, cost, gain, advance, taxable,
                            change if ZERO < taxable else ZERO, ZERO - change if taxable < ZERO else ZERO,
-                           new.exemption_used - old.exemption_used, tax, volume - fee - tax, lots, subject_id)
+                           new.exemption_used - old.exemption_used, tax, volume - fee - tax, lots, subject_id,
+                           legacy_gain=legacy, legacy_open=legacy_uncertain(lots, position.exemption),
+                           advance_gaps=_gaps(position, lots) if position.exemption != ONE else ())
 
     def _with(self, subject_id, asset_class, taxable):
         stock, other = self.totals[subject_id]
@@ -265,6 +277,13 @@ class _Book:
 
     def tax(self) -> RationalAmount:
         return sum((settle(self.states[key], *totals).tax for key, totals in self.totals.items()), ZERO)
+
+
+def _gaps(position: LotPosition, lots) -> tuple[int, ...]:
+    """Fehlende Jahre nur, soweit einer der verkauften Kaufposten sie betrifft."""
+    years = [lot.acquired_on.year for lot in lots if lot.acquired_on is not None]
+    first = min(years) if len(years) == len(lots) else 0
+    return tuple(year for year in position.advance_gaps if first <= year)
 
 
 def _rest(lots: Sequence[OpenLot], skip: RationalAmount) -> tuple[OpenLot, ...]:
@@ -353,7 +372,8 @@ def propose_sales(plan: RebalancingPlan, positions: Sequence[LotPosition], class
     """Übergewichtete Gruppen bis zum Ziel abbauen; je Schritt der Verkauf mit den geringsten Kosten je Euro Erlös.
 
     Kosten sind zusätzliche Steuer und Gebühr nach den schon gewählten Verkäufen, bei Gleichstand zählt der kleinere
-    steuerpflichtige Gewinn. Das ist ein Näherungsverfahren und nicht zwingend das Minimum. Teilverkäufe nur in ganzen Stücken."""
+    steuerpflichtige Gewinn. Teilverkäufe, die die Steuerobergrenze gekürzt hat, wachsen am Ende, soweit spätere Verluste Platz
+    schaffen. Das ist ein Näherungsverfahren und nicht zwingend das Minimum. Teilverkäufe nur in ganzen Stücken."""
     total = sum((group.amount for group in groups), ZERO)
     need = {group.key: group.amount - group.target * total for group in groups
             if ZERO < total and rational(plan.threshold) / HUNDRED < group.amount / total - group.target}
@@ -368,6 +388,7 @@ def propose_sales(plan: RebalancingPlan, positions: Sequence[LotPosition], class
             open_positions.append((position, assigned[0][0]))
     minimum = rational(plan.min_order)
     limit = rational(plan.max_tax) if plan.max_tax is not None else None
+    fee_limit = rational(plan.max_fee_percent) / HUNDRED if plan.max_fee_percent is not None else None
 
     def result(position, quantity):
         trade = PlannedTrade("verkauf", position.account_id, position.instrument_id,
@@ -386,7 +407,7 @@ def propose_sales(plan: RebalancingPlan, positions: Sequence[LotPosition], class
                 found = _within(result, position, quantity, limit - spent)
                 if found is None or found.volume < minimum:
                     continue
-            if not ZERO < found.volume:
+            if not ZERO < found.volume or fee_limit is not None and found.volume * fee_limit < found.fee:
                 continue
             rank = (found.tax + found.fee) / found.volume, found.taxable / found.volume, ZERO - found.volume
             if best is None or rank < best[0]:
@@ -395,10 +416,33 @@ def propose_sales(plan: RebalancingPlan, positions: Sequence[LotPosition], class
             break
         _rank, entry, found = best
         book.take(found)
-        trades.append(found.trade)
+        trades.append((entry, found))
         open_positions.remove(entry)
         need[entry[1]] = need[entry[1]] - found.volume
-    return Proposal(tuple(trades), tuple((key, value) for key, value in need.items() if minimum < value), tuple(dict.fromkeys(skipped)))
+    grown = limit is not None
+    while grown:
+        grown = False
+        for index, ((position, key), old) in enumerate(trades):
+            more = _positive(need[key]) / position.price
+            quantity = _low(position.quantity, old.quantity + RationalAmount(more.numerator // more.denominator))
+            if not old.quantity < quantity:
+                continue
+            rest = _Book(positions, classes, states, subject_of, plan)
+            for place, (_entry, other) in enumerate(trades):
+                if place != index:
+                    rest.take(other)
+            spent = rest.tax()
+
+            def larger(item, count, book=rest):
+                trade = PlannedTrade("verkauf", item.account_id, item.instrument_id, None if count == item.quantity else _decimal(count))
+                return book.sell(trade, count)
+            found = larger(position, quantity)
+            if limit < spent + found.tax:
+                found = _within(larger, position, quantity, limit - spent)
+            if found is not None and old.quantity < found.quantity:
+                trades[index], grown = ((position, key), found), True
+                need[key] = need[key] + old.volume - found.volume
+    return Proposal(tuple(found.trade for _entry, found in trades), tuple((key, value) for key, value in need.items() if minimum < value), tuple(dict.fromkeys(skipped)))
 
 
 def _within(result, position, quantity, budget):
@@ -425,6 +469,7 @@ class RebalancingSimulation:
     states: tuple[TaxState, ...]
     has_targets: bool
     data_revision: int
+    known_states: tuple[TaxState, ...] = ()     # Steuerstand aus Portman ohne eigene Angaben, gleiche Reihenfolge wie ``states``
 
 
 __all__ = ["BASES", "CHURCH_RATES", "Group", "PlannedTrade", "Proposal", "RebalancingPlan", "RebalancingSimulation", "SimulationResult",

@@ -1,4 +1,5 @@
 """V10-452: Rebalancing-Simulator – Steuerreihenfolge, FIFO über mehrere Aufträge, Gebühren, Vorschlag (erfundene Werte)."""
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal as D
 from pathlib import Path
@@ -88,6 +89,25 @@ class SimulationTests(unittest.TestCase):
         row = run([sell("f", fee=20)], [fund], classes={"f": "ETF"}).trades[0]
         self.assertEqual((row.gain, row.taxable), (R(480), R(430) * R(7, 10)))
 
+    def test_gain_until_2017_gets_no_partial_exemption(self):
+        # Einstand 1.000, Wert Ende 2017 1.400, Erlös 2.000: 400 + 600 × 70 % = 820 steuerpflichtig (§ 56 InvStG)
+        lots = (OpenLot(date(2015, 1, 1), R(10), R(1000), legacy_gain=R(400)), OpenLot(DAY, R(10), R(1500)))
+        fund = lot_position("d", "f", R(20), R(200), lots, "ETF", R(3, 10), None)
+        self.assertEqual(fund.lots[0].taxable, R(820))
+        whole, first, second = (run(trades, [fund], classes={"f": "ETF"}).trades for trades in ([sell("f", 10)], [sell("f", 5), sell("f", 15)], [sell("f")]))
+        self.assertEqual((whole[0].taxable, whole[0].tax), (R(820), R(820) * RATE))
+        self.assertEqual([row.taxable for row in first], [R(410), R(410) + R(350)])
+        self.assertEqual(second[0].taxable, R(1170))
+
+    def test_missing_2017_value_and_advance_years_are_named_only_for_sold_lots(self):
+        lots = (OpenLot(DAY, R(10), R(1500)), OpenLot(None, R(10), R(1000), legacy_open=True))
+        fund = lot_position("d", "f", R(20), R(200), lots, "ETF", R(3, 10), None, (2019, 2021))
+        self.assertTrue(fund.legacy_open)
+        first, second = run([sell("f", 10), sell("f")], [fund], classes={"f": "ETF"}).trades
+        self.assertEqual((first.legacy_open, first.advance_gaps), (False, (2021,)))
+        self.assertEqual((second.legacy_open, second.advance_gaps), (True, (2019, 2021)))
+        self.assertFalse(lot_position("d", "f", R(20), R(200), lots, "ETF", R(0), None).legacy_open, "ohne Teilfreistellung ohne Bedeutung")
+
     def test_unknown_tax_stays_open_and_out_of_the_sums(self):
         gold = position("g", 1, 100, (1, 50), kind="etc")
         odd = position("o", 1, 100, (1, 50), kind="security")
@@ -129,6 +149,21 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(found.trades[0].value, D(4), "4 × 50 € Gewinn bleiben im Freistellungsauftrag")
         self.assertEqual(found.unmet, (("x", R(600)),))
 
+    def test_later_loss_lets_a_limited_sale_grow(self):
+        positions = [position("a", 20, 100, (20, 1000)), position("b", 10, 30, (10, 1300))]
+        groups = [Group("x", R(2300), R(3, 23)), Group("y", R(0), R(20, 23))]
+        plan = RebalancingPlan(min_order=D(100), max_tax=D(0), fee_fixed=D(5))
+        kinds = dict.fromkeys("ab", "stock")
+        found = propose_sales(plan, positions, kinds, {"s": state(exemption=200)}, {"d": "s"}, groups, self.parts)
+        self.assertEqual({item.instrument_id: item.value for item in found.trades}, {"a": D(17), "b": None})
+        self.assertEqual(found.unmet, ())
+        self.assertEqual(run(found.trades, positions, state(exemption=200), fee_fixed=D(5)).tax, R(0))
+
+    def test_expensive_orders_are_not_proposed(self):
+        positions = [position("a", 1, 100, (1, 100)), position("b", 9, 100, (9, 900))]
+        self.assertEqual([item.instrument_id for item in self.propose(positions, fee_fixed=D(15)).trades], ["b"])
+        self.assertEqual(len(self.propose(positions, fee_fixed=D(15), max_fee_percent=None).trades), 2)
+
     def test_threshold_and_unusable_securities(self):
         self.assertEqual(self.propose([position("a", 30, 100, (30, 1500))], threshold=D(30)).trades, ())
         found = self.propose([position("a", 30, 100, (30, 1500), kind="etc")], classes={"a": "etc"})
@@ -143,7 +178,7 @@ class StorageTests(unittest.TestCase):
             folder = Path(name)
             self.assertEqual(load_plan(folder), RebalancingPlan())
             plan = RebalancingPlan((sell("a", "1.5", 3), sell("b"), PlannedTrade("kauf", "d", "c", D(5))), D(5), D("0.25"), D(70),
-                                   (TaxAssumption("s", D(1), None, D(2), D(9)),), "klassen", D(2), D(100), D(0))
+                                   (TaxAssumption("s", D(1), None, D(2), D(9), date(2026, 12, 29)),), "klassen", D(2), D(100), D(0))
             save_plan(folder, plan)
             self.assertEqual(load_plan(folder), plan)
             for bad in (RebalancingPlan(fee_fixed=D(-1)), RebalancingPlan((PlannedTrade("kauf", "d", "c", None),)), RebalancingPlan((sell("a", 0),)),
@@ -211,6 +246,21 @@ class PageTests(unittest.TestCase):
         self.assertIn("Bei mindestens einer Bank fehlen", page)
         self.assertIn("Gewichtung danach", page)
         self.assertEqual(self.workflow.simulate_rebalancing(self.workflow.get_rebalancing_plan(), date.today()).result.tax, R(0))
+
+    def test_own_amounts_show_portmans_value_and_expire_with_the_year(self):
+        page = self.post(**{f"exemption_{self.subject}": "900", f"church_{self.subject}": "9"})
+        self.assertIn("laut Portman: unbekannt", page)
+        self.assertIn(f"Eigene Beträge vom {date.today():%d.%m.%Y}", page)
+        plan = self.workflow.get_rebalancing_plan()
+        old = replace(plan.assumptions[0], entered_on=date(date.today().year - 1, 12, 30))
+        self.workflow.save_rebalancing_plan(replace(plan, assumptions=(old,)))
+        state = self.workflow.simulate_rebalancing(self.workflow.get_rebalancing_plan(), date.today()).states[0]
+        self.assertEqual((state.exemption, state.church), (None, R(9)))
+        self.assertIn(f"Eigene Beträge aus {date.today().year - 1} gelten nicht mehr.", self.get())
+
+    def test_leading_zero_is_a_fraction(self):
+        self.post(**self.sale(self.share, "0.500"))
+        self.assertEqual(self.workflow.get_rebalancing_plan().trades[0].value, D("0.5"))
 
     def test_bad_input_changes_nothing(self):
         for data in (self.sale(self.share, "abc"), {**self.sale("", "5"), "verkauf_position": ""}, self.sale(self.share, "-1"),

@@ -9191,6 +9191,19 @@ class SQLiteStore:
             changed = changed or cursor.rowcount > 0
         return changed
 
+    @staticmethod
+    def _free_after_bank_state(bank_available, bank_as_of, facts, dated_details, unknown_details) -> ExactValue | None:
+        """V10-453: Bankstand abzüglich späterer Verbräuche, mindestens 0; ein unbekannter späterer Verbrauch macht den Rest unbekannt.
+
+        Verbrauchsmeldungen und Belegbestandteile können denselben Verbrauch nennen; es gilt die größere Summe statt beider."""
+        stated = [item for item in facts if item.meaning == "individual" and (item.as_of is None or item.as_of > bank_as_of)]
+        if (any(item.amount is None or item.as_of is None for item in stated)
+                or any(day is None or day > bank_as_of for day in unknown_details) or any(day is None for day, _amount in dated_details)):
+            return None
+        later = max(sum((Decimal(item.amount.text) for item in stated), Decimal(0)),
+                    sum((Decimal(amount) for day, amount in dated_details if day > bank_as_of), Decimal(0)))
+        return ExactValue(format(max(Decimal(bank_available.text) - later, Decimal(0)), "f"))
+
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary:
         if tax_year < 1900:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerjahr ungültig")
@@ -9323,6 +9336,7 @@ class SQLiteStore:
                         completeness = "incomplete"
                 source_as_of = max(filter(None, (source_as_of, bank_as_of)))
 
+            dated_details, unknown_details = [], []
             # Wenn alle Einzelmitteilungen ihren Freistellungsverbrauch belegen (einschließlich der
             # bankenübergreifend erkannten 0 EUR bei voller Steuerlast), ist deren Summe die Kachelgrundlage.
             # So wird ein kumulierter Bankstand nicht zu einem Einzelverbrauch umgedeutet; er bleibt separat
@@ -9332,7 +9346,6 @@ class SQLiteStore:
 
                 detail_values = []
                 detail_dates = []
-                dated_details = []
                 detail_count = 0
                 detail_incomplete = False
                 for event, components in self._tax_year_events(connection, tax_year, account_ids):
@@ -9343,6 +9356,7 @@ class SQLiteStore:
                         detail_count += 1
                         if component.amount is None or (component.currency or "EUR") != "EUR":
                             detail_incomplete = True
+                            unknown_details.append(date.fromisoformat(event["tax_day"]))
                             continue
                         detail_values.append(component.amount.text)
                         detail_dates.append(date.fromisoformat(event["tax_day"]))
@@ -9361,6 +9375,7 @@ class SQLiteStore:
                         amount, currency = component.get("amount"), component.get("currency")
                         if amount is None or (currency or "EUR") != "EUR":
                             detail_incomplete = True
+                            unknown_details.append(date.fromisoformat(advance_row["accrual_date"]) if advance_row["accrual_date"] else None)
                             continue
                         detail_values.append(amount)
                         if advance_row["accrual_date"]:
@@ -9398,8 +9413,12 @@ class SQLiteStore:
             derived = False
             if used is None and zero_order_covers_year(order, tax_year, as_of):
                 used, available, completeness, derived = ExactValue("0"), ExactValue("0"), "complete", True
+            free = available if completeness == "complete" else None
+            if bank_available is not None:
+                free = self._free_after_bank_state(bank_available, bank_as_of, facts, dated_details, unknown_details)
             return TaxSummary(tax_subject_id, tax_year, order, tuple(consumptions), used, available,
-                             source_as_of, completeness, revision, bank_available, bank_as_of, bank_document, derived)
+                             source_as_of, completeness, revision, bank_available, bank_as_of, bank_document, derived,
+                             free, bank_as_of if free is not None and bank_available is not None else None)
         finally:
             connection.close()
 

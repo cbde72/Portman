@@ -70,6 +70,25 @@ class TaxStoreTests(unittest.TestCase):
         summary = self.store.get_tax_summary(subject.tax_subject_id, 2026, date(2026, 12, 31))
         self.assertEqual((summary.bank_available, summary.completeness), (ExactValue("800"), "incomplete"),
                          "laut Bank 200 verbraucht, belegt nur 150")
+        # V10-453: frei ist der Bankstand abzüglich späterer Verbräuche, nicht der errechnete Rest von 850
+        self.assertEqual((summary.free, summary.free_as_of), (ExactValue("800"), date(2026, 9, 30)))
+
+        def use(event_id, day, used):
+            self.store.save_event(PersistedEventInput(
+                EventInput(event_id, "DIVIDEND", day),
+                (PositionInput(f"{event_id}-cash", "giro-a", day, currency="EUR", amount=ExactValue("10")),),
+                components=(ComponentInput(f"{event_id}-0", "other", ExactValue(used) if used else None, "EUR", "exemption_order_used", ()),)))
+
+        def free():
+            return self.store.get_tax_summary(subject.tax_subject_id, 2026, date(2026, 12, 31)).free
+        use("use-3", date(2026, 10, 1), "300")
+        self.assertEqual(free(), ExactValue("500"))
+        use("use-4", date(2026, 10, 2), "600")
+        self.assertEqual(free(), ExactValue("0"), "nie negativ")
+        use("use-5", date(2026, 10, 3), None)
+        self.assertIsNone(free(), "ein unbekannter späterer Verbrauch macht den Rest unbekannt")
+        bank_state("state-3", "2026-10-31", "20")
+        self.assertEqual(free(), ExactValue("20"), "der neuere Bankstand enthält ihn schon")
 
     def test_manual_loss_pot_opening_persists_and_rejects_stale_revision(self):
         from portman_v10.application.contracts import LossPotOpeningInput

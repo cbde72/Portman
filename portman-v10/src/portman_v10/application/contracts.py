@@ -2564,6 +2564,10 @@ class TaxSummary:
     bank_document_id: str | None = None
     # Baader B5: Verbrauch/Verfügbar aus einem ganzjährigen Auftrag über 0 € abgeleitet (nicht belegt).
     derived: bool = False
+    # V10-453: noch frei für weitere Verkäufe: letzter Bankstand abzüglich späterer belegter Verbräuche, sonst Auftrag abzüglich
+    # vollständig belegter Verbräuche; None = nicht bestimmbar. ``free_as_of`` ist der Tag des Bankstands (None = ohne Bankstand).
+    free: ExactValue | None = None
+    free_as_of: date | None = None
 
 
 @dataclass(frozen=True, slots=True)

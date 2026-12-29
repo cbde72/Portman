@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import fields, replace
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -16,6 +16,7 @@ from portman_v10.domain.rational import RationalAmount
 PLAN_NAME = "rebalancing-plan.json"
 HUNDRED = RationalAmount(100)
 _NUMBERS = ("fee_fixed", "fee_percent", "fee_max", "threshold", "min_order", "max_tax")
+_AMOUNTS = ("exemption", "stock_pot", "other_pot", "church")
 
 
 def _number(value) -> Decimal | None:
@@ -31,9 +32,10 @@ def load_plan(folder: Path) -> RebalancingPlan:
         raw = json.loads((folder / PLAN_NAME).read_text(encoding="utf-8"))
         plan = RebalancingPlan(
             tuple(PlannedTrade(item["side"], item["account_id"], item["instrument_id"], _number(item["value"]), _number(item["fee"])) for item in raw["trades"]),
-            assumptions=tuple(TaxAssumption(item["subject_id"], *(_number(item[name]) for name in ("exemption", "stock_pot", "other_pot", "church")))
+            assumptions=tuple(TaxAssumption(item["subject_id"], *(_number(item[name]) for name in _AMOUNTS),
+                                            date.fromisoformat(item["entered_on"]) if item.get("entered_on") else None)
                               for item in raw["assumptions"]),
-            basis=raw["basis"], **{name: _number(raw[name]) for name in _NUMBERS})
+            basis=raw["basis"], max_fee_percent=_number(raw.get("max_fee_percent", "2")), **{name: _number(raw[name]) for name in _NUMBERS})
         if None in (plan.fee_fixed, plan.fee_percent, plan.threshold, plan.min_order) or plan.problem():
             raise ValueError("ungültiger Plan")
     except FileNotFoundError:
@@ -48,9 +50,9 @@ def save_plan(folder: Path, plan: RebalancingPlan) -> None:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, problem)
     raw = {"trades": [{"side": item.side, "account_id": item.account_id, "instrument_id": item.instrument_id,
                        "value": _text(item.value), "fee": _text(item.fee)} for item in plan.trades],
-           "assumptions": [{field.name: getattr(item, field.name) if field.name == "subject_id" else _text(getattr(item, field.name))
-                            for field in fields(item)} for item in plan.assumptions],
-           "basis": plan.basis, **{name: _text(getattr(plan, name)) for name in _NUMBERS}}
+           "assumptions": [{"subject_id": item.subject_id, **{name: _text(getattr(item, name)) for name in _AMOUNTS},
+                            "entered_on": item.entered_on.isoformat() if item.entered_on else None} for item in plan.assumptions],
+           "basis": plan.basis, "max_fee_percent": _text(plan.max_fee_percent), **{name: _text(getattr(plan, name)) for name in _NUMBERS}}
     temporary = folder / f"{PLAN_NAME}.tmp"
     temporary.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, folder / PLAN_NAME)
@@ -99,10 +101,10 @@ def tax_states(service, today: date, account_ids):
         subject_of[account_id] = key
         if key in states:
             continue
-        exemption = following = None
+        exemption = following = as_of = None
         if subject:
             summary = service.get_tax_summary(key, today.year, today)
-            exemption = _amount(summary.available if summary.available is not None else summary.bank_available)
+            exemption, as_of = _amount(summary.free), summary.free_as_of
             order = service.get_latest_exemption_order(key, today.year + 1)
             if order is None:
                 order = service.get_latest_exemption_order(key, today.year)
@@ -111,16 +113,16 @@ def tax_states(service, today: date, account_ids):
             following = _amount(order.amount) if order is not None else None
         bank = ((account.institution or "").strip() or "Bank nicht zugeordnet").casefold()
         states[key] = TaxState(key, subject.bank_owner_context if subject else account.name, exemption, pots.get((bank, key, "STOCK_LOSSES")),
-                               pots.get((bank, key, "OTHER_LOSSES")), RationalAmount(0) if subject and subject.no_church_tax else None, following)
+                               pots.get((bank, key, "OTHER_LOSSES")), RationalAmount(0) if subject and subject.no_church_tax else None, following, exemption_as_of=as_of)
     return states, subject_of
 
 
-def with_assumptions(states, assumptions):
-    """Eigene Angaben des Nutzers haben Vorrang vor dem Stand aus Portman."""
+def with_assumptions(states, assumptions, today: date):
+    """Eigene Angaben haben Vorrang vor dem Stand aus Portman; Beträge aus einem anderen Jahr gelten nicht mehr."""
     own, result = {item.subject_id: item for item in assumptions}, {}
     for key, state in states.items():
-        changes = {name: rational(value) for name in ("exemption", "stock_pot", "other_pot", "church")
-                   if key in own and (value := getattr(own[key], name)) is not None}
+        changes = {name: rational(value) for name in _AMOUNTS
+                   if key in own and (name == "church" or not own[key].outdated(today)) and (value := getattr(own[key], name)) is not None}
         result[key] = replace(state, own=tuple(changes), **changes)
     return result
 
@@ -158,18 +160,19 @@ def _holdings_and_taxes(service, today):
 
 def _inputs(service, plan, today):
     positions, classes, states, subject_of, revision = _holdings_and_taxes(service, today)
-    return (positions, classes, with_assumptions(states, plan.assumptions), subject_of, *_targets(service, plan, today)), revision
+    return (positions, classes, with_assumptions(states, plan.assumptions, today), subject_of,
+            *_targets(service, plan, today)), revision, tuple(states.values())
 
 
 def simulate(service, plan: RebalancingPlan, today: date) -> RebalancingSimulation:
     """Immer über alle Depots: Der Plan kann Aufträge mehrerer Banken enthalten, und die Ziele gelten gemeinsam."""
-    inputs, revision = _inputs(service, plan, today)
-    return RebalancingSimulation(plan, today, simulate_plan(plan, *inputs), inputs[0], tuple(inputs[2].values()), bool(inputs[4]), revision)
+    inputs, revision, known = _inputs(service, plan, today)
+    return RebalancingSimulation(plan, today, simulate_plan(plan, *inputs), inputs[0], tuple(inputs[2].values()), bool(inputs[4]), revision, known)
 
 
 def propose(service, plan: RebalancingPlan, today: date, account_ids=()):
     """Verkäufe des Plans durch einen Vorschlag ersetzen, bei Depotauswahl nur aus diesen Depots; Käufe und Angaben bleiben."""
-    inputs, _revision = _inputs(service, plan, today)
+    inputs, _revision, _known = _inputs(service, plan, today)
     if not inputs[4]:
         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Es sind keine Ziele gespeichert.")
     positions = tuple(item for item in inputs[0] if not account_ids or item.account_id in account_ids)

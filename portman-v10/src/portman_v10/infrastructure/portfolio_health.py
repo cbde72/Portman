@@ -167,14 +167,54 @@ def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: 
     return per_unit, tuple(sorted(gaps))
 
 
+LEGACY_DAY = date(2017, 12, 31)
+LEGACY_LOOKBACK_DAYS = 10
+
+
+def legacy_gains(connection, instrument, parts, closes, as_of: date) -> dict[str, tuple[RationalAmount, bool]]:
+    """V10-453: Je Kaufposten von vor 2018 der Gewinn bis 31.12.2017 (EUR) und ob er unbekannt ist (§ 56 Abs. 2 und 3 InvStG).
+
+    Der Wert stammt vom letzten Schlusskurs 2017. Nach einer Fusion gilt der Wert des Vorgängerfonds; er ist nicht
+    gespeichert, deshalb bleiben Posten unbekannt, die erst mit oder nach der Fusion in dieses Papier kamen."""
+    old = [part for part in parts if part.lot.acquired_on is None or part.lot.acquired_on <= LEGACY_DAY]
+    if not old:
+        return {}
+    marks = ",".join("?" for _ in old)
+    available = {row[0]: row[1] for row in connection.execute(
+        "SELECT l.lot_id,COALESCE(p.effective_date,o.effective_date,l.acquired_on) FROM acquisition_lots l "
+        "LEFT JOIN positions p ON p.position_id=l.origin_position_id LEFT JOIN opening_entries o ON o.lot_id=l.lot_id "
+        f"WHERE l.lot_id IN ({marks})", [part.lot.lot_id for part in old])}
+    merged = connection.execute(
+        "SELECT MIN(p.effective_date) FROM positions p JOIN events e ON e.event_id=p.event_id WHERE p.instrument_id=? "
+        "AND e.kind IN ('capital_exchange','capital_merger','capital_spin_off') AND p.effective_date>? "
+        "AND p.quantity_decimal NOT LIKE '-%'", (instrument.instrument_id, LEGACY_DAY.isoformat())).fetchone()[0]
+    close = closes.last(instrument, LEGACY_DAY, LEGACY_LOOKBACK_DAYS, as_of)
+    result = {}
+    for part in old:
+        since = available.get(part.lot.lot_id)
+        dated = part.lot.acquired_on or (part.lot.latest_day if part.lot.latest_day and part.lot.latest_day <= LEGACY_DAY else None)
+        if (close is None or dated is None or part.cost is None or part.lot.currency != "EUR"
+                or merged is not None and (since is None or merged <= since)):
+            result[part.lot.lot_id] = ZERO, True
+        else:
+            result[part.lot.lot_id] = close[1] * part.quantity - part.cost, False
+    return result
+
+
 def open_positions(store, holdings, classes, as_of: date):
     """Offene Kaufposten je Depot und Wertpapier nach FIFO, bewertet mit dem Kurswert des Bestands."""
     from portman_v10.application.depot_totals import _with_calculated
+    from portman_v10.infrastructure.cached_closes import CachedCloses
     from portman_v10.infrastructure.realized_gains import open_lots
+    from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 
+    funds = {item.instrument_id for item in holdings.items if classes.get(item.instrument_id) in {"ETF", "fund"}}
+    masters = {item.instrument_id: item for item in store.get_instruments(tuple(funds))} if funds else {}
     connection = store.connect()
+    closes = None
     try:
         connection.execute("BEGIN")
+        closes = CachedCloses(store.path.parent, SplitPriceAdjuster(connection)).__enter__()
         result = []
         for item in holdings.items:
             quantity = item.current_quantity
@@ -187,8 +227,10 @@ def open_positions(store, holdings, classes, as_of: date):
             parts, broken = open_lots(connection, item.account_id, item.instrument_id, as_of)
             asset_class = classes.get(item.instrument_id)
             advances, gaps = lot_advances(connection, item.account_id, item.instrument_id, parts, as_of) if asset_class in {"ETF", "fund"} else ({}, ())
-            lots = tuple(OpenLot(part.lot.acquired_on, part.quantity, part.cost if part.lot.currency == "EUR" else None,
-                                 advance=advances.get(part.lot.lot_id, ZERO) * part.quantity) for part in parts)
+            legacy = legacy_gains(connection, masters[item.instrument_id], parts, closes, as_of) if item.instrument_id in masters else {}
+            lots = tuple(OpenLot(part.lot.acquired_on, part.quantity, part.cost if part.lot.currency == "EUR" else None, None, None, None,
+                                 advances.get(part.lot.lot_id, ZERO) * part.quantity, *legacy.get(part.lot.lot_id, (ZERO, False)))
+                         for part in parts)
             covered = sum((lot.quantity for lot in lots), ZERO)
             problem = None
             if broken or covered != quantity:
@@ -203,4 +245,6 @@ def open_positions(store, holdings, classes, as_of: date):
             result.append(lot_position(item.account_id, item.instrument_id, quantity, price, lots, asset_class, exemption, problem, gaps))
         return tuple(result)
     finally:
+        if closes is not None:
+            closes.__exit__(None, None, None)
         connection.close()
