@@ -207,6 +207,57 @@ class UnknownQuantityPurchaseTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, code)
         self.assertEqual(len(self.workflow.list_unknown_quantity_purchases().items), 1, "nichts teilweise gebucht")
 
+    def _stock(self, event_id, day, quantity, kind="DELIVERY_INBOUND"):
+        self.store.save_event(PersistedEventInput(EventInput(event_id, kind, day), (
+            PositionInput(event_id + "-q", self.depot.account_id, day, instrument_id=self.basf, quantity=ExactValue(quantity)),)))
+
+    def _opening(self, day, quantity):
+        self._stock("eroeffnung", day, quantity, "opening_balance")
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO acquisition_lots(lot_id,instrument_id,account_id,original_quantity_decimal,acquired_on,origin_position_id) "
+                               "VALUES('eroeffnung-l',?,?,?,?,'eroeffnung-q')", (self.basf, self.depot.account_id, quantity, day.isoformat()))
+            connection.execute("INSERT INTO opening_entries(opening_id,position_id,event_id,opening_kind,effective_date,cost_basis_status,lot_id) "
+                               "VALUES('eroeffnung-o','eroeffnung-q','eroeffnung','quantity',?,'unknown','eroeffnung-l')", (day.isoformat(),))
+
+    def test_opening_that_repeats_the_report_is_no_movement_for_the_suggestion(self, _link):
+        """V10-456: Die Eröffnung nennt den ganzen Bestand des Reporttags und verdeckt den Kauf davor nicht."""
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self._reports()
+        self._opening(date(2026, 12, 1), "3")
+        (item,) = self.workflow.list_unknown_quantity_purchases().items
+        self.assertEqual(item.suggested_quantity, ExactValue("0.5"))
+        self.assertNotIn("bekannte Stückbewegungen", item.suggestion_basis)
+
+    def test_opening_with_other_quantity_than_the_report_stays_a_movement(self, _link):
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self._reports()
+        self._opening(date(2026, 12, 1), "0.2")
+        (item,) = self.workflow.list_unknown_quantity_purchases().items
+        self.assertEqual(item.suggested_quantity, ExactValue("0.3"))
+
+    def test_purchase_already_booked_as_delivery_is_not_offered_and_cannot_be_entered(self, _link):
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self._reports()
+        self._stock("lieferung", date(2026, 11, 16), "0.5")
+        listing = self.workflow.list_unknown_quantity_purchases()
+        self.assertEqual((listing.items, listing.delivered_event_ids), ((), ("kauf-november",)))
+        with self.assertRaises(ApplicationError) as raised:
+            self.workflow.resolve_unknown_quantities(ResolveUnknownQuantities(
+                (UnknownQuantityEntry("kauf-november", ExactValue("0.5")),), listing.data_revision))
+        self.assertIn("bereits als Einlieferung gebucht", raised.exception.message)
+
+    def test_earlier_or_partial_delivery_does_not_hide_the_purchase(self, _link):
+        self._cash_purchase("kauf-november", date(2026, 11, 2), "-25", self.basf)
+        self._reports()
+        self._stock("teil", date(2026, 11, 16), "0.2")
+        (item,) = self.workflow.list_unknown_quantity_purchases().items
+        self.assertEqual(item.suggested_quantity, ExactValue("0.3"))
+        self._stock("davor", date(2026, 10, 15), "0.3")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE positions SET effective_date='2026-10-20' WHERE position_id='teil-q'")
+        self.assertEqual(self.workflow.list_unknown_quantity_purchases().delivered_event_ids, (),
+                         "Einlieferungen vor dem Kauftag gehören nicht zum Kauf")
+
     def test_purchase_with_settled_quantity_or_positive_amount_is_not_open(self, _link):
         self._cash_purchase("gutschrift", date(2026, 11, 2), "25", self.basf)
         self._cash_purchase("mit-stueck", date(2026, 11, 3), "-25", self.basf)

@@ -7,7 +7,7 @@ from time import monotonic
 from uuid import uuid4
 import warnings
 
-from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
+from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError, credential_fields
 
 
 DEFAULT_HISTORY_DAYS = 90
@@ -38,8 +38,7 @@ class OnlineBankingJobs:
             else:
                 entry['username'] = entry.get('username') or entry.get('fints_username','')
                 entry['pin'] = entry.get('pin') or entry.get('fints_pin','')
-            fields = ('username','pin','client_id','client_secret') if bank == 'comdirect' else ('username','pin','product_id')
-            if any(not entry.get(key,'').strip() for key in fields):
+            if any(not entry.get(key,'').strip() for key in credential_fields(bank)):
                 raise OnlineBankingError('Bitte alle Zugangsdaten für die ausgewählte Bank eingeben.')
             normalized.append((bank,entry))
         automatic = values.get('history_auto') in ('1',True)
@@ -270,6 +269,12 @@ def fetch_provider(provider, values, cancelled, progress, challenge, start, end,
     if provider == 'comdirect':
         from .online_comdirect_banking import fetch_comdirect
         return fetch_comdirect(values['username'],values['pin'],values['client_id'],values['client_secret'],**options)
+    if provider == 'fnz':
+        from .online_fnz_banking import fetch_fnz
+        return fetch_fnz(values['username'],values['pin'],fetch_documents=documents,**options)
+    if provider == 'milesandmore':
+        from .online_milesandmore_banking import fetch_milesandmore
+        return fetch_milesandmore(values['username'],values['pin'],values['product_id'],values['tan_medium'],**options)
     if provider == 'ing':
         from .online_ing_banking import fetch_ing as fetch
     elif provider == 'baader':

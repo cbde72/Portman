@@ -66,6 +66,16 @@ def other_online_payment(connection,item,row):
 def classify(connection,item,items=()):
     from .duplicate_evidence import NEEDS_DECISION, OWN_BOOKING, covering_opening, mark
     if online(item):
+        if item.plugin_id == 'online.milesandmore':
+            # V10-457: Zahlung an die Karte, die der Kartenausgleich schon als Gutschrift gebucht hat.
+            from .card_settlement import settlement_credit_targets
+            settled=settlement_credit_targets(connection,item,{(item.plugin_id,item.handler_id)})
+            if len(settled)==1:
+                return replace(item,review_status='information',disposition='existing',conflicts=(),
+                    description='Online-Umsatz übersprungen: Gutschrift ist durch den Kartenausgleich schon gebucht.')
+            if settled:
+                return replace(item,disposition='conflict',review_status='needs_review',conflicts=tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE,
+                    'Mehrere Gutschriften aus dem Kartenausgleich passen; bitte prüfen.',item.candidate_id,row['event_id']) for row in settled))
         same_day=[row for row in matches(connection,item) if not other_online_payment(connection,item,row)]
         targets=[row for row in same_day if has_pdf(connection,row['event_id'])]
         if targets:

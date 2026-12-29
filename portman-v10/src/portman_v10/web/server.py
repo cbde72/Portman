@@ -4879,7 +4879,7 @@ def create_app(
     def neu_onlineabruf_start():
         owner = session.setdefault("v10_online_owner", secrets.token_urlsafe(24))
         try:
-            values = {key:request.form.get(key,"") for key in ("provider","fints_username","fints_pin","product_id",
+            values = {key:request.form.get(key,"") for key in ("provider","fints_username","fints_pin","product_id","tan_medium",
                 "comdirect_username","comdirect_pin","client_id","client_secret","history_auto","history_start","history_end","remember_credentials","fetch_documents")}
             if values["provider"] in (*PROVIDERS, "all"):
                 session["v10_online_provider"] = values["provider"]

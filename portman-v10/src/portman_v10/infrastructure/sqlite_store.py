@@ -9872,13 +9872,16 @@ class SQLiteStore:
         with self._review_reader() as connection:
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
             rows = self._unknown_quantity_rows(connection, depot_account_id=depot_account_id)
-            items = []
+            items, delivered = [], []
             for row in rows:
+                if self._unknown_quantity_delivered(connection, row):
+                    delivered.append(row["event_id"])
+                    continue
                 suggestion = self._unknown_quantity_suggestion(connection, row, rows)
                 items.append(UnknownQuantityPurchase(
                     row["event_id"], row["depot_account_id"], row["instrument_id"], date.fromisoformat(row["effective_date"]),
                     row["cash_account_id"], ExactValue(row["amount_decimal"]), row["currency"], *suggestion))
-            return UnknownQuantityPurchases(revision, tuple(items))
+            return UnknownQuantityPurchases(revision, tuple(items), tuple(delivered))
 
     @staticmethod
     def _unknown_quantity_rows(connection, *, depot_account_id=None, event_ids=None):
@@ -9911,14 +9914,53 @@ class SQLiteStore:
             result[day] = (next(iter(quantities)) if len(quantities) == 1 else None, all(value[1] for value in governing))
         return result
 
+    @staticmethod
+    def _known_quantity_movements(connection, row, previous, following, reports):
+        """Stückbewegungen nach dem Vorreport bis zum Folgereport als (Tag, Vorgangsart, Stück).
+
+        V10-456: Eine Eröffnung, die denselben Stand nennt wie der Report ihres Tages, wiederholt den ganzen Bestand und
+        ist kein Zugang; sie zählt deshalb nicht als Bewegung.
+        """
+        rows = connection.execute(
+            "SELECT p.effective_date,e.kind,p.quantity_decimal,o.event_id opening FROM positions p JOIN events e ON e.event_id=p.event_id "
+            "LEFT JOIN opening_entries o ON o.position_id=p.position_id "
+            "WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal IS NOT NULL AND p.effective_date>? AND p.effective_date<=?",
+            (row["depot_account_id"], row["instrument_id"], previous, following)).fetchall()
+        return [(item["effective_date"], item["kind"], item["quantity_decimal"]) for item in rows
+                if not (item["opening"] is not None and (reports.get(item["effective_date"]) or (None,))[0] is not None
+                        and compare_decimal_text(reports[item["effective_date"]][0], item["quantity_decimal"]) == 0)]
+
+    @staticmethod
+    def _surrounding_reports(reports, day):
+        """Letzter Report vor dem Kauftag und erster Report, der den Kauf enthalten kann; None, wenn einer fehlt."""
+        previous = max((value for value in reports if value < day), default=None)
+        # Ein Export vom selben Tag zeigt den Stand vor den Tagesbuchungen und belegt den Kauf daher nicht.
+        following = min((value for value in reports if value > day or (value == day and not reports[value][1])), default=None)
+        return previous, following
+
+    def _unknown_quantity_delivered(self, connection, row) -> bool:
+        """V10-456: Die Stücke des Kaufs sind schon als Einlieferung gebucht.
+
+        Nur wenn eine Einlieferung am oder nach dem Kauftag vorliegt und die gebuchten Bewegungen den Unterschied der
+        beiden Reports vollständig erklären; ein Nachtrag würde den Bestand dann doppelt zählen.
+        """
+        reports = self._governing_report_quantities(connection, row["depot_account_id"], row["instrument_id"])
+        previous, following = self._surrounding_reports(reports, row["effective_date"])
+        if previous is None or following is None or reports[previous][0] is None or reports[following][0] is None:
+            return False
+        known = self._known_quantity_movements(connection, row, previous, following, reports)
+        if not any(kind == "DELIVERY_INBOUND" and day >= row["effective_date"] and compare_decimal_text(quantity, "0") > 0
+                   for day, kind, quantity in known):
+            return False
+        return compare_decimal_text(sum_decimal_text([reports[previous][0], *(quantity for *_rest, quantity in known)]),
+                                    reports[following][0]) == 0
+
     def _unknown_quantity_suggestion(self, connection, row, pending_rows):
         """Vorschlag = Folgereport − Vorreport − bekannte Stückbewegungen dazwischen, nur bei genau einem offenen Kauf."""
         none = (None, None, None, None)
         day = row["effective_date"]
         reports = self._governing_report_quantities(connection, row["depot_account_id"], row["instrument_id"])
-        previous = max((value for value in reports if value < day), default=None)
-        # Ein Export vom selben Tag zeigt den Stand vor den Tagesbuchungen und belegt den Kauf daher nicht.
-        following = min((value for value in reports if value > day or (value == day and not reports[value][1])), default=None)
+        previous, following = self._surrounding_reports(reports, day)
         if previous is None or following is None:
             return none
         previous_quantity, following_quantity = reports[previous][0], reports[following][0]
@@ -9931,9 +9973,7 @@ class SQLiteStore:
                 "SELECT 1 FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date>? AND effective_date<=? LIMIT 1",
                 (row["depot_account_id"], row["instrument_id"], previous, following)).fetchone():
             return none
-        known = [value for (value,) in connection.execute(
-            "SELECT quantity_decimal FROM positions WHERE account_id=? AND instrument_id=? AND effective_date>? AND effective_date<=?",
-            (row["depot_account_id"], row["instrument_id"], previous, following))]
+        known = [quantity for *_rest, quantity in self._known_quantity_movements(connection, row, previous, following, reports)]
         known_total = sum_decimal_text(known) if known else "0"
         suggestion = sum_decimal_text([following_quantity, _negated_decimal(previous_quantity), _negated_decimal(known_total)])
         if compare_decimal_text(suggestion, "0") <= 0:
@@ -9962,6 +10002,9 @@ class SQLiteStore:
             missing = [event_id for event_id in event_ids if event_id not in rows]
             if missing:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Kauf ist nicht mehr offen: " + ", ".join(missing))
+            if any(self._unknown_quantity_delivered(connection, row) for row in rows.values()):
+                raise ApplicationError(ErrorCode.VALIDATION_ERROR,
+                                       "Die Stücke eines Kaufs sind bereits als Einlieferung gebucht; ein Nachtrag würde sie doppelt zählen.")
             new_revision = self._bump_metadata_revision(connection)
             now = datetime.now().astimezone().isoformat()
             touched = set()

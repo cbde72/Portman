@@ -11,6 +11,7 @@
     Die Stückzahl gilt als <strong>unbekannt</strong>, nicht als 0: Der nächste Report zeigt deshalb „unbekannt“ statt einer Abweichung.
     Der Vorschlag ist die Bestandsdifferenz zweier Reports abzüglich bekannter Stückbewegungen und erscheint nur, wenn genau dieser eine Kauf dazwischen offen ist.
     Gebucht wird erst nach Ihrer Bestätigung; die Kostenbasis bleibt ohne Abrechnung unbekannt.</small></p>
+  {% if listing is not none and listing.delivered_event_ids %}<p class="muted" id="unknown-quantities-delivered"><small>{{ listing.delivered_event_ids|length }} {% if listing.delivered_event_ids|length == 1 %}weiterer Kauf ist{% else %}weitere Käufe sind{% endif %} hier nicht aufgeführt, weil die Stücke schon als Einlieferung gebucht sind.</small></p>{% endif %}
   {% if listing is not none and not rows %}
     <div class="empty-state" id="unknown-quantities-empty"><p>Keine Käufe ohne Stückzahl.</p></div>
   {% elif listing is not none %}

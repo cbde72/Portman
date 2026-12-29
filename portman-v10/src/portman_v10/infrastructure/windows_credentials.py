@@ -35,6 +35,8 @@ class WindowsBankCredentialStore:
         "baader": ("PortmanV10/Onlinebanking/Baader", ("username", "pin", "product_id")),
         "renault": ("PortmanV10/Onlinebanking/Renault", ("username", "pin", "product_id")),
         "comdirect": ("PortmanV10/Onlinebanking/comdirect", ("username", "pin", "client_id", "client_secret")),
+        "milesandmore": ("PortmanV10/Onlinebanking/MilesAndMore", ("username", "pin", "product_id", "tan_medium")),
+        "fnz": ("PortmanV10/Onlinebanking/FNZ", ("username", "pin")),
     }
     _ERROR_NOT_FOUND = 1168
     _CRED_TYPE_GENERIC = 1
@@ -91,7 +93,9 @@ class WindowsBankCredentialStore:
         if not directory or not Path(directory).is_dir():
             raise CredentialStoreError('Bitte das vorhandene V09-Banking-Verzeichnis angeben.')
         _,fields = self._provider(provider)
-        bank = {'ing':'ING','baader':'Baader','comdirect':'comdirect','renault':'Renault'}[provider]
+        bank = {'ing':'ING','baader':'Baader','comdirect':'comdirect','renault':'Renault'}.get(provider)
+        if bank is None:
+            return {}  # diese Bank gab es in V09 nicht
         scope = sha256(str(Path(directory).resolve()).casefold().encode('utf-8')).hexdigest()[:24]
         old_fields = tuple('user' if field=='username' else field for field in fields)
         values = self._load_target('Portman/'+bank+'/'+scope,old_fields)

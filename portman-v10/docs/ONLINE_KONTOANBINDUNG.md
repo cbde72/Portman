@@ -7,8 +7,8 @@ Die neue Oberfläche liegt unter `/neu/onlineabruf`.
 
 1. V10-Webserver nach dem Update neu starten: `./start_v10_web.ps1` im
    V10-Verzeichnis. Ein eigenes Testprofil verwenden, bevor echte Daten übernommen werden.
-2. Unter „Onlineabruf“ ING, Baader / ZERO, comdirect oder Renault Bank direkt
-   auswählen. FinTS benötigt Zugangsnummer, PIN und Produkt-ID; comdirect
+2. Unter „Onlineabruf“ ING, Baader / ZERO, comdirect, Renault Bank direkt,
+   Miles & More oder FNZ Bank auswählen. FinTS benötigt Zugangsnummer, PIN und Produkt-ID; comdirect
    zusätzlich seine API-Clientdaten. Zugangsdaten lassen sich für das aktuelle
    V10-Profil im Windows-Anmeldeinformationsspeicher speichern.
 3. Abrufen; das Startdatum wählt V10 je Konto, ein eigener Zeitraum ist möglich. Ohne Startdatum wird keine Umsatzhistorie
@@ -76,6 +76,36 @@ Profilkopie geprüft: 18 von 18 vorhandenen relevanten Konto-/Depotkennungen ein
 Kontozuordnungen nach Workflow-Neustart wieder geladen. Nativer Windows-Anmeldedatenspeicher mit
 vier synthetischen, isolierten Testzugängen erfolgreich gespeichert und geladen; Testzugänge entfernt.
 Keine echten Zugangsdaten geändert.
+
+## Miles & More Kreditkarte (V10-457, 29.12.2026)
+
+Die Karte wird über FinTS der Deutschen Bank abgefragt (Segment `HKKKU`). Benötigt werden Zugangsnummer, PIN, Produkt-ID
+und der Gerätename der Bank-App, genau wie er dort steht. Freigegeben wird in der App, höchstens drei Minuten lang, bei
+Bedarf für Anmeldung und Umsätze getrennt.
+
+- Übernommen werden gebuchte Umsätze und der Saldo zum Vergleich; vorgemerkte Umsätze werden nur gezählt.
+- Die Bank hält 775 Tage vor; ein früherer Beginn wird darauf begrenzt.
+- Die Kartennummer verlässt den Bankadapter nur mit den letzten vier Ziffern. Danach wird das Portman-Konto erkannt, wenn
+  dort die Kartennummer als Kennung hinterlegt ist.
+- PDF-Abrechnungen bleiben führend. Eine Zahlung, die der Kartenausgleich schon vom Girokonto gebucht hat, wird übersprungen.
+- Zwei gleich hohe Umsätze eines Tages bleiben zur Prüfung offen.
+
+## FNZ Bank / finvesto (V10-458, 29.12.2026)
+
+Die FNZ Bank bietet weder FinTS noch eine veröffentlichte Schnittstelle. Portman nutzt die Leseabfragen des Kundenportals
+`portal.fnz.de`. **Das kann gegen die Nutzungsbedingungen der Bank verstoßen; ob der Abruf genutzt wird, entscheidet der
+Nutzer.** Ändert die Bank ihr Portal, bricht der Abruf mit einer Meldung ab.
+
+- Zugang: Zugangsnummer und PIN des Portals, keine Produkt-ID. Die Anmeldung wird einmal gesendet und in der
+  FNZsecure-App freigegeben (höchstens drei Minuten). Alle Anfragen gehen nur an `https://portal.fnz.de`; Sitzung und
+  Cookies werden nicht gespeichert.
+- Fondsdepots: Stückzahl und Wert je ISIN zum Abruftag. Die Summe muss zum Depotwert der Übersicht passen, sonst wird
+  nichts übernommen. Einstandswerte liefert das Portal nicht.
+- Konten: gebuchte Umsätze und Saldo; offene Aufträge werden nur gezählt.
+- Käufe, Verkäufe und Wiederanlagen übernimmt der Abruf nicht aus der Umsatzliste. Dafür „PDF-Belege aus dem FNZ-Postkorb
+  abrufen“ wählen (Belege des Zeitraums, höchstens 100 je Abruf) und beim Übernehmen die PDF-Dateien einschließen; sie
+  laufen durch den vorhandenen FNZ-Parser. Ohne Startdatum werden keine Belege geladen.
+- Vermögensverwaltung, Aktien- und Edelmetalldepots werden nur gemeldet.
 
 ## Startdatum je Konto und Saldoabgleich (24.12.2026)
 

@@ -9,7 +9,7 @@ import re
 from uuid import uuid4
 
 from portman_v10.application.contracts import ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ImportStart
-from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
+from portman_v10.application.online_banking import IDENTIFIER_CONTEXTS, PROVIDERS, OnlineBankingError, credential_fields
 from .file_credentials import FileBankCredentialStore
 from .online_jobs import DEFAULT_HISTORY_DAYS, OnlineBankingJobs, source_key
 from .windows_credentials import WindowsBankCredentialStore, CredentialStoreError
@@ -69,10 +69,10 @@ class OnlineServiceMixin:
     def _resolve_online_credentials(self, provider, values, store):
         if provider not in PROVIDERS:
             raise OnlineBankingError("Bitte eine einzelne Bank auswählen.")
-        fields = ("username", "pin", "client_id", "client_secret") if provider == "comdirect" else ("username", "pin", "product_id")
+        fields = credential_fields(provider)
         prefix = "comdirect_" if provider == "comdirect" else "fints_"
         entered = {key: values.get(prefix + key if key in {"username", "pin"} else key, "") for key in fields}
-        entered = {key: value.strip() if key in {"username", "product_id", "client_id"} else value
+        entered = {key: value.strip() if key in {"username", "product_id", "client_id", "tan_medium"} else value
                    for key, value in entered.items() if isinstance(value, str) and value.strip()}
         # Vollständig eingegebene Zugangsdaten funktionieren auch bei einem beschädigten alten Eintrag.
         stored = store.load(provider) if store.available and len(entered) != len(fields) else {}
@@ -86,7 +86,7 @@ class OnlineServiceMixin:
 
     def online_credential_metadata(self, provider):
         values = self._stored_online_credentials(provider)
-        return {key: values[key] for key in ("username", "product_id", "client_id") if key in values} | {
+        return {key: values[key] for key in ("username", "product_id", "client_id", "tan_medium") if key in values} | {
             "stored": bool(values), "pin_saved": bool(values.get("pin")), "secret_saved": bool(values.get("client_secret"))}
 
     def save_online_credentials(self, provider, values):
@@ -122,9 +122,8 @@ class OnlineServiceMixin:
                     with self._lock:
                         if bank != provider or self._online_credential_versions.get(bank, 0) != version:
                             return
-                        fields = ("username", "pin", "client_id", "client_secret") if bank == "comdirect" else ("username", "pin", "product_id")
                         try:
-                            store.save(bank, {key: credentials[key] for key in fields})
+                            store.save(bank, {key: credentials[key] for key in credential_fields(bank)})
                             self._online_credential_versions[bank] = version + 1
                         except CredentialStoreError:
                             raise OnlineBankingError("Abruf erfolgreich, aber Zugangsdaten konnten nicht gespeichert werden.") from None
@@ -141,7 +140,7 @@ class OnlineServiceMixin:
 
     @staticmethod
     def _normalized_number(value):
-        return re.sub(r"[\s-]+", "", str(value or "")).upper()
+        return re.sub(r"[\s./-]+", "", str(value or "")).upper()
 
     def _online_accounts(self):
         accounts, cursor = {}, None
@@ -224,6 +223,19 @@ class OnlineServiceMixin:
                 f"V10 {check['portman']}, Differenz {check['difference']}. {check['message']}"
                 for check in checks if check["state"] == "different"]
 
+    @staticmethod
+    def _online_number_kind(source):
+        if source["provider"] == "milesandmore":
+            return "card_number"
+        return "depot_number" if source.get("kind") == "position" else "account_number"
+
+    def _online_known_numbers(self, source, account):
+        """Hinterlegte Nummern dieser Bank; bei Karten nur die letzten vier Ziffern, mehr gibt der Abruf nicht weiter."""
+        context, kind = IDENTIFIER_CONTEXTS.get(source["provider"], ""), self._online_number_kind(source)
+        numbers = {self._normalized_number(identifier.value) for identifier in account.identifiers
+                   if identifier.identifier_type.casefold() == kind and identifier.context.casefold() == context}
+        return {number[-4:] for number in numbers} if kind == "card_number" else numbers
+
     def _online_target_compatible(self, source, account):
         if source.get("identity_conflict") or not account or (source.get("kind") and account.kind != source["kind"]):
             return False
@@ -239,11 +251,10 @@ class OnlineServiceMixin:
         number = self._normalized_number(source.get("number"))
         if number:
             number += self._normalized_number(source.get("subaccount"))
-            context = {"ing": "ing", "baader": "baader bank", "comdirect": "comdirect",
-                       "renault": "renault bank direkt"}.get(source["provider"], "")
-            kind = "depot_number" if account.kind == "position" else "account_number"
-            known_numbers = {self._normalized_number(identifier.value) for identifier in account.identifiers
-                             if identifier.identifier_type.casefold() == kind and identifier.context.casefold() == context}
+            known_numbers = self._online_known_numbers(source, account)
+            if source["provider"] == "fnz" and any(min(len(known), len(number)) > 6 and (known.startswith(number) or number.startswith(known))
+                                                   for known in known_numbers):
+                return True  # Portal und Belege nennen die Nummer mit oder ohne Unterdepot; automatisch zählt nur Gleichheit
             if known_numbers and number not in known_numbers:
                 return False
         return True
@@ -262,12 +273,9 @@ class OnlineServiceMixin:
         if not number or source.get("kind") not in {"position", "cash"}:
             return [], ""
         number += subaccount
-        context = {"ing": "ing", "baader": "baader bank", "comdirect": "comdirect", "renault": "renault bank direkt"}.get(source["provider"], "")
-        kind = "depot_number" if source["kind"] == "position" else "account_number"
-        matches = [account.account_id for account in compatible
-                   if any(identifier.identifier_type.casefold() == kind and identifier.context.casefold() == context
-                          and self._normalized_number(identifier.value) == number for identifier in account.identifiers)]
-        return matches, "Depotnummer" if kind == "depot_number" else "Kontonummer"
+        matches = [account.account_id for account in compatible if number in self._online_known_numbers(source, account)]
+        return matches, {"depot_number": "Depotnummer", "card_number": "der letzten vier Ziffern der Kartennummer"}.get(
+            self._online_number_kind(source), "Kontonummer")
 
     def online_status(self, owner, identity, *, page=1, query=""):
         status = self._online_runtime()[0].status(owner, identity, page=page, query=query)

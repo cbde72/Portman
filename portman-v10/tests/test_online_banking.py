@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from portman_v10.application.contracts import AccountInput, CommitImport, ConflictDecision, DocumentUpload, ExecuteRollback, ImportDocumentResult, ImportStart, OpeningBalanceInput, RollbackSelection, Search
 from portman_v10.domain.values import ExactValue
-from portman_v10.application.online_banking import OnlineBankingError
+from portman_v10.application.online_banking import PROVIDERS, OnlineBankingError
 from portman_v10.infrastructure.online_jobs import OnlineBankingJobs, source_key
 from portman_v10.infrastructure.online_banking_models import Balance, ImportBatch, BankTransaction, Snapshot, Position, BankDocument
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -713,8 +713,8 @@ class ImportTests(unittest.TestCase):
         target.has.side_effect=lambda provider:provider=='ing'
         target.load_v09.return_value={'username':'synthetic-u','pin':'synthetic-p','product_id':'synthetic-id'}
         self.workflow._online_credentials=target
-        self.assertEqual(self.workflow.migrate_online_credentials('synthetic-v09-directory'),3)
-        self.assertEqual({call.args[0] for call in target.save.call_args_list},{'baader','comdirect','renault'})
+        self.assertEqual(self.workflow.migrate_online_credentials('synthetic-v09-directory'),len(PROVIDERS)-1)
+        self.assertEqual({call.args[0] for call in target.save.call_args_list},set(PROVIDERS)-{'ing'})
 
     def test_conflicting_online_amount_never_replaces_existing_pdf(self):
         from portman_v10.application.contracts import ApplicationError

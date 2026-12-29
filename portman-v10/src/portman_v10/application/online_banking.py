@@ -1,7 +1,18 @@
 """Anwendungsschnittstelle der Online-Kontoanbindung."""
 from typing import Protocol
 import re
-PROVIDERS = {'ing':'ING', 'baader':'Baader / ZERO', 'comdirect':'comdirect', 'renault':'Renault Bank direkt'}
+PROVIDERS = {'ing':'ING', 'baader':'Baader / ZERO', 'comdirect':'comdirect', 'renault':'Renault Bank direkt', 'milesandmore':'Miles & More', 'fnz':'FNZ Bank'}
+# Bankkontext der Konto-/Depotkennungen im Kontenstamm
+IDENTIFIER_CONTEXTS = {'ing':'ing', 'baader':'baader bank', 'comdirect':'comdirect', 'renault':'renault bank direkt', 'milesandmore':'miles & more',
+                       'fnz':'fnz bank'}
+
+
+def credential_fields(provider) -> tuple[str, ...]:
+    if provider == 'comdirect':
+        return ('username', 'pin', 'client_id', 'client_secret')
+    if provider == 'fnz':
+        return ('username', 'pin')
+    return ('username', 'pin', 'product_id') + (('tan_medium',) if provider == 'milesandmore' else ())
 
 
 def online_bank_reference(value) -> str:

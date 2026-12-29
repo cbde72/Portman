@@ -35,14 +35,17 @@
         <h2 id="online-step-bank">1. Bank und Zugang</h2>
         <div class="online-field"><label for="online-provider">Bank</label>
         <select id="online-provider" name="provider" required>
-          {% for value, label in [("ing", "ING"), ("baader", "Baader / finanzen.net ZERO"), ("comdirect", "comdirect"), ("renault", "Renault Bank direkt"), ("all", "Alle gespeicherten Banken synchronisieren")] %}<option value="{{ value }}"{% if selected_provider == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          {% for value, label in [("ing", "ING"), ("baader", "Baader / finanzen.net ZERO"), ("comdirect", "comdirect"), ("renault", "Renault Bank direkt"), ("milesandmore", "Miles & More Kreditkarte"), ("fnz", "FNZ Bank / finvesto"), ("all", "Alle gespeicherten Banken synchronisieren")] %}<option value="{{ value }}"{% if selected_provider == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
         </select></div>
         <p id="online-credential-hint" class="credential-status" role="status"></p>
         <details id="online-credentials" open><summary>Zugangsdaten ansehen oder ändern</summary>
           <div class="online-fints-fields">
             <div class="online-field"><label for="online-user">Benutzername / Zugangsnummer</label><input id="online-user" name="fints_username" autocomplete="off"></div>
             <div class="online-field"><label for="online-pin">PIN / Passwort</label><input id="online-pin" type="password" name="fints_pin" autocomplete="new-password"></div>
-            <div class="online-field"><label for="online-product">FinTS-Produkt-ID</label><input id="online-product" name="product_id" autocomplete="off" placeholder="Registrierte Produkt-ID"></div>
+            <div class="online-field online-product-field"><label for="online-product">FinTS-Produkt-ID</label><input id="online-product" name="product_id" autocomplete="off" placeholder="Registrierte Produkt-ID"></div>
+            <div class="online-field online-card-field" hidden><label for="online-tan-medium">Gerätename der Bank-App</label><input id="online-tan-medium" name="tan_medium" autocomplete="off" maxlength="32"></div>
+            <p class="form-help online-card-field" hidden>Anmeldung mit der Deutsche-Bank-ID und dem Passwort der Kartenanmeldung. Der Gerätename steht in der Sicherheits-App der Bank und muss genau übereinstimmen. Freigegeben wird in der App, nicht per TAN.</p>
+            <p class="form-help online-fnz-help" hidden>Zugangsnummer und PIN des Kundenportals portal.fnz.de. Freigegeben wird in der FNZsecure-App. Die FNZ Bank bietet keine offizielle Schnittstelle: Portman liest die Daten über das Kundenportal. Das kann gegen die Nutzungsbedingungen der Bank verstoßen, und nach Änderungen am Portal kann der Abruf ausfallen.</p>
           </div>
           <div class="online-comdirect-fields">
             <div class="online-field"><label for="online-cd-user">Zugangsnummer</label><input id="online-cd-user" name="comdirect_username" autocomplete="off"></div>
@@ -74,11 +77,11 @@
           <div class="online-field"><label for="online-to">Umsätze bis</label><input id="online-to" type="date" name="history_end" value="{{ today }}"></div>
           <p class="form-help">Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
         </div>
-        <label class="form-check" id="online-documents-option"><input type="checkbox" name="fetch_documents" value="1"> <span>Verfügbare ING-PDF-Kontoauszüge abrufen <small class="muted">(kein vollständiger Postfachabruf)</small></span></label>
+        <label class="form-check" id="online-documents-option"><input type="checkbox" name="fetch_documents" value="1"> <span><span id="online-documents-label">Verfügbare ING-PDF-Kontoauszüge abrufen</span> <small class="muted" id="online-documents-note">(kein vollständiger Postfachabruf)</small></span></label>
       </div>
       </div>
       <div class="form-actions online-submit"><button id="online-start" type="submit"{% if initial_status and initial_status.state == 'running' %} disabled{% endif %}>Online abfragen</button>
-        <span class="muted">Für eine TAN-Freigabe bleibt der Abruf höchstens drei Minuten offen.</span></div>
+        <span class="muted">Für eine Freigabe per TAN oder App bleibt der Abruf höchstens drei Minuten offen.</span></div>
     </form>
   </div>
   <div id="online-results">
@@ -120,7 +123,7 @@
   const deleteButton = document.getElementById('online-delete-credentials');
   const credentialMessage = document.getElementById('online-credential-message');
   const credentialFields = {
-    fints: {username:'online-user', pin:'online-pin', product_id:'online-product'},
+    fints: {username:'online-user', pin:'online-pin', product_id:'online-product', tan_medium:'online-tan-medium'},
     comdirect: {username:'online-cd-user', pin:'online-cd-pin', client_id:'online-client-id', client_secret:'online-client-secret'}
   };
   const secretIds = ['online-pin','online-cd-pin','online-client-secret'];
@@ -157,11 +160,16 @@
     resetFields();
     const isDirect = provider.value === 'comdirect', all = provider.value === 'all';
     direct.hidden = !isDirect; fints.hidden = isDirect || all;
+    const card = provider.value === 'milesandmore', fnz = provider.value === 'fnz';
+    fints.querySelector('.online-product-field').hidden = fnz; fints.querySelector('.online-fnz-help').hidden = !fnz;
+    for (const field of fints.querySelectorAll('.online-card-field')) field.hidden = !card;
     credentialDetails.open = !saved[provider.value];
     for (const input of direct.querySelectorAll('input')) input.disabled = !isDirect;
-    for (const input of fints.querySelectorAll('input')) input.disabled = isDirect || all;
+    for (const input of fints.querySelectorAll('input')) input.disabled = isDirect || all || (input.id === 'online-tan-medium' && !card) || (input.id === 'online-product' && fnz);
     const documents = document.querySelector('[name="fetch_documents"]');
-    documents.disabled = !all && provider.value !== 'ing';
+    documents.disabled = !all && provider.value !== 'ing' && !fnz;
+    document.getElementById('online-documents-label').textContent = fnz ? 'PDF-Belege aus dem FNZ-Postkorb abrufen' : all ? 'PDF-Belege der ING und der FNZ Bank abrufen' : 'Verfügbare ING-PDF-Kontoauszüge abrufen';
+    document.getElementById('online-documents-note').hidden = fnz || all;
     if (documents.disabled) documents.checked = false;
     document.getElementById('online-documents-option').hidden = documents.disabled;
     const remember = document.querySelector('[name="remember_credentials"]');

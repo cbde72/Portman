@@ -173,6 +173,19 @@ class OnlineWebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/neu/onlineabruf/credentials/save",base_url=BASE,headers=HEADERS,
             data={"provider":"ing"}).status_code,403)
 
+    def test_card_login_needs_the_device_name_and_offers_its_field(self):
+        token=self.token()
+        html=self.client.get('/neu/onlineabruf',base_url=BASE).get_data(as_text=True)
+        self.assertIn('<option value="milesandmore">Miles &amp; More Kreditkarte</option>',html)
+        self.assertIn('name="tan_medium"',html)
+        data=dict(_csrf_token=token,provider='milesandmore',fints_username='synthetic-user',fints_pin='synthetic-pin',product_id='synthetic-id')
+        url='/neu/onlineabruf/credentials/save'
+        self.assertEqual(self.client.post(url,base_url=BASE,headers=HEADERS,data=data).status_code,400)
+        saved=self.client.post(url,base_url=BASE,headers=HEADERS,data=dict(data,tan_medium='Testgerät'))
+        self.assertEqual(saved.status_code,200)
+        self.assertEqual(saved.get_json()['tan_medium'],'Testgerät')
+        self.assertNotIn('synthetic-pin',saved.get_data(as_text=True))
+
     def test_save_on_fetch_only_after_successful_bank_response(self):
         token=self.token()
         previous={"username":"test-user","pin":"old-pin","product_id":"test-product"}

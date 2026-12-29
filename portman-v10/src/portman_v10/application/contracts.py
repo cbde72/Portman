@@ -16,8 +16,8 @@ if TYPE_CHECKING:  # nur Typangabe; institution_totals importiert contracts
 
 # Für die Stichtagsübernahme eines Depotreports freigegebene Parserhandler (plugin_id, handler_id).
 # V10-161: ING-Jahresdepotauszug ab Parser 0.12.2 (belegte Vollständigkeit der Depotliste).
-ONLINE_REPORT_HANDLERS = frozenset(('online.'+bank,'holdings') for bank in ('ing','baader','comdirect','renault'))
-ONLINE_CASH_HANDLERS = frozenset(('online.'+bank,'transactions') for bank in ('ing','baader','comdirect','renault'))
+ONLINE_REPORT_HANDLERS = frozenset(('online.'+bank,'holdings') for bank in ('ing','baader','comdirect','renault','fnz'))
+ONLINE_CASH_HANDLERS = frozenset(('online.'+bank,'transactions') for bank in ('ing','baader','comdirect','renault','milesandmore','fnz'))
 REPORT_SNAPSHOT_HANDLERS = ONLINE_REPORT_HANDLERS | frozenset({
     ("comdirect.finanzreport", "finanzreport"),
     ("user.ing-wertpapiere", "jahresdepotauszug"),
@@ -1984,6 +1984,8 @@ class UnknownQuantityPurchase:
 class UnknownQuantityPurchases:
     data_revision: int
     items: tuple[UnknownQuantityPurchase, ...]
+    # V10-456: Käufe, deren Stücke bereits als Einlieferung gebucht sind; sie brauchen keinen Nachtrag.
+    delivered_event_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

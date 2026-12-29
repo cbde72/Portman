@@ -25,12 +25,12 @@ def _booking_id(payment_event_id: str) -> str:
     return BOOKING_PREFIX + sha256(payment_event_id.encode("utf-8")).hexdigest()[:32]
 
 
-def settlement_credit_targets(connection, item) -> list[dict]:
+def settlement_credit_targets(connection, item, handlers=CARD_HANDLERS) -> list[dict]:
     """V10-447: Vom Kartenausgleich gebuchte Gutschriften, die diese Zeile der Kartenabrechnung belegt.
 
     Der Ausgleich bucht am Zahltag des Girokontos, die Abrechnung nennt den Umsatztag der Karte bis CREDIT_DAYS später."""
     movements = [value for value in item.movements if value.movement_type == "cash"]
-    if (item.kind != "CASH_BOOKING" or (item.plugin_id, item.handler_id) not in CARD_HANDLERS or len(movements) != 1
+    if (item.kind != "CASH_BOOKING" or (item.plugin_id, item.handler_id) not in handlers or len(movements) != 1
             or not is_card_payment_text(item.purpose, item.original_text, item.counterparty)):
         return []
     value = movements[0]

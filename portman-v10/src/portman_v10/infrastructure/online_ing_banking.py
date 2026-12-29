@@ -66,6 +66,28 @@ def name_resolution_failed(error):
     return False
 
 
+def translate_error(bank, client, phase, error):
+    """Jeden Fehler eines Abrufs in eine Meldung ohne Bankantwort und Zugangsdaten übersetzen."""
+    from fints.exceptions import FinTSClientPINError, FinTSSCARequiredError, FinTSClientTemporaryAuthError
+    if isinstance(error, BankingError):
+        return error
+    if isinstance(error, FinTSClientPINError):
+        explanation = (f'{bank} hat die FinTS-Anmeldung oder Freigabe abgelehnt. '
+                       'Das belegt nicht, dass die PIN für das Kundenportal falsch ist. '
+                       if bank != 'ING' else f'{bank} hat die Zugangsdaten abgelehnt. ')
+        return BankingError(explanation + 'Es erfolgt kein automatischer Neuversuch. ' + safe_diagnostic(client, phase, error))
+    if isinstance(error, FinTSClientTemporaryAuthError):
+        return BankingError(f'{bank} meldet eine vorübergehende Zugangssperre. Bitte den Zugang im Kundenportal prüfen. '
+                            + safe_diagnostic(client, phase, error))
+    if isinstance(error, FinTSSCARequiredError):
+        return BankingError(f'{bank} verlangt eine zusätzliche Freigabe für FinTS. ' + safe_diagnostic(client, phase, error))
+    error = hidden_cause(error)
+    if isinstance(error, BankingError):
+        return error
+    return BankingError(f'{bank}-Abruf fehlgeschlagen. Es wurden keine Portfolio-Daten gespeichert. '
+                        + safe_diagnostic(client, phase, error))
+
+
 def reset_diagnostic(client):
     connection = getattr(client, 'connection', None)
     for field in ('response_codes', 'response_reasons'):
@@ -141,7 +163,7 @@ def parse_holdings(raw):
     return positions
 
 
-def create_client(user, pin, product_id, cancelled, *, endpoint=ENDPOINT, bank_code='50010517', bank='ING'):
+def create_client(user, pin, product_id, cancelled, *, endpoint=ENDPOINT, bank_code='50010517', bank='ING', customize=None):
     from fints.client import FinTS3PinTanClient
     from fints.message import FinTSInstituteMessage
     from fints.segments.depot import HKWPD5, HKWPD6
@@ -211,7 +233,7 @@ def create_client(user, pin, product_id, cancelled, *, endpoint=ENDPOINT, bank_c
                                               touchdown_point=touchdown),
                     self.parse_depot_responses, 'HIWPD')
 
-    client = Client(bank_code, user, pin, endpoint, product_id=product_id)
+    client = (customize(Client) if customize else Client)(bank_code, user, pin, endpoint, product_id=product_id)
     client.connection.session.close()
     client.connection = Connection(endpoint)
     return client
@@ -353,27 +375,8 @@ def fetch_ing(user, pin, product_id, *, source_root, cancelled=lambda: False,
         if not batches:
             raise BankingError(f'{bank} hat keine Konten mit freigegebenem Saldo- oder Depotabruf gemeldet. Bitte die FinTS-Freischaltung prüfen.')
         return batches
-    except BankingError:
-        raise
-    except FinTSClientPINError as error:
-        explanation = (f'{bank} hat die FinTS-Anmeldung oder Freigabe abgelehnt. '
-                       'Das belegt nicht, dass die PIN für das Kundenportal falsch ist. '
-                       if bank != 'ING' else f'{bank} hat die Zugangsdaten abgelehnt. ')
-        raise BankingError(explanation + 'Es erfolgt kein automatischer Neuversuch. '
-                           + safe_diagnostic(client, phase, error)) from None
-    except FinTSClientTemporaryAuthError as error:
-        raise BankingError(f'{bank} meldet eine vorübergehende Zugangssperre. '
-                           'Bitte den Zugang im Kundenportal prüfen. '
-                           + safe_diagnostic(client, phase, error)) from None
-    except FinTSSCARequiredError as error:
-        raise BankingError(f'{bank} verlangt eine zusätzliche Freigabe für FinTS. '
-                           + safe_diagnostic(client, phase, error)) from None
     except Exception as error:
-        error = hidden_cause(error)
-        if isinstance(error, BankingError):
-            raise error from None
-        raise BankingError(f'{bank}-Abruf fehlgeschlagen. Es wurden keine Portfolio-Daten gespeichert. '
-                           + safe_diagnostic(client, phase, error)) from None
+        raise translate_error(bank, client, phase, error) from None
     finally:
         if client is not None:
             client.pin = None
