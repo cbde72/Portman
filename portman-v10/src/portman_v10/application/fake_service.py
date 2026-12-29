@@ -2213,6 +2213,20 @@ class FakeService(OfflineOnlineService):
     def get_sale_effects(self, as_of, instrument_id, account_ids=()):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
 
+    def get_rebalancing_plan(self):
+        from portman_v10.application.rebalancing_simulation import RebalancingPlan
+
+        return RebalancingPlan()
+
+    def save_rebalancing_plan(self, value):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Rebalancing-Simulator ist in der Testanwendung nicht verfügbar.")
+
+    def simulate_rebalancing(self, plan, today):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Rebalancing-Simulator ist in der Testanwendung nicht verfügbar.")
+
+    def propose_rebalancing(self, plan, today, account_ids=()):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Der Rebalancing-Simulator ist in der Testanwendung nicht verfügbar.")
+
     def get_new_money_plan(self, as_of, amount, account_ids=()):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Der Ist-Stand ist in der Testanwendung nicht verfügbar.")
 

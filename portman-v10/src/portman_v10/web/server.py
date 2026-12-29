@@ -5300,7 +5300,7 @@ def create_app(
 
     ANALYSIS_TABS = (("ueberblick", "Überblick"), ("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("netto", "Kosten"), ("trades", "Trades"), ("steuern", "Steuern"),
-                     ("ziele", "Ist & Soll"), ("korrelation", "Korrelation"), ("vorschau", "Vorschau"))
+                     ("ziele", "Ist & Soll"), ("simulation", "Simulator"), ("korrelation", "Korrelation"), ("vorschau", "Vorschau"))
     # V10-426: Ist-Stand, Rebalancing und Zielschema sind der Reiter „Ist & Soll“; alte Adressen öffnen den passenden Abschnitt.
     FORMER_TABS = {"schema": "", "rebalancing": "#an-classes", "ist": "#an-check"}
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
@@ -6345,6 +6345,13 @@ def create_app(
                 data_revision = check_view["data_revision"]
             except ApplicationError as failure:
                 error = error or failure.message
+        plan_view = None
+        if tab == "simulation":
+            try:
+                plan_view = rebalancing_view(depots)
+                data_revision = plan_view["data_revision"]
+            except ApplicationError as failure:
+                error = error or failure.message
         include_sold = request.args.get("sold") == "1"
         if tab in {"vorschau", "steuern"}:
             try:
@@ -6640,7 +6647,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, sim=plan_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"), message_area=request.args.get("bereich", ""),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6716,6 +6723,9 @@ def create_app(
         kind_labels=KIND_LABELS, logo=lambda isin: url_for("instrument_logo", isin=normalize_isin(isin)) if normalize_isin(isin) else None,
         chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
                         "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+    from portman_v10.web.rebalancing import register_rebalancing
+    rebalancing_view = register_rebalancing(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
+                                            count=share_count, class_labels=ASSET_CLASS_LABELS)
     from portman_v10.web.target_scheme import register_target_scheme
     target_scheme_view = register_target_scheme(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                                 class_labels=ASSET_CLASS_LABELS)

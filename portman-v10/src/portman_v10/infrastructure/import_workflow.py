@@ -3024,6 +3024,31 @@ class ImportWorkflow(OnlineServiceMixin):
         class_amount = next(item.amount for item in report.classes if item.key == row.asset_class)
         return sale_effects(positions, simulate_sale, row.amount, class_amount, report.total, row.limit)
 
+    def get_rebalancing_plan(self):
+        """V10-452: gespeicherter Plan des Rebalancing-Simulators."""
+        from portman_v10.infrastructure.rebalancing_simulation import load_plan
+
+        return load_plan(self.store.path.parent)
+
+    def save_rebalancing_plan(self, value):
+        from portman_v10.infrastructure.rebalancing_simulation import save_plan
+
+        save_plan(self.store.path.parent, value)
+        self._setting_saved("Rebalancing-Plan")
+        return value
+
+    def simulate_rebalancing(self, plan, today):
+        """V10-452: Erlös, FIFO-Gewinn, Verlustverrechnung, Steuer, Gebühren und Netto je Auftrag; bucht nichts."""
+        from portman_v10.infrastructure.rebalancing_simulation import simulate
+
+        return simulate(self, plan, today)
+
+    def propose_rebalancing(self, plan, today, account_ids=()):
+        """V10-452: Verkäufe übergewichteter Bausteine mit möglichst geringer Steuer; speichert nichts."""
+        from portman_v10.infrastructure.rebalancing_simulation import propose
+
+        return propose(self, plan, today, tuple(account_ids))
+
     def get_new_money_plan(self, as_of, amount, account_ids=()):
         """V10-390: neues Geld nach den Zielgewichten auf die Anlageklassen verteilen, ohne Verkäufe."""
         from portman_v10.application.portfolio_check import distribute_new_money

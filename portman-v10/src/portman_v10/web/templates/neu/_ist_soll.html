@@ -1,7 +1,7 @@
 {# Reiter Ist & Soll (V10-426): führt Zielschema (V10-405), Rebalancing (V10-359) und Ist-Stand (V10-390) zusammen. #}
 {% macro message(area) %}{% if message_area == area %}{% if manual_error %}<p class="alert" role="alert" id="manual-error">Nicht übernommen: {{ manual_error }}</p>{% elif manual_ok %}<p class="chip" role="status" id="manual-ok">{{ manual_ok }}</p>{% endif %}{% endif %}{% endmacro %}
 <h2 class="section-title">Ist &amp; Soll</h2>
-<p class="section-sub">Dein Depot gegen deine eigenen Ziele und Regeln, {{ "ausgewähltes Depot" if selected_depot else "alle Depots" }}, Stand {{ as_of_text }}. Keine Anlageempfehlung.</p>
+<p class="section-sub">Dein Depot gegen deine eigenen Ziele und Regeln, {{ "ausgewähltes Depot" if selected_depot else "alle Depots" }}, Stand {{ as_of_text }}. Keine Anlageempfehlung. <a href="{{ url_for('neu_analysis_page', tab='simulation', depot=selected_depot or none) }}">Verkäufe mit Steuern und Gebühren simulieren</a></p>
 {% if schema and ist %}
 <dl class="kpis card" id="an-target-summary">
   <div class="kpi"><dt>Am weitesten unter Soll</dt><dd>{% if schema.under %}<a href="#an-building">{{ schema.under.label }}</a><span class="sub">{{ schema.under.difference }}</span>{% else %}–{% endif %}</dd></div>

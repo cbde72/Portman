@@ -1,6 +1,6 @@
 # Portman in Claude und ChatGPT nutzen (MCP-Server)
 
-Stand: 29. Dezember 2026. Mit Claude Code/Desktop über das Protokoll geprüft, aber noch nicht in den Programmen selbst eingerichtet. Der Weg zu ChatGPT folgt der OpenAI-Anleitung und ist nicht erprobt.
+Stand: 29. Dezember 2026. Mit Claude Code/Desktop über das Protokoll geprüft, aber noch nicht in den Programmen selbst eingerichtet. Der Weg zu ChatGPT über den Portman-Server läuft (Rückmeldung vom 29. Dezember 2026).
 
 ## Was er kann
 
@@ -85,7 +85,7 @@ Das Skript lädt das Tunnelprogramm in einer festen Version von OpenAI und verwe
 | `portman-chatgpt` | Tunnel-ID oder Schlüssel ändern |
 | `portman-chatgpt --aus` | trennt ChatGPT und löscht den Schlüssel vom Server |
 
-Stand der Prüfung: Der MCP-Server liest auf dem Portman-Server die Datenbank. Das Skript ist mit nachgestelltem Dienst getestet, die echte Verbindung zu OpenAI noch nicht.
+Stand der Prüfung: Der MCP-Server liest auf dem Portman-Server die Datenbank. Das Skript ist mit nachgestelltem Dienst getestet, die echte Verbindung zu ChatGPT samt X-Ray hat der Nutzer am 29. Dezember 2026 bestätigt.
 
 ## Grenzen
 

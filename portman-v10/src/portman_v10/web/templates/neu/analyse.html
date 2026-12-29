@@ -78,8 +78,8 @@
 {% block title %}Portfolioanalyse{% endblock %}
 {% block content %}
 <div class="analysis-view" id="analysis-view">
-  {# Filterleiste: Suche, Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). Der Überblick gilt für das ganze Vermögen, heute. #}
-  {% if tab != "ueberblick" %}
+  {# Filterleiste: Suche, Depotauswahl und Stichtag (GET, ohne JavaScript nutzbar). Überblick und Simulator gelten für das ganze Vermögen, heute. #}
+  {% if tab not in ("ueberblick", "simulation") %}
   <form method="get" action="{{ url_for('neu_analysis_page') }}" class="filterbar" id="an-filter">
     <input type="hidden" name="tab" value="{{ tab }}">
     {% if tab == "gewichtung" %}<input type="hidden" name="dim" value="{{ dim }}">{% endif %}
@@ -163,6 +163,7 @@
     <p class="note">Anteil = Kurswert ÷ Summe der bewerteten Kurswerte (Report, sonst Kurs-API bzw. letzte Abrechnung; berechnete Werte gekennzeichnet). {% if dim == "sektor" %}Sektoren berücksichtigen alle aufgelösten Positionen, fehlende Zuordnungen und nicht aufgelöste Depotanteile unter „Nicht zugeordnet“.{% elif dim == "branche" %}Branchengruppen nach GICS und kompatiblen öffentlichen Klassifikationen. Fehlende Zuordnungen und nicht aufgelöste Depotanteile erscheinen unter „Nicht zugeordnet“.{% elif dim == "region" %}Regionen nach UN-Geoschema (Japan separat, Zypern in Europa). Länder und Unternehmen werden nach ihrem wirtschaftlichen Risikoland bzw. vorliegenden Unternehmensländerangaben gruppiert. Alle Gewichte beziehen sich auf das gesamte bewertete Depot. Fehlende Angaben erscheinen unter „Nicht zugeordnet“.{% elif dim == "land" %}Die Grafik zeigt die 25 größten Länder, sonstige Länder und nicht zugeordnete Anteile separat. Die Liste enthält sämtliche Länder und ihre Unternehmen mit Anteilen am gesamten bewerteten Depot.{% elif dim == "groesse" %}Marktkapitalisierung in EUR zum letzten verfügbaren Datenstand bis zum gewählten Stichtag. Mega Cap ab 200 Mrd., Large Cap ab 10 Mrd., Mid Cap ab 2 Mrd., Small Cap ab 300 Mio., darunter Micro Cap. Fehlende Werte und nicht anwendbare Positionen erscheinen unter „Nicht zugeordnet“.{% else %}Die Grafik zeigt die 8 größten Gruppen, den Rest als „Sonstige“; die Liste zeigt alle.{% endif %}</p>
   {% elif tab == "ueberblick" %}{% include "neu/_ueberblick.html" %}
   {% elif tab == "ziele" %}{% include "neu/_ist_soll.html" %}
+  {% elif tab == "simulation" %}{% include "neu/_rebalancing.html" %}
   {% elif tab == "korrelation" %}{% include "neu/_korrelation.html" %}{% if class_corr %}{% include "neu/_korrelation_klassen.html" %}{% endif %}
   {% elif tab == "netto" %}{% include "neu/_netto.html" %}
   {% elif tab == "wertpapiere" %}
