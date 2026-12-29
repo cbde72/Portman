@@ -2,6 +2,7 @@
 import re
 import unittest
 from io import BytesIO
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from html import unescape
@@ -74,6 +75,19 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual((row.price, row.value), (R(110), R(220)))
         self.assertEqual(row.developments[12].ratio, R(1, 10))
         self.assertIsNone(row.developments[120].ratio, "ohne Kurs von damals unbekannt, nicht null")
+
+    def test_price_and_adjusted_value_stand_below_each_other(self):
+        closes = [(date(2025, 12, 1), Decimal(100)), (date(2026, 12, 1), Decimal(110))]
+        paid = watch_row(WatchItem(ISIN, "x", TODAY), date(2026, 12, 1), closes, [(closes[0][0], Decimal(88)), closes[1]])
+        self.assertEqual((paid.price_only[12].ratio, paid.developments[12].ratio, paid.distributing), (R(1, 10), R(1, 4), True))
+        late = watch_row(WatchItem(ISIN, "x", TODAY), date(2026, 12, 2), [*closes, (date(2026, 12, 2), Decimal(121))], closes)
+        self.assertEqual((late.price, late.price_only[12].ratio, late.developments[12].ratio, late.distributing), (R(121), R(1, 10), R(1, 10), False),
+                         "ohne bereinigten Kurs zum letzten Tag enden beide Werte am Tag davor")
+        self.workflow.save_watch_item(WatchItem(ISIN, "Beispiel", TODAY))
+        with patch("portman_v10.infrastructure.watchlist.watch_row", side_effect=lambda item, *_rest: replace(paid, item=item)):
+            html = re.sub(r"<[^>]+>", "", self.get("/neu/analyse?tab=watchlist"))
+        self.assertIn("ausschüttend", html)
+        self.assertRegex(html, r"\+10,0\s%inkl\. \+25,0\s%")
 
     def test_storage_keeps_entry_date_and_rejects_bad_values(self):
         save_item(self.folder, WatchItem(ISIN, "Alt", date(2026, 1, 2), R(1, 3)))
