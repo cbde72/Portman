@@ -1258,6 +1258,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     continue
                 funds.append({"isin": fund_isin, "name": item.get("name") or names.get(fund_isin) or fund_isin, "as_of": snapshot.get("as_of"), "provider": snapshot.get("provider"), "rows": rows})
 
+            # Beschreibende Angaben gelten vom ersten Fonds, der sie nennt. DWS teilt Länder und Sektoren anders ein und kommt deshalb zuletzt.
+            funds.sort(key=lambda fund: str(fund["provider"]).startswith("DWS"))
             allocation_values: dict[str, float] = {}
             supplied_allocations = params.get("allocation", [])
             if supplied_allocations:
@@ -1311,6 +1313,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
 
                 for key, position in fund_positions.items():
                     entry = grouped.setdefault(key, {"isin": position["isin"], "name": position["name"], "ticker": position["ticker"], "asset_class": position["asset_class"], "sector": position["sector"], "country": position["country"], "currency": position["currency"], "total_weight_pct": 0.0, "weight_complete": True, "fund_count": 0, "funds": []})
+                    for field in ("ticker", "asset_class", "sector", "country", "currency"):
+                        entry[field] = entry[field] or position[field]
                     if position["weight_known"]:
                         contribution = position["holding_weight_pct"] * allocations[fund["isin"]] / 100.0
                         entry["total_weight_pct"] += contribution

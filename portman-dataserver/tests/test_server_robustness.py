@@ -243,6 +243,15 @@ class DepotTests(unittest.TestCase):
         for payload in ({}, [], {"rows": []}, {"rows": DEPOT, "allocation": "x"}, {"rows": DEPOT, "allocation": ["ohne"]}, {"rows": DEPOT, "as_of": "x"}):
             self.assertEqual(self.call("/holdings/combined", payload)[0], 400, payload)
 
+    def test_country_comes_from_another_issuer_before_dws(self):
+        funds = {isin: {"snapshots": [{"as_of": "2026-12-01", "format": "csv", "filename": "a.csv", "provider": provider}]}
+                 for isin, provider in (("A", "DWS / Xtrackers"), ("B", "Invesco"), ("C", "Amundi"))}
+        (self.data / "etf_holdings.json").write_text(json.dumps({"data": funds}), encoding="utf-8")
+        held = {"A": {"Country": "Netherlands", "Sector": "Industrials"}, "B": {}, "C": {"Country": "France"}}
+        with patch.object(server, "_read_holdings_file", lambda isin, _snapshot: ([], [{"isin": SHARE, "name": "Firma", "weight": "100", **held[isin]}])):
+            row = self.call("/holdings/combined")[1]["rows"][0]
+        self.assertEqual((row["country"], row["sector"], row["fund_count"]), ("France", "Industrials", 3))
+
     def test_check_normalizes_without_storing(self):
         code, result = self.call("/depotstand/pruefen", {"rows": [{"ISIN": SHARE, "Stückzahl": "1.000,5", "Kurs": "2"}]})
         self.assertEqual((code, result["rows"][0]["market_value"]), (200, 2001.0))
