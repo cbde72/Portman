@@ -8,7 +8,7 @@ from uuid import uuid4
 from portman_v10.application.contracts import LossPotActivity
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.infrastructure.ing_loss_offset_addendum import ADDENDUM, advance_components_from_addenda, record_ing_addendum
-from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR, distinct_notices, later_reversals
+from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR, distinct_notices, holders, later_reversals
 
 _KINDS = ("SELL", "REDEMPTION", "INTEREST", "DIVIDEND", "DISTRIBUTION", "INCOME", "ADVANCE_TAX")
 ITEMIZED_TAX_BASES = "itemized_tax_bases"
@@ -179,7 +179,7 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
                 continue
             basis = _basis((value.currency, value.amount.text if value.amount else None) for value in entry.components
                            if value.subtype == "assessment_basis") if entry.counted else None
-            result.append(LossPotActivity(entry.accrual_date, entry.notice_kind, (entry.depot_account_id,) if entry.depot_account_id else (),
+            result.append(LossPotActivity(entry.accrual_date, entry.notice_kind, (entry.depot_account_id,) if entry.depot_account_id else holders(connection, entry.instrument_id),
                                           (entry.instrument_id,), (entry.document_id,) if entry.document_id else (), basis))
         for notice in distinct_notices(connection.execute(
             "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,created_at,notice_id", (year,),
@@ -187,7 +187,7 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
             components = advance_components_from_addenda(connection, notice["notice_id"], json.loads(notice["components_json"]))
             basis = _basis((row.get("currency"), row.get("amount")) for row in components if row.get("kind") == "assessment_basis")
             day = date.fromisoformat(notice["accrual_date"]) if notice["accrual_date"] else None
-            result.append(LossPotActivity(day, "ADVANCE", (notice["depot_account_id"],) if notice["depot_account_id"] else (),
+            result.append(LossPotActivity(day, "ADVANCE", (notice["depot_account_id"],) if notice["depot_account_id"] else holders(connection, notice["instrument_id"]),
                                           (notice["instrument_id"],), (notice["document_id"],) if notice["document_id"] else (), basis))
         for row in connection.execute(
             # 19.12.2026 (Ladezeit /neu/analyse?tab=steuern): Die Belegstellen schreibt nur record_itemized_tax_bases als

@@ -6812,7 +6812,7 @@ class SQLiteStore:
                     "WHERE s.tax_year=?" + state_clause + " ORDER BY s.as_of,s.created_at,s.state_id", state_params):
                 known = latest_states.get(row["tax_account_id"], ())
                 latest_states[row["tax_account_id"]] = [*known, row] if known and known[0]["as_of"] == row["as_of"] else [row]
-            latest_states = {key: last_state(rows, self._state_key("before"), self._state_key("after")) for key, rows in latest_states.items()}
+            latest_states = {key: last_state(rows, (self._state_key("before"), self._state_key("after"))) for key, rows in latest_states.items()}
             checks, checked = self._tax_state_checks(connection, tax_year, account_ids)
             pot_checks, pot_checked = self._foreign_tax_pot_checks(connection, tax_year, account_ids)
             checks += pot_checks
@@ -6846,7 +6846,7 @@ class SQLiteStore:
         from collections import Counter
 
         from portman_v10.application.contracts import TaxStateGap
-        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR
+        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR, later_reversals
 
         marks = ",".join("?" for _ in account_ids)
         rows = connection.execute(
@@ -6884,6 +6884,12 @@ class SQLiteStore:
             "tax_year_states s ON s.document_id=d.document_id WHERE d.event_id=e.event_id) "
             "AND NOT " + REVERSED_IN_SAME_YEAR,
             (f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31", *account_ids))), Decimal(0))
+        for link in later_reversals(connection, tax_year):   # im Stornojahr negativ, wie in der Jahressumme
+            unlinked -= sum((Decimal(row[0]) for row in connection.execute(
+                "SELECT c.amount_decimal FROM event_components c WHERE c.event_id=? AND c.component_type='other' "
+                "AND c.component_subtype='assessment_basis' AND c.amount_decimal IS NOT NULL AND EXISTS (SELECT 1 FROM positions p WHERE "
+                "p.event_id=c.event_id AND p.account_id IN (" + marks + ")) AND NOT EXISTS (SELECT 1 FROM tax_year_states s "
+                "WHERE s.document_id=?)", (link["event_id"], *account_ids, link["document_id"]))), Decimal(0))
         gap_days = sorted(item[0] for item in chain if open_befores[item[1]] and item[0])
         gaps = sum(open_befores.values())
         return tuple(TaxStateGap(key, RationalAmount.from_decimal(str(final[index])),
@@ -6896,14 +6902,15 @@ class SQLiteStore:
     def _income_coverage(connection, tax_year: int, account_ids):
         """Jahressummen-Abgleich (19.12.2026): Ertrags- und Verkaufsbuchungen des Jahres ganz ohne Steuerangaben (zählen in
         keiner Steuersumme) und erste Buchung des Steuerbezugs überhaupt (davor erfasst Portman nichts)."""
-        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY
+        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR
 
         marks = ",".join("?" for _ in account_ids)
         untaxed = connection.execute(
             "SELECT COUNT(DISTINCT e.event_id) FROM events e JOIN positions p ON p.event_id=e.event_id AND p.account_id IN (" + marks + ") "
             "WHERE e.kind IN ('DIVIDEND','INTEREST','REDEMPTION','SELL') AND " + EVENT_TAX_DAY + " BETWEEN ? AND ? "
             "AND NOT EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other')) "
-            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id OR r.cash_event_id=e.event_id)",
+            "AND NOT " + REVERSED_IN_SAME_YEAR
+            + " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.cash_event_id=e.event_id)",
             (*account_ids, f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31")).fetchone()[0]
         first = connection.execute(
             "SELECT MIN(COALESCE(e.value_date,e.booking_date)) FROM events e WHERE EXISTS (SELECT 1 FROM positions p "
@@ -7106,10 +7113,10 @@ class SQLiteStore:
 
     @staticmethod
     def _reversed_component(value):
+        if value.subtype == "exemption_order_used":     # auch wenn der Verbrauch des Originals unbekannt ist
+            return replace(value, amount=ExactValue("0"), currency="EUR", derived=True)
         if value.subtype in _TAX_RATE_KINDS or value.amount is None:
             return value
-        if value.subtype == "exemption_order_used":
-            return replace(value, amount=ExactValue("0"), derived=True)
         return replace(value, amount=ExactValue(canonical_decimal(format(-Decimal(value.amount.text), "f"))), derived=True)
 
     def _derive_domestic_and_fund_bases(self, connection, row, components):
@@ -7396,12 +7403,12 @@ class SQLiteStore:
                     ("other_balance", "Verrechnungssaldo sonstige"), ("stock_balance", "Verrechnungssaldo Aktien"))
 
     @staticmethod
-    def _state_key(side):
+    def _state_key(side, names=None):
         """Vergleichswert eines Jahresstands „vor“ (before) oder „nach“ (after) der Mitteilung."""
         def key(row):
             values = json.loads(row["values_json"])
             return tuple(canonical_decimal(values[f"{name}_{side}"]) if values.get(f"{name}_{side}") is not None else None
-                         for name, _label in SQLiteStore._STATE_CHAIN)
+                         for name in names or [name for name, _label in SQLiteStore._STATE_CHAIN])
         return key
 
     @staticmethod
@@ -9335,10 +9342,9 @@ class SQLiteStore:
                 # Der jüngste Tag, an dem die Bank die Freistellung nennt; Stände ohne diese Zeile sagen darüber nichts.
                 stated = [row for row in rows if json.loads(row["values_json"]).get("exemption_available_after") is not None]
                 if stated:
-                    same_day = [row for row in rows if row["as_of"] == stated[-1]["as_of"]]
-                    state = last_state(same_day, self._state_key("before"), self._state_key("after"))
-                    if state not in stated:
-                        state = stated[-1]
+                    state = last_state([row for row in stated if row["as_of"] == stated[-1]["as_of"]],
+                                       (self._state_key("before", ("exemption_available",)), self._state_key("after", ("exemption_available",))),
+                                       (self._state_key("before"), self._state_key("after")))
             bank_available = bank_as_of = bank_document = None
             if state is not None:
                 values = json.loads(state["values_json"])
@@ -9350,19 +9356,27 @@ class SQLiteStore:
             # Jahresständen (z. B. Steuerübersicht im Finanzreport, FNZ-Freistellungsgründe) – der jüngste Stand gilt.
             if account_ids:
                 marks = ",".join("?" for _ in account_ids)
+                remaining = []
                 for row in connection.execute(
                         "SELECT l.as_of,l.document_id,l.pots_json FROM loss_offset_statements l JOIN imports i ON i.import_id=l.import_id "
                         "AND i.status='committed' WHERE l.tax_year=? AND l.as_of<=? AND (l.account_id IN (" + marks + ") OR "
-                        "l.depot_account_id IN (" + marks + ")) ORDER BY l.as_of DESC,l.created_at DESC",
+                        "l.depot_account_id IN (" + marks + ")) ORDER BY l.as_of DESC,l.created_at DESC,l.record_id DESC",
                         (tax_year, as_of.isoformat(), *account_ids, *account_ids)):
                     pot = next((pot for pot in json.loads(row["pots_json"])
                                 if pot.get("pot") == "EXEMPTION_REMAINING" and pot.get("after") is not None), None)
                     if pot is None:
                         continue
+                    if remaining and row["as_of"] != remaining[0][0]["as_of"]:
+                        break
+                    remaining.insert(0, (row, pot))
+                if remaining:
+                    # Auch hier zählt am jüngsten Tag das Ende der Kette, nicht die Einlesereihenfolge.
+                    row, pot = last_state(remaining, (
+                        lambda item: canonical_decimal(item[1]["before"]) if item[1].get("before") is not None else None,
+                        lambda item: canonical_decimal(item[1]["after"])))
                     pot_as_of = date.fromisoformat(row["as_of"])
                     if bank_as_of is None or pot_as_of > bank_as_of:
                         bank_available, bank_as_of, bank_document = ExactValue(pot["after"]), pot_as_of, row["document_id"]
-                    break
             if bank_available is not None:
                 later = [item for item in consumptions if item.meaning == "individual" and item.as_of and item.as_of > bank_as_of]
                 if any(item.amount is None for item in later):
