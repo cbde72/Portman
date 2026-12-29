@@ -493,6 +493,21 @@ def _shared_holdings(store, stamp, day, depot_ids, all_depot_ids, include_costs)
     return tuple(item for item in items if item.account_id in wanted)
 
 
+def _valued_holdings(store, stamp, day, depot_ids):
+    """Depotpositionen mit derselben Bewertung wie Bestand und Gewichtung (Nutzerentscheidung 29.12.2026); eigener Abruf je
+    Depotauswahl, weil dort ein gemeinsamer Kurs je Wertpapier über genau die gewählten Depots gilt."""
+    if not depot_ids:
+        return ()
+    return _shared(store, stamp, ("valued", day, tuple(sorted(depot_ids))),
+                   lambda: store.get_depot_holdings(day, tuple(depot_ids), include_history=False, include_costs=False,
+                                                    include_evidence=False).items)
+
+
+def _quotes(items) -> dict:
+    return {(item.account_id, item.instrument_id): item.valuation for item in items
+            if item.valuation is not None and item.valuation.market_value is not None and item.valuation.currency}
+
+
 def _shared_events(store, connection, stamp, start, end, currency):
     """(Vorgangskennungen, vorbereitetes Bündel) für ``_Builder.preloaded_*`` im Zeitraum (start, end].
 
@@ -553,8 +568,7 @@ def build_performance_bridge(store, date_from: date, date_to: date, account_ids:
     all_selected = not account_ids
     cash_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "cash"))
     depot_ids = tuple(sorted(account_id for account_id in perimeter if accounts[account_id] == "position"))
-    all_depots = tuple(sorted(account_id for account_id, kind in accounts.items() if kind == "position"))
-    holdings = {day: _shared_holdings(store, stamp, day, depot_ids, all_depots, True) for day in (date_from, date_to)}
+    holdings = {day: _valued_holdings(store, stamp, day, depot_ids) for day in (date_from, date_to)}
     overviews = {day: store.get_overview(day, cash_ids).lines if cash_ids else () for day in (date_from, date_to)}
 
     connection = store.connect()
@@ -562,6 +576,7 @@ def build_performance_bridge(store, date_from: date, date_to: date, account_ids:
         if connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0] != revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden während der Berechnung geändert")
         builder = _Builder(store, connection, date_from, date_to, perimeter, all_selected, currency)
+        builder.quotes = {day: _quotes(items) for day, items in holdings.items()}
         builder.preloaded_event_ids, builder.preloaded_event_bundle = _shared_events(
             store, connection, stamp, date_from, date_to, currency)
         bridge = builder.build(revision, tuple(sorted(perimeter)), cash_ids, depot_ids, holdings, overviews)
@@ -597,6 +612,8 @@ class _Builder:
         # bis zu so vielen Tagen danach (0 = aus; die Performance-Brücke bleibt beim Kurs am/vor dem Stichtag).
         self.forward_price_days = 0
         self.preloaded_event_bundle = None
+        # Bewertung aus dem Depotbestand je Stichtag (Performance-Brücke); leer = eigene Kurssuche (Monatsrendite).
+        self.quotes: dict[date, dict] = {}
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -701,6 +718,10 @@ class _Builder:
             if quantity == ZERO:
                 continue
             reported_today = item.status == "reported" and item.report_as_of == day
+            quote = self.quotes.get(day, {}).get((item.account_id, item.instrument_id))
+            if quote is not None:
+                result.append(self._quoted_line(item, quantity, quote, day, reported_today))
+                continue
             if reported_today and item.market_value is not None and item.market_value_currency:
                 original = _rational(item.market_value.text)
                 value = self.rates.convert(original, item.market_value_currency, self.currency, day)
@@ -735,6 +756,19 @@ class _Builder:
             result.append(PerformanceValuationLine(item.account_id, item.instrument_id, quantity, original, price.currency,
                                                    price.price, price.currency, price.day, price.source, value, status))
         return result
+
+    def _quoted_line(self, item, quantity, quote, day, reported_today) -> PerformanceValuationLine:
+        value = self.rates.convert(quote.market_value, quote.currency, self.currency, day)
+        if value is None:
+            self.notes.add("fx_rate_missing", instrument_id=item.instrument_id)
+        if quote.price_date is not None and quote.price_date < day:
+            self.notes.add("price_forward_filled", instrument_id=item.instrument_id)
+        original, currency = ((quantity * quote.price, quote.price_currency) if quote.price is not None
+                              else (quote.market_value, quote.currency))
+        status = "unknown" if value is None else ("reported" if reported_today and quote.price_date in (None, day) else "calculated")
+        return PerformanceValuationLine(item.account_id, item.instrument_id, quantity, original, currency, quote.price,
+                                        quote.price_currency, quote.price_date,
+                                        "market" if quote.source == "api" else quote.source, value, status)
 
     # --- Vorgänge ---------------------------------------------------------------------------------------------------
     def _load_events(self, event_ids=None):
@@ -938,7 +972,7 @@ class _Builder:
                 if residual != ZERO:
                     self._neutral(cash_key, residual, event_id)
             elif category == "stock_movement":
-                self._stock_movement(event_id, stock_in)
+                self._stock_movement(event_id, stock_in, stock_all)
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
             elif category == "capital_action":
@@ -1051,7 +1085,7 @@ class _Builder:
             "AND NOT EXISTS(SELECT 1 FROM positions p WHERE p.event_id=e.event_id AND p.instrument_id IS NOT NULL) LIMIT 1",
             (depot, instrument, last or "", day.isoformat())).fetchone() is not None
 
-    def _stock_movement(self, event_id, stock_in):
+    def _stock_movement(self, event_id, stock_in, stock_all):
         quantities: dict[str, tuple[RationalAmount, date]] = {}
         depots: dict[str, set[str]] = {}
         for row in stock_in:
@@ -1076,7 +1110,10 @@ class _Builder:
             self._flow(instrument, value if inbound else _neg(value))
             self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
             self.transfer_event_ids.add(event_id)
-            if inbound and len(depots[instrument]) == 1 and self._delivers_cash_buys(next(iter(depots[instrument])), instrument, day):
+            # Übertrag zwischen eigenen Depots: Das Kapital geht beim abgebenden Depot ab und muss hier ankommen; er liefert
+            # keine Stücke zu Barkäufen (29.12.2026).
+            transfer = len({row["account_id"] for row in stock_all if row["instrument_id"] == instrument}) > 1
+            if inbound and not transfer and len(depots[instrument]) == 1 and self._delivers_cash_buys(next(iter(depots[instrument])), instrument, day):
                 self.buy_delivery_ids.add((event_id, instrument))
             self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
 
@@ -1839,6 +1876,21 @@ def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[Capi
                          values["transfers_out"], None, sum(unvalued.values()), value_start), sums)
 
 
+def _holdings_value(store, stamp, day, depot_ids, currency, fallback) -> RationalAmount | None:
+    """Summe der Kurswerte wie im Depotbestand; ist eine Position dort nicht bewertet, bleibt ``fallback``."""
+    items = [item for item in _valued_holdings(store, stamp, day, depot_ids) if item.current_quantity != ZERO]
+    quotes = _quotes(items)
+    if len(quotes) != len(items):
+        return fallback
+    connection = store.connect()
+    try:
+        rates = _RateBook(connection)
+        values = [rates.convert(quote.market_value, quote.currency, currency, day) for quote in quotes.values()]
+    finally:
+        connection.close()
+    return fallback if any(value is None for value in values) else sum(values, ZERO)
+
+
 def _chain(months: list[PeriodReturn], start: date, end: date) -> PeriodReturn:
     """Verkettet Monate: (1 + r1)(1 + r2)… − 1; ein unbekannter Monat macht den Zeitraum unbekannt."""
     used = [month for month in months if month.status != "empty"]
@@ -2002,6 +2054,10 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                         - builder_sums["transfers_out"])
         missing += month.unvalued_moves
         capital[index] = replace(month, invested=invested, unvalued_moves=missing)
+    # Depotwert am Stichtag = Depotbestand (Nutzerentscheidung 29.12.2026). Die Monatsrenditen behalten an Anfang und Ende
+    # jedes Monats dieselbe Kursregel, sonst entstünde aus dem Regelwechsel ein scheinbarer Gewinn.
+    if capital:
+        capital[-1] = replace(capital[-1], value_end=_holdings_value(store, stamp, date_to, depot_ids, currency, capital[-1].value_end))
     result = PortfolioReturns(currency, depot_ids, stamp[0], tuple(months), tuple(quarters), tuple(years),
                               tuple(capital), opening)
     _cache_put(store, cache_key, result)

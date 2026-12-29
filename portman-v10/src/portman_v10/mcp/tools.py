@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, localcontext
+from http.client import HTTPException
+from json import JSONDecodeError
 import re
 from typing import Any, Callable
 
@@ -18,6 +20,10 @@ MASK = "[Nummer entfernt]"
 _NUMBERS = re.compile(r"\b(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\b|\b[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]{4}){3,7}(?:[ ]?[A-Za-z0-9]{1,3})?\b|\d(?:[ /_-]?\d){5,}")
 PAYMENTS = {"ertraege": "earnings", "dividenden": "dividends", "zinsen": "interest", "gebuehren": "fees", "steuern": "taxes"}
 GRANULARITY = {"monat": "month", "quartal": "quarter", "jahr": "year"}
+# X-Ray: Auswahl → Zusatzangaben, die der Kern dafür vom Datenserver holt (wie die Reiter der Gewichtung)
+XRAY = {"unternehmen": {}, "sektor": {}, "branche": {"industry_groups": True}, "region": {"geography": True},
+        "land": {"geography": True}, "groesse": {"market_caps": True}}
+XRAY_ROWS, XRAY_MEMBERS = 25, 5  # Zeilen ohne Angabe bzw. größte Unternehmen je Gruppe
 DIMENSIONS = {"asset": "wertpapier", "klasse": "anlageklasse", "depot": "depot", "waehrung": "kurswaehrung"}
 
 
@@ -42,6 +48,11 @@ def number(value, places: int = 2, factor: int = 1) -> str | None:
 
 def percent(value) -> str | None:
     return number(value, 2, 100)
+
+
+def points(value) -> str | None:
+    """Prozentangabe des Datenservers als gerundeter Dezimaltext; None bleibt unbekannt."""
+    return None if value is None else number(RationalAmount.from_decimal(format(Decimal(str(value)), "f")))
 
 
 def day(value: date | None) -> str | None:
@@ -104,11 +115,20 @@ class PortmanTools:
         tools = [
             Tool("vermoegen", "Vermögen und Konten", "Gesamtvermögen, Geldbestand und alle aktiven Konten und Depots je Bank mit ihrem Wert.",
                  {"stichtag": AS_OF}, self.wealth),
-            Tool("depotbestand", "Depotbestand", "Offene Wertpapierpositionen je Depot: Stückzahl, Kurs, Kurswert, Kaufwert, Gewinn und Rendite.",
+            Tool("depotbestand", "Depotbestand", "Offene Wertpapierpositionen je Depot: Stückzahl, Kurs, Kurswert, Kaufwert, Gewinn und Rendite. Kaufwert ist der Einstand "
+                 "der heute gehaltenen Stücke, nicht das investierte Kapital aus rendite; der Gewinn ist daher nur der noch nicht realisierte.",
                  {"stichtag": AS_OF, "depot": DEPOT}, self.holdings),
             Tool("gewichtung", "Gewichtung", "Anteile am Kurswert in EUR je Wertpapier, Anlageklasse, Depot und Kurswährung.",
                  {"stichtag": AS_OF, "depot": DEPOT}, self.weighting),
-            Tool("rendite", "Rendite der Depots", "TTWROR, interner Zinsfuß, Wertzuwachs und Rendite je Kalenderjahr. Kann beim ersten Aufruf dauern.",
+            Tool("xray", "X-Ray der Fonds und ETFs",
+                 "Zerlegt Fonds und ETFs in ihre Unternehmen und fasst sie mit Direktbeständen zusammen: Anteile am Depot je Unternehmen, "
+                 "Sektor, Branche, Region, Land oder Unternehmensgröße. Kann beim ersten Aufruf dauern.",
+                 {"stichtag": AS_OF, "depot": DEPOT,
+                  "nach": {"type": "string", "enum": list(XRAY), "description": "Ohne Angabe: unternehmen"},
+                  "hoechstens": {**limit, "description": f"Höchstzahl der Unternehmen bzw. Gruppen, ohne Angabe {XRAY_ROWS}"}}, self.xray),
+            Tool("rendite", "Rendite der Depots", "TTWROR, interner Zinsfuß, Wertzuwachs und Rendite je Kalenderjahr. Kann beim ersten Aufruf dauern. Investiert sind Käufe und "
+                 "Einlieferungen minus Verkaufserlöse und Auslieferungen seit Beginn, nicht der Kaufwert aus depotbestand; der Gewinn enthält "
+                 "deshalb auch realisierte Kursgewinne, aber keine ausgeschütteten Erträge.",
                  {"stichtag": AS_OF, "depot": DEPOT}, self.returns),
             Tool("wertpapier_renditen", "Rendite je Wertpapier",
                  "TTWROR, interner Zinsfuß, Gewinn und Erträge je Wertpapier seit dem Kauf. Kann beim ersten Aufruf dauern.",
@@ -213,6 +233,43 @@ class PortmanTools:
             DIMENSIONS[item.key]: {"summe": number(item.total), "ohne_kurswert": len(item.unvalued_instrument_ids), "gruppen": [
                 {**label(item.key, group.key), "betrag": number(group.amount), "anteil_prozent": percent(group.ratio)} for group in item.groups]}
             for item in report.dimensions}}
+
+    def xray(self, stichtag: date | None = None, depot: str | None = None, nach: str = "unternehmen", hoechstens: int = XRAY_ROWS) -> dict:
+        """Dieselbe Durchschau wie der Schalter X-Ray der Gewichtung; hier werden nur Zeilen ausgewählt und benannt."""
+        from portman_v10.application.company_size_analysis import size_groups
+        from portman_v10.application.region_analysis import country_groups, region_groups
+        from portman_v10.application.sector_analysis import row_ratio, sector_groups
+
+        as_of, scope = stichtag or self.today(), self._scope(depot)
+        weighting = self.service.get_portfolio_weighting(as_of, scope)
+        holdings = self.service.get_depot_holdings(as_of, scope, include_history=False, include_closed=False, include_combined=True,
+                                                   include_costs=False, include_evidence=False)
+        options = {**XRAY[nach], **({"market_cap_as_of": as_of} if nach == "groesse" else {})}
+        try:
+            result = self.service.get_xray_positions(weighting, holdings, self._instruments(), all_positions=True, holdings_as_of=as_of, **options)
+        except (OSError, HTTPException, JSONDecodeError):  # ohne Adresse und Einzelheiten
+            raise ValueError("Der Datenserver ist nicht erreichbar oder antwortet unerwartet; X-Ray ist gerade nicht verfügbar.") from None
+        answer = {"stichtag": day(as_of), "nach": nach, "fondslisten_stand": result.get("data_as_of"), "nicht_aufgeloeste_fonds": [
+            {"fonds": fund["name"], "anteil_prozent": points(fund["weight_pct"])} for fund in result.get("unresolved_funds", ()) if fund["weight_pct"] > 0]}
+        if nach == "unternehmen":
+            rows = sorted(((row_ratio(row), row) for row in result["rows"]), key=lambda item: item[0], reverse=True)
+            rows = [(ratio, row) for ratio, row in rows if ratio.numerator > 0]
+            return {**answer, "anzahl": len(rows), "unternehmen": [
+                {"name": row["name"], "isin": row.get("isin"), "anteil_prozent": percent(ratio),
+                 "direkt_prozent": points((row.get("direct_holding") or {"contribution_pct": 0}).get("contribution_pct")),
+                 "ueber_fonds": [{"fonds": fund["name"], "anteil_prozent": points(fund.get("contribution_pct")), "stand": fund.get("as_of")}
+                                 for fund in row.get("funds", ()) if fund.get("allocation_pct", 0) > 0]} for ratio, row in rows[:hoechstens]]}
+        groups = (size_groups(result["rows"], as_of) if nach == "groesse" else region_groups(result["rows"]) if nach == "region"
+                  else country_groups(result["rows"]) if nach == "land"
+                  else sector_groups(result["rows"], dimension="industry" if nach == "branche" else "sector"))
+
+        def details(group):
+            if nach == "region":
+                return {"laender": [{"land": item.name, "anteil_prozent": percent(item.ratio)} for item in group.countries]}
+            return {"anzahl": len(group.positions), "groesste": [{"name": item.name, "isin": item.isin, "anteil_prozent": percent(item.ratio)}
+                                                                 for item in group.positions[:XRAY_MEMBERS]]}
+        return {**answer, "anzahl": len(groups), "gruppen": [
+            {"gruppe": group.name, "anteil_prozent": percent(group.ratio), **details(group)} for group in groups[:hoechstens]]}
 
     def returns(self, stichtag: date | None = None, depot: str | None = None) -> dict:
         as_of = stichtag or self.today()

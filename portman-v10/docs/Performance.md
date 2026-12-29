@@ -89,7 +89,7 @@ Code: `domain/performance.py` (Einordnung, Perioden-FIFO), `infrastructure/perfo
 
 **Zeitraum:** Anfangswert = Stand am Ende von `date_from`; Bewegungen mit Wirksamkeitsdatum der Position im Bereich (`date_from`, `date_to`]; Endwert = Stand am Ende von `date_to`.
 
-**Bewertung:** Geldkonten aus `get_overview`; ohne Indexstand vor der ersten Buchung 0, unbekannter Stand bleibt unbekannt. Depotpositionen aus `get_depot_holdings` (Report am Stichtag mit Kurswert = belegt; sonst Stück × Kurs nach D5). Jedes Depot wird vorrangig mit dem Kurs seines eigenen Reports bewertet, wenn dieser mindestens so aktuell ist wie der jüngste andere Kurs; widersprechende gleichrangige Kurse gleichen Datums → unbekannt. Fremdwährung nur mit gespeichertem Wechselkurs am/vor dem Tag, sonst unbekannt.
+**Bewertung:** Geldkonten aus `get_overview`; ohne Indexstand vor der ersten Buchung 0, unbekannter Stand bleibt unbekannt. Depotpositionen aus `get_depot_holdings` (Report am Stichtag mit Kurswert = belegt; sonst Stück × Kurs nach D5). **Seit 29. Dezember 2026 (Nutzerentscheidung):** Anfangs- und Endwert der Brücke sowie der Depotwert der Rendite am Stichtag übernehmen Kurs und Umrechnung des Depotbestands; je Wertpapier gilt ein Kurs für alle gewählten Depots. Nur wenn der Bestand keinen Wert hat, gilt die eigene Kurssuche. Die Monatsrenditen (TTWROR) und die Rendite je Wertpapier behalten ihre Kursregel an Anfang und Ende jedes Monats, damit der Regelwechsel keinen scheinbaren Gewinn erzeugt; ihr Endwert kann deshalb leicht vom Depotwert abweichen. Fremdwährung nur mit gespeichertem Wechselkurs am/vor dem Tag, sonst unbekannt.
 
 **Einordnung eines Vorgangs** (nur belegte Merkmale, keine Texterkennung), erste zutreffende Regel:
 

@@ -229,7 +229,8 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertIsNone(bridge.difference)
         self.assertEqual(bridge.completeness, "incomplete")
 
-    def test_each_depot_is_valued_with_its_own_report_price(self):
+    def test_depots_share_the_price_of_the_holdings_view(self):
+        # Nutzerentscheidung 29.12.2026: ein Kurs je Wertpapier wie im Depotbestand, nicht mehr der Reportwert je Depot.
         self._golden()
         other = self.store.save_account(AccountInput(
             "Depot 2", "position", "depot", "Zweitbank",
@@ -246,13 +247,13 @@ class PerformanceBridgeTest(unittest.TestCase):
         bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31))
         end = {(line.account_id, line.instrument_id): line for line in bridge.end_lines}
         self.assertEqual(end[(self.depot.account_id, self.fund.instrument_id)].price, R(140), "Reportkurs Depot 1")
-        self.assertEqual(end[(other.account_id, self.fund.instrument_id)].value, R(5604, 10), "Reportwert Depot 2")
+        self.assertEqual(end[(other.account_id, self.fund.instrument_id)].value, R(560), "gemeinsamer Kurs 140 wie im Bestand")
         notes = {note.code: note for note in bridge.notes}
         self.assertNotIn("price_conflict", notes)
-        # D9: Depot 2 erscheint erst mit seinem ersten Report → Einlieferung zum Reportwert, kein Kurserfolg.
+        # D9: Depot 2 erscheint erst mit seinem ersten Report → Einlieferung zum Wert am selben Tag, kein Kurserfolg.
         self.assertEqual(notes["first_report_inflow"].instrument_ids, (self.fund.instrument_id,))
         amounts = {category.category: category.amount for category in bridge.categories}
-        self.assertEqual(amounts["neutral_transfers"], R(440) + R(5604, 10))
+        self.assertEqual(amounts["neutral_transfers"], R(440) + R(560))
         self.assertEqual(amounts["capital_gains"], R(220), "Kurserfolg unverändert wie ohne Depot 2")
         self.assertEqual(bridge.difference, R(0))
 
@@ -272,6 +273,32 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(capital[date(2026, 2, 1)].buys, R(500))
         march = capital[date(2026, 3, 1)]
         self.assertEqual(march.transfers_in, R(0))
+
+    def test_transfer_between_own_depots_leaves_one_and_reaches_the_other(self):
+        # Das empfangende Depot hat vorher einen Barkauf ohne Stücke: Der Übertrag bleibt trotzdem sein eigener Zufluss.
+        from portman_v10.application.contracts import MarketPriceInput
+        from portman_v10.infrastructure.performance_bridge import build_period_returns
+        other = self.store.save_account(AccountInput("Depot 2", "position", "depot", "Zweitbank",
+                                                     identifiers=(AccountIdentifier("depot_number", "zweitbank", "777"),)), None)
+        self._event("open", "opening_balance", date(2026, 1, 5), None, "5")
+        self.store.save_event(PersistedEventInput(EventInput("open-2", "opening_balance", date(2026, 1, 5)), (
+            PositionInput("open-2-qty", other.account_id, date(2026, 1, 5), instrument_id=self.fund.instrument_id, quantity=ExactValue("1")),)))
+        self._event("plan", "CASH_BOOKING", date(2026, 2, 10), "-500", None, attribute=self.fund)
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE event_instrument_attributions SET depot_account_id=?", (other.account_id,))
+        self.store.save_event(PersistedEventInput(EventInput("move", "DEPOT_TRANSFER", date(2026, 3, 2)), tuple(
+            PositionInput(f"move-{sign or 'in'}", account.account_id, date(2026, 3, 2), instrument_id=self.fund.instrument_id,
+                          quantity=ExactValue(f"{sign}5")) for sign, account in (("-", self.depot), ("", other)))))
+        self.store.save_market_prices(tuple(
+            MarketPriceInput(self.fund.instrument_id, day, ExactValue("100"), "EUR", "kurs-api:test", "2026-04-01T00:00:00+00:00", "complete")
+            for day in (date(2026, 1, 5), date(2026, 3, 2), date(2026, 3, 31))))
+
+        def march(*depots):
+            return build_period_returns(self.store, date(2026, 3, 31), depots).capital[-1]
+        source, target, both = march(self.depot.account_id), march(other.account_id), march()
+        self.assertEqual((R(500), R(500)), (source.transfers_out, target.transfers_in))
+        self.assertEqual((R(0), R(0)), (both.transfers_in, both.transfers_out))
+        self.assertEqual(both.invested, source.invested + target.invested)
 
     def test_delivery_without_earlier_cash_purchase_stays_an_inflow(self):
         from portman_v10.application.contracts import MarketPriceInput

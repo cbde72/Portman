@@ -11,6 +11,7 @@ Der Assistent beantwortet damit Fragen wie „Wie ist mein Depot gewichtet?“ o
 | `vermoegen` | Gesamtvermögen, Geldbestand, Konten je Bank |
 | `depotbestand` | Positionen mit Stückzahl, Kurs, Kurswert, Kaufwert, Gewinn |
 | `gewichtung` | Anteile je Wertpapier, Anlageklasse, Depot, Kurswährung |
+| `xray` | Fonds und ETFs in ihre Unternehmen zerlegt; je Unternehmen, Sektor, Branche, Region, Land oder Größe |
 | `rendite` | TTWROR, IZF, Wertzuwachs, Rendite je Jahr |
 | `wertpapier_renditen` | dieselben Kennzahlen je Wertpapier |
 | `zahlungen` | Erträge, Dividenden, Zinsen, Gebühren, Steuern je Zeitraum |
@@ -28,7 +29,7 @@ Der Assistent beantwortet damit Fragen wie „Wie ist mein Depot gewichtet?“ o
 
 ## Prüfen
 
-In PowerShell, im Ordner `portman-v10`. Erwartet wird „ok: Datenbank lesbar, 8 Werkzeuge, Buchungssuche aus“:
+In PowerShell, im Ordner `portman-v10`. Erwartet wird „ok: Datenbank lesbar, 9 Werkzeuge, Buchungssuche aus“:
 
 ```powershell
 .venv\Scripts\python.exe scripts\mcp_server.py --daten data\v10.1 --pruefen
@@ -92,6 +93,8 @@ Stand der Prüfung: Der MCP-Server liest auf dem Portman-Server die Datenbank. D
 - Claude am PC liest die Daten des PCs, ChatGPT über den Tunnel die des Portman-Servers.
 - Meldung „verschiedene Stände“: Portman nach einem Update einmal neu starten; der MCP-Server ändert die Datenbank nie selbst.
 - `rendite` rechnet beim ersten Aufruf bis zu etwa 10 Sekunden, wenn Portman das Ergebnis noch nicht berechnet hat.
+- `xray` braucht den Datenserver im Heimnetz und beim ersten Aufruf einige Sekunden. Fonds ohne Positionsliste nennt die Antwort als nicht aufgelöst.
+- Kaufwert (`depotbestand`) und investiertes Kapital (`rendite`) sind verschiedene Größen: Einstand der gehaltenen Stücke gegen alle Zu- und Abflüsse seit Beginn. Auch die beiden Gewinne sind deshalb nicht gleich.
 - Die Antworten sind Auswertungen, keine Anlageberatung.
 
 ## Quellen

@@ -363,6 +363,20 @@ class PeriodReturnsTest(unittest.TestCase):
         february = next(month for month in months if month.period_start == date(2026, 2, 1))
         self.assertEqual((february.status, february.ratio), ("complete", R(50, 1050)))
 
+    def test_depot_value_on_the_reporting_day_equals_the_holdings_view(self):
+        # Report mit gerundetem Kurswert, alter Kurs und Kurs kurz nach dem Stichtag: überall derselbe Depotwert (29.12.2026).
+        self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
+        self._report("2026-01-31", (self.fund, "10", "1049.99", "105"))
+        self._prices(self.fund, (date(2026, 2, 27), "110"), (date(2026, 3, 18), "120"))
+        workflow = ImportWorkflow(self.store, self.root)
+        self.addCleanup(workflow.close)
+        for day, expected in ((date(2026, 1, 31), 1050), (date(2026, 2, 28), 1100), (date(2026, 3, 16), 1100), (date(2026, 3, 18), 1200)):
+            held = sum((item.valuation.market_value for item in workflow.get_depot_holdings(day).items), R(0))
+            returns = workflow.get_dashboard_returns(day)
+            self.assertEqual([R(expected)] * 4, [held, returns.capital.value, returns.metrics.end_value,
+                                                 workflow.get_performance_bridge(date(2026, 1, 1), day).end_lines[-1].value], day)
+            self.assertEqual(returns.gain_ratio, returns.capital.gain_ratio)
+
     def test_price_more_than_seven_days_after_month_end_is_not_used(self):
         self._trade("buy-a", "BUY", date(2026, 1, 15), "-1000", "10", self.fund)
         self._report("2026-02-01", (self.fund, "10", "1050", "105"))

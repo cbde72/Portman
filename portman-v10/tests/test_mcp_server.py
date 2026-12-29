@@ -20,7 +20,7 @@ from portman_v10.mcp.tools import MASK, PortmanTools, masked, number, percent
 
 IBAN = "DE89370400440532013000"  # Beispiel-IBAN aus der ISO-Dokumentation
 DAY = date(2026, 3, 31)
-READ_ONLY_TOOLS = {"vermoegen", "depotbestand", "gewichtung", "rendite", "wertpapier_renditen", "zahlungen", "dividenden", "verkaeufe"}
+READ_ONLY_TOOLS = {"vermoegen", "depotbestand", "gewichtung", "xray", "rendite", "wertpapier_renditen", "zahlungen", "dividenden", "verkaeufe"}
 
 
 class FormatTests(unittest.TestCase):
@@ -51,6 +51,18 @@ class ServerTests(unittest.TestCase):
         ResultStore(self.folder / FILE_NAME)
         self.service = open_read_only(self.folder)
         self.addCleanup(self.service.close)
+        self.xray_calls = []
+
+        def xray(weighting, holdings, masters, **options):  # nie den echten Datenserver ansprechen
+            self.xray_calls.append((holdings.as_of, options))
+            fund = {"name": "Fonds 1", "isin": "DE0000000001", "allocation_pct": 60, "contribution_pct": 12.345, "as_of": "2026-03-30"}
+            return {"data_as_of": "2026-03-30", "unresolved_funds": [{"name": "Fonds 2", "weight_pct": 25.0}, {"name": "Fonds 3", "weight_pct": 0}],
+                    "rows": [{"name": "Klein AG", "isin": "DE0000000003", "total_weight_pct": 5, "sector": "Energy", "country": "DE", "funds": [],
+                              "direct_holding": {"contribution_pct": 5}},
+                             {"name": "Gross AG", "isin": "DE0000000002", "total_weight_pct": 22.345, "sector": None, "country": "US", "funds": [fund],
+                              "direct_holding": {"contribution_pct": None}},
+                             {"name": "Leer AG", "isin": None, "total_weight_pct": 0, "funds": []}]}
+        self.service.get_xray_positions = xray
 
     def server(self, **options):
         return Server(PortmanTools(self.service, today=lambda: DAY, **options).tools())
@@ -108,6 +120,34 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertFalse(tool["annotations"]["destructiveHint"])
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
+
+    def test_xray_uses_the_existing_look_through(self):
+        _, content = self.call("xray")
+        self.assertEqual((2, "2026-03-30"), (content["anzahl"], content["fondslisten_stand"]))
+        self.assertEqual([{"fonds": "Fonds 2", "anteil_prozent": "25.00"}], content["nicht_aufgeloeste_fonds"])
+        self.assertEqual({"name": "Gross AG", "isin": "DE0000000002", "anteil_prozent": "22.35", "direkt_prozent": None,
+                          "ueber_fonds": [{"fonds": "Fonds 1", "anteil_prozent": "12.35", "stand": "2026-03-30"}]}, content["unternehmen"][0])
+        self.assertEqual([(DAY, {"all_positions": True, "holdings_as_of": DAY})], self.xray_calls)
+        self.assertEqual(1, len(self.call("xray", hoechstens=1)[1]["unternehmen"]))
+
+    def test_xray_groups_keep_the_unresolved_share_visible(self):
+        for name, option in (("sektor", None), ("branche", "industry_groups"), ("region", "geography"), ("land", "geography"), ("groesse", "market_caps")):
+            failed, content = self.call("xray", nach=name)
+            self.assertFalse(failed, content)
+            options = self.xray_calls[-1][1]
+            self.assertEqual({option} if option else set(), set(options) - {"all_positions", "holdings_as_of", "market_cap_as_of"})
+            self.assertEqual(100, round(sum(float(group["anteil_prozent"]) for group in content["gruppen"]), 1), name)
+        _, content = self.call("xray", nach="sektor")
+        self.assertEqual({"gruppe": "Energie", "anteil_prozent": "5.00", "anzahl": 1,
+                          "groesste": [{"name": "Klein AG", "isin": "DE0000000003", "anteil_prozent": "5.00"}]}, content["gruppen"][1])
+        self.assertEqual("Nicht aufgelöster Depotanteil", content["gruppen"][0]["groesste"][0]["name"])
+
+    def test_xray_without_data_server_names_the_reason_but_no_address(self):
+        self.service.get_xray_positions = lambda *args, **options: (_ for _ in ()).throw(OSError("http://geheim:1"))
+        failed, text = self.call("xray")
+        self.assertTrue(failed)
+        self.assertIn("Datenserver ist nicht erreichbar", text)
+        self.assertNotIn("geheim", text)
 
     def test_wealth_masks_numbers_in_account_names(self):
         _, content = self.call("vermoegen")
