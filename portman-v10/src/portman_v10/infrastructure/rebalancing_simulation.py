@@ -92,7 +92,7 @@ def tax_states(service, today: date, account_ids):
     for subject in _pages(service.list_tax_subjects):
         for account_id in subject.account_ids:
             owners.setdefault(account_id, []).append(subject)
-    pots = {(row.bank.casefold(), row.scope_id, row.pot): row.current for row in loss_pot_review(service, today.year, today)}
+    pots = {(row.bank.casefold(), row.scope_id, row.pot): row for row in loss_pot_review(service, today.year, today)}
     states, subject_of = {}, {}
     for account_id in dict.fromkeys(account_ids):
         found, account = owners.get(account_id, ()), accounts[account_id]
@@ -112,8 +112,11 @@ def tax_states(service, today: date, account_ids):
                     order = None
             following = _amount(order.amount) if order is not None else None
         bank = ((account.institution or "").strip() or "Bank nicht zugeordnet").casefold()
-        states[key] = TaxState(key, subject.bank_owner_context if subject else account.name, exemption, pots.get((bank, key, "STOCK_LOSSES")),
-                               pots.get((bank, key, "OTHER_LOSSES")), RationalAmount(0) if subject and subject.no_church_tax else None, following, exemption_as_of=as_of)
+        found_pots = {name: pots.get((bank, key, pot)) for name, pot in (("stock_pot", "STOCK_LOSSES"), ("other_pot", "OTHER_LOSSES"))}
+        values = {name: row.available if row else None for name, row in found_pots.items()}
+        states[key] = TaxState(key, subject.bank_owner_context if subject else account.name, exemption, values["stock_pot"], values["other_pot"],
+                               RationalAmount(0) if subject and subject.no_church_tax else None, following, exemption_as_of=as_of,
+                               bank_pots=tuple(name for name, row in found_pots.items() if row and row.available != row.current))
     return states, subject_of
 
 

@@ -2,11 +2,13 @@
 import json
 from contextlib import closing
 from datetime import date
+from decimal import Decimal
 from uuid import uuid4
 
 from portman_v10.application.contracts import LossPotActivity
 from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.infrastructure.ing_loss_offset_addendum import ADDENDUM, advance_components_from_addenda, record_ing_addendum
+from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR, distinct_notices, later_reversals
 
 _KINDS = ("SELL", "REDEMPTION", "INTEREST", "DIVIDEND", "DISTRIBUTION", "INCOME", "ADVANCE_TAX")
 ITEMIZED_TAX_BASES = "itemized_tax_bases"
@@ -137,17 +139,19 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
     with closing(store.connect()) as connection:
         connection.execute("BEGIN")
         # Wertpapierabrechnungen und Bankstände beziehen sich auf den Geschäftstag, Erträge auf den Zufluss.
-        day = "CASE WHEN e.kind IN ('SELL','REDEMPTION') THEN COALESCE(e.trade_date,e.booking_date) ELSE COALESCE(e.value_date,e.booking_date) END"
+        day = EVENT_TAX_DAY
         marks = ",".join("?" for _ in _KINDS)
         events = connection.execute(
             f"SELECT e.event_id,e.kind,{day} AS day FROM events e WHERE (e.kind IN ({marks}) OR (e.kind='CASH_BOOKING' "
             "AND EXISTS (SELECT 1 FROM positions p JOIN position_cash_types ct USING(position_id) WHERE p.event_id=e.event_id "
             "AND ct.movement_type IN ('INTEREST_CREDIT','DIVIDEND_CREDIT','SECURITY_SELL')))) "
             f"AND {day} BETWEEN ? AND ? "
-            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id) "
+            "AND NOT " + REVERSED_IN_SAME_YEAR + " "
             "ORDER BY day,e.event_id", (*_KINDS, f"{year:04d}-01-01", f"{year:04d}-12-31"),
         ).fetchall()
-        for event in events:
+        # Storno einer Abrechnung aus einem früheren Jahr: Es mindert den Ertrag erst jetzt (§ 43a Abs. 3 Satz 7 EStG).
+        reversals = later_reversals(connection, year)
+        for event, reversal in (*((row, False) for row in events), *((row, True) for row in reversals)):
             event_id = event["event_id"]
             positions = connection.execute(
                 "SELECT p.account_id,p.instrument_id,ct.movement_type FROM positions p "
@@ -162,14 +166,24 @@ def list_loss_pot_activity(store, year: int) -> tuple[LossPotActivity, ...]:
             basis = _basis(connection.execute(
                 "SELECT currency,amount_decimal FROM event_components WHERE event_id=? AND component_type='other' "
                 "AND component_subtype='assessment_basis'", (event_id,)))
+            if reversal:
+                documents = (event["document_id"],)
+                basis = ExactValue(canonical_decimal(format(-Decimal(basis.text), "f"))) if basis is not None else None
             kind = event["kind"]
             if kind == "CASH_BOOKING" and any(row["movement_type"] == "SECURITY_SELL" for row in positions):
                 kind = "SELL"
-            result.append(LossPotActivity(date.fromisoformat(event["day"]), kind, accounts, instruments, documents, basis))
-        for notice in connection.execute(
-            "SELECT notice_id,depot_account_id,accrual_date,instrument_id,document_id,components_json "
-            "FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id", (year,),
-        ):
+            result.append(LossPotActivity(date.fromisoformat(event["reversal_day" if reversal else "day"]), kind, accounts, instruments, documents, basis))
+        # Steuermitteilungen ohne eigene Buchung (fiktiver Verkauf, Korrektur, Thesaurierung) wie in den Jahressummen.
+        for entry in store._tax_only_notice_entries(connection, year, None):
+            if entry.offsets_missing_original:
+                continue
+            basis = _basis((value.currency, value.amount.text if value.amount else None) for value in entry.components
+                           if value.subtype == "assessment_basis") if entry.counted else None
+            result.append(LossPotActivity(entry.accrual_date, entry.notice_kind, (entry.depot_account_id,) if entry.depot_account_id else (),
+                                          (entry.instrument_id,), (entry.document_id,) if entry.document_id else (), basis))
+        for notice in distinct_notices(connection.execute(
+            "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,created_at,notice_id", (year,),
+        )):
             components = advance_components_from_addenda(connection, notice["notice_id"], json.loads(notice["components_json"]))
             basis = _basis((row.get("currency"), row.get("amount")) for row in components if row.get("kind") == "assessment_basis")
             day = date.fromisoformat(notice["accrual_date"]) if notice["accrual_date"] else None

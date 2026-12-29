@@ -230,12 +230,14 @@ class CostAndTaxTests(unittest.TestCase):
         connection = sqlite3.connect(":memory:")
         self.addCleanup(connection.close)
         connection.row_factory = sqlite3.Row
-        connection.execute("CREATE TABLE instrument_tax_notices(notice_kind,instrument_id,depot_account_id,accrual_date,components_json)")
+        connection.execute("CREATE TABLE instrument_tax_notices(notice_kind,instrument_id,depot_account_id,accrual_date,components_json,"
+                           "document_id,created_at,notice_id)")
 
-        def notice(day, amount, depot="d"):
-            connection.execute("INSERT INTO instrument_tax_notices VALUES('ADVANCE_TAX','i',?,?,?)", (depot, day, json.dumps(
-                [{"category": "tax_detail", "kind": "advance_before_partial_exemption", "amount": amount, "currency": "EUR"}])))
+        def notice(day, amount, depot="d", document="Beleg"):
+            connection.execute("INSERT INTO instrument_tax_notices VALUES('ADVANCE_TAX','i',?,?,?,?,?,?)", (depot, day, json.dumps(
+                [{"category": "tax_detail", "kind": "advance_before_partial_exemption", "amount": amount, "currency": "EUR"}]), document, day, document))
         notice("2024-01-02", "30")   # für 2023; davon 10 Stück später verkauft
+        notice("2024-01-02", "30", document="Zweitausfertigung")
         notice("2025-01-02", "12")   # für 2024 mit Korrektur
         notice("2025-03-01", "-2")
         notice("2025-01-02", "99", depot="anderes")

@@ -71,19 +71,20 @@
     <div class="kpi"><dt>Erlös ({{ s.quantity }} Stück)</dt><dd>{{ eur(s.proceeds) }}</dd></div>
     <div class="kpi"><dt>Einstand</dt><dd>{{ eur(s.cost) }}</dd></div>
     <div class="kpi"><dt>Gewinn</dt><dd>{{ eur(s.gain) }}</dd></div>
+    {% if s.tax_free %}<div class="kpi"><dt>Steuerfrei (Kauf vor 2009)</dt><dd>{{ eur(s.tax_free) }}</dd></div>{% endif %}
     {% if s.advance %}<div class="kpi"><dt>Belegte Vorabpauschalen</dt><dd>{{ eur(s.advance) }}</dd></div>{% endif %}
     <div class="kpi"><dt>Steuerpflichtig{% if s.exemption %} nach {{ s.exemption }}&nbsp;% Teilfreistellung{% endif %}</dt><dd>{{ eur(s.taxable) }}</dd></div>
     <div class="kpi"><dt>Nach Steuer</dt><dd>{{ eur(s.net) }}</dd></div>
     <div class="kpi"><dt>Tranchen</dt><dd>{{ s.lots }}{% if s.oldest %} (Kauf {{ s.oldest }} bis {{ s.youngest }}){% endif %}</dd></div>
   </dl>
-  {% if s.reason %}<p class="alert">{{ s.reason }}</p>{% endif %}{% if s.legacy_open %}<p class="alert">Steuer unsicher: Der Wert der Anteile von vor 2018 am 31.12.2017 fehlt, sie kann höher sein.</p>{% endif %}
+  {% if s.reason %}<p class="alert">{{ s.reason }}</p>{% endif %}{% if s.legacy_open %}<p class="alert">Steuer unsicher: Der Wert der Anteile von vor 2018 am 31.12.2017 fehlt, sie kann höher sein.</p>{% endif %}{% if s.old_note %}<p class="note">{{ s.old_note }}</p>{% endif %}
   {% endif %}
   <p class="note">Steuer: 25 % zuzüglich 5,5 % Soli auf den Gewinn nach Teilfreistellung, zum letzten Kurs. Belegte Vorabpauschalen der Haltedauer sind vorher abgezogen. Bei Fondsanteilen von vor 2018 gilt die Teilfreistellung nur für den Gewinn ab 2018. Nicht berücksichtigt: Kirchensteuer, Verkaufskosten, Freistellungsauftrag und Verlusttöpfe. Die tatsächliche Steuer fällt deshalb meist niedriger aus.</p>
   <p class="lot-sort"><label>Sortieren nach <select class="select" id="an-lot-sort"><option value="wert">Kurswert</option><option value="gewinn">Gewinn</option><option value="steuer">Steuer bei Verkauf</option></select></label></p>
   <div class="lot-list" id="an-lots">{% for row in n.positions %}
     <details class="card lot-card" data-wert="{{ row.sort.wert }}" data-gewinn="{{ row.sort.gewinn }}" data-steuer="{{ row.sort.steuer }}"><summary><span class="lot-name"><strong>{{ row.name }}</strong><small>{{ row.depot }} · {{ row.quantity }} Stück · {{ row.lots }} {{ 'Tranche' if row.lots == 1 else 'Tranchen' }}</small></span>
       <span class="lot-value"><small>Gewinn</small><strong{% if row.gain %} class="tone-{{ row.gain.tone }}"{% endif %}>{{ eur(row.gain) }}</strong></span><span class="lot-value"><small>Steuer bei Verkauf</small><strong>{{ eur(row.tax) }}</strong></span></summary>
-      {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}{% if row.legacy_open %}<p class="alert">Steuer unsicher: Der Wert der Anteile von vor 2018 am 31.12.2017 fehlt, sie kann höher sein.</p>{% endif %}{% if row.advance_gaps %}<p class="note">Für {{ row.advance_gaps }} ist keine Vorabpauschale zuordenbar belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</p>{% endif %}
+      {% if row.problem %}<p class="alert">{{ row.problem }}</p>{% endif %}{% if row.tax_note %}<p class="note">{{ row.tax_note }}</p>{% endif %}{% if row.legacy_open %}<p class="alert">Steuer unsicher: Der Wert der Anteile von vor 2018 am 31.12.2017 fehlt, sie kann höher sein.</p>{% endif %}{% if row.old_note %}<p class="note">{{ row.old_note }}</p>{% endif %}{% if row.advance_gaps %}<p class="note">Für {{ row.advance_gaps }} ist keine Vorabpauschale zuordenbar belegt. Falls eine angesetzt wurde, ist die Steuer niedriger.</p>{% endif %}
       <div class="lot-body" hx-get="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}" hx-trigger="toggle from:closest details once"><a href="{{ url_for('neu_analysis_lots', position=row.key, date=as_of_input, depot=selected_depot or none) }}">Tranchen anzeigen</a></div>
     </details>{% endfor %}</div>
 </section>
