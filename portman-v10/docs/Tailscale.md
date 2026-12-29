@@ -1,6 +1,6 @@
 # Portman unterwegs über Tailscale öffnen
 
-Stand: 29. Dezember 2026. Der Befehl `portman-tailscale` ist vorbereitet und mit nachgestellten Programmen getestet, aber noch nicht auf einem echten Server erprobt.
+Stand: 29. Dezember 2026. Auf dem Portman-Server eingerichtet; der Aufruf von einem Android-Handy klappt. Auf dem iPhone noch nicht erprobt.
 
 ## So funktioniert es
 
@@ -21,11 +21,19 @@ bash /opt/portman/repo/portman-v10/scripts/lxc/tailscale.sh
 ```
 
 1. Das Skript installiert Tailscale aus der Paketquelle des Herstellers und zeigt eine Adresse. Diese am PC öffnen und anmelden.
-2. Fragt Tailscale nach HTTPS-Zertifikaten, die zweite Adresse öffnen und zustimmen. Der Name des Servers und deines Netzes steht danach in öffentlichen Zertifikatslisten. Er lautet deshalb `start` und nicht „Portman“. Einen anderen Namen hängt man an den Befehl an, zum Beispiel `… tailscale.sh haus`.
+2. Fragt Tailscale nach HTTPS-Zertifikaten, die zweite Adresse öffnen und zustimmen. Der Name des Servers und deines Netzes steht danach in öffentlichen Zertifikatslisten. Er lautet deshalb `start` und nicht „Portman“. Eine angebotene Freigabe **Funnel** ausgeschaltet lassen. Läuft das Skript nach der Zustimmung nicht weiter, mit Strg+C abbrechen und `portman-tailscale` starten; die Anmeldung bleibt erhalten. Einen anderen Namen hängt man an den Befehl an, zum Beispiel `… tailscale.sh haus`.
 3. Alle Prüfungen müssen „ok“ melden. Am Ende steht die Adresse für das Handy.
 4. In der [Tailscale-Verwaltung](https://login.tailscale.com/admin/machines) beim Gerät `start` im Menü **Disable key expiry** wählen. Sonst muss der Server nach 180 Tagen neu angemeldet werden.
 
-## 2. iPhone einrichten
+## 2. Handy einrichten
+
+### Android
+
+1. App „Tailscale“ aus dem Play Store installieren, mit **demselben Konto** anmelden und die Verbindung einschalten.
+2. Damit sie auch nach einem Neustart von selbst besteht: in den Android-Einstellungen die Seite **VPN** suchen, beim Eintrag Tailscale das Zahnrad öffnen und **Durchgehend aktives VPN** einschalten. **Verbindungen ohne VPN blockieren** ausgeschaltet lassen. Die Bezeichnungen unterscheiden sich je nach Hersteller.
+3. Die Adresse vom Server öffnen und im Browsermenü zum Startbildschirm hinzufügen.
+
+### iPhone
 
 1. App „Tailscale“ aus dem App Store installieren und mit **demselben Konto** anmelden.
 2. In der App auf das Profilbild tippen, **VPN On Demand** öffnen und einschalten.

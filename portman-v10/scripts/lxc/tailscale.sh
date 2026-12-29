@@ -78,11 +78,12 @@ ADRESSNAME=${STAND[1]:-}; KONTO=${STAND[2]:-}
 
 echo "-- Portman vorbereiten"
 bash "$ADRESSE" --tailscale "$ADRESSNAME" "$KONTO"   # erst die Sperre für fremde Konten, dann die Freigabe
-echo "-- Freigabe im eigenen Tailscale-Netz"
-echo "Fragt Tailscale nach HTTPS-Zertifikaten, die genannte Adresse öffnen und zustimmen. Der Name $ADRESSNAME steht danach in öffentlichen Zertifikatslisten."
-tailscale serve --bg --https=443 "http://127.0.0.1:$PORT"
 if [ -f "$ORDNER/adresse-setzen.sh" ]; then
   install -m 755 "$ORDNER/adresse-setzen.sh" "$SBIN/portman-adresse"
   install -m 755 "$ORDNER/tailscale.sh" "$SBIN/portman-tailscale"
 fi
+echo "-- Freigabe im eigenen Tailscale-Netz"
+echo "Bleibt das Skript hier stehen: zustimmen, mit Strg+C abbrechen und portman-tailscale starten."
+echo "Fragt Tailscale nach HTTPS-Zertifikaten, die genannte Adresse öffnen und zustimmen. Der Name $ADRESSNAME steht danach in öffentlichen Zertifikatslisten."
+tailscale serve --bg --https=443 "http://127.0.0.1:$PORT"
 echo "Fertig. Auf dem Handy mit demselben Tailscale-Konto öffnen: https://$ADRESSNAME/neu/"
