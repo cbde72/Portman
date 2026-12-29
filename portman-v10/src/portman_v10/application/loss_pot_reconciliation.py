@@ -60,6 +60,7 @@ class LossPotReview:
     opening_candidate_date: date | None = None
     opening_candidate_document_id: str | None = None
     manual_opening: LossPotOpening | None = None
+    available: RationalAmount | None = None     # letzter Bankstand, fortgeschrieben mit späteren Vorgängen; ohne Bankstand wie ``current``
 
     @property
     def sale_loss_surplus(self) -> RationalAmount | None:
@@ -73,7 +74,7 @@ def review_loss_pot_history(year, first_year, accounts, instruments, subjects, s
                            *, institution_settings=None, manual_openings=()):
     """Führt berechenbare Endstände in das Folgejahr fort. Bei einer Lücke kann ein belegter Jahresendstand neu starten."""
     first_year = min((first_year, *(opening.tax_year for opening in manual_openings if opening.tax_year <= year)))
-    carry = {}
+    carry, carry_available = {}, {}
     previous = load_records(first_year - 1)
     previous_activity = load_activity(first_year - 1)
     review = ()
@@ -83,9 +84,12 @@ def review_loss_pot_history(year, first_year, accounts, instruments, subjects, s
         review = review_loss_pots(review_year, accounts, instruments, subjects,
                                   sales if review_year == year else (), bank_records, today,
                                   activity=activity, previous_records=previous, carried=carry, previous_activity=previous_activity,
+                                  carried_available=carry_available,
                                   institution_settings=institution_settings, manual_openings=manual_openings)
         carry = {(row.bank.casefold(), row.scope_id, row.pot): row.current for row in review
                  if row.current is not None and review_year < today.year}
+        carry_available = {(row.bank.casefold(), row.scope_id, row.pot): row.available for row in review
+                           if row.available is not None and review_year < today.year}
         previous = bank_records
         previous_activity = activity
     return review
@@ -99,6 +103,7 @@ def review_loss_pots(
     previous_activity: tuple[LossPotActivity, ...] | None = None,
     institution_settings: dict[str, bool] | None = None,
     manual_openings: tuple[LossPotOpening, ...] = (),
+    carried_available: dict[tuple[str, str, str], RationalAmount] | None = None,
 ) -> tuple[LossPotReview, ...]:
     """Rechnet steuerliche Beträge je Bank und Steuerbezug bis Jahresende und bis zum Bankstichtag."""
     first_day = date(year, 1, 1)
@@ -181,7 +186,7 @@ def review_loss_pots(
                 activity_by_scope[scope].append((entry, None))
 
     rows = []
-    carried = carried or {}
+    carried, carried_available = carried or {}, carried_available or {}
     for scope, (bank, owner) in sorted(labels.items(), key=lambda item: (*item[1], item[0][1])):
         entries = activity_by_scope[scope]
         stock_key = scope, "STOCK_LOSSES"
@@ -240,6 +245,10 @@ def review_loss_pots(
                                       opening_amount=start[1] if start else None, opening_source=source,
                                       opening_candidate_date=candidate[0] if candidate else None,
                                       opening_candidate_document_id=candidate[1] if candidate else None, manual_opening=manual))
+        stock, general = rows[-2:]
+        stock_anchor = _bank_anchor(stock, stock_start, carried_available.get((*scope, "STOCK_LOSSES")), previous_day)
+        general_anchor = _bank_anchor(general, general_start, carried_available.get((*scope, "OTHER_LOSSES")), previous_day)
+        rows[-2:] = [replace(row, available=_available(row, last_day, entries, stock_anchor, general_anchor, stock_start)) for row in (stock, general)]
     return tuple(rows)
 
 
@@ -625,6 +634,27 @@ def _timing_adjustment(pot, original, comparison, later, entries):
             return LossPotTimingAdjustment(candidate.day, record.document_id, record.source)
         return None
     return None
+
+
+def _bank_anchor(row, start, prior, previous_day):
+    """Startpunkt der Fortschreibung ab dem letzten Bankstand. Ist er nicht vergleichbar, bleibt Portmans eigene Rechnung."""
+    if row.comparisons:
+        latest = row.comparisons[-1]
+        if latest.reason != "Abfolge am Referenztag nicht eindeutig" and (latest.difference is not None or row.current is None):
+            return latest.day + timedelta(days=1), RationalAmount.from_decimal(latest.amount.text)
+        return start
+    return (previous_day, prior) if prior is not None else start
+
+
+def _available(row, day, entries, stock_anchor, general_anchor, stock_start):
+    """Stand, mit dem die Bank den nächsten Verkauf verrechnet."""
+    anchor = stock_anchor if row.pot == "STOCK_LOSSES" else general_anchor
+    if anchor is not None and anchor[0] > day:
+        return anchor[1]
+    value = _balance(row.pot, day, entries, stock_anchor, general_anchor)[0]
+    if value is None and row.pot == "OTHER_LOSSES":
+        value = _balance(row.pot, day, entries, stock_start, general_anchor)[0]
+    return value if value is not None else row.current
 
 
 def _balance(pot, day, entries, stock_start, general_start):

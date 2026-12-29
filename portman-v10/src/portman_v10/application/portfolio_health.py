@@ -6,7 +6,7 @@ Statistik (Dezimalzahlen bzw. Gleitkomma). Fehlende Werte bleiben ``None`` und w
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from math import sqrt
@@ -14,7 +14,7 @@ from typing import Mapping
 
 from portman_v10.application.advance_tax import expected_tax_without_church_tax
 from portman_v10.application.contracts import CumulativeReturn, PortfolioReturns
-from portman_v10.application.portfolio_check import FUND_CLASSES, PortfolioRules
+from portman_v10.application.portfolio_check import FUND_CLASSES, KNOWN_CLASSES, PortfolioRules
 from portman_v10.domain.rational import RationalAmount
 
 ZERO = RationalAmount(0)
@@ -27,6 +27,7 @@ CORRELATION_MIN_SHARE = 0.001  # kleinere Anlageklassen (unter 0,1 % des Depots)
 STRESS_SHARE = 5  # das schlechteste Fünftel der Wochen
 # Gewinne können nach einem Jahr Haltedauer steuerfrei sein (§ 23 EStG); die Abgeltungsteuer passt hier nicht sicher.
 PRIVATE_SALE_CLASSES = frozenset({"crypto", "etc"})
+OLD_PURCHASE_END = date(2009, 1, 1)     # Käufe davor: Bestandsschutz (§ 52 Abs. 28 EStG, § 56 Abs. 6 InvStG)
 
 
 def _decimal(value: RationalAmount) -> Decimal:
@@ -345,6 +346,8 @@ class OpenLot:
     advance: RationalAmount = ZERO          # belegte Vorabpauschalen der Haltedauer, vor Teilfreistellung (§ 19 InvStG)
     legacy_gain: RationalAmount = ZERO      # Fondsanteil von vor 2018: Gewinn bis 31.12.2017, ohne Teilfreistellung (§ 56 InvStG)
     legacy_open: bool = False               # dieser Gewinn ist unbekannt; gerechnet ist er dann mit 0
+    protected: str = ""                     # vor 2009 gekauft: "stock" = ganz steuerfrei, "fund" = steuerfrei bis Ende 2017
+    tax_free: RationalAmount = ZERO         # steuerfreier Teil des Gewinns daraus
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +364,7 @@ class LotPosition:
     tax: RationalAmount | None = None
     advance_gaps: tuple[int, ...] = ()      # Kalenderjahre ohne zuordenbare Vorabpauschale
     legacy_open: bool = False               # Wert vom 31.12.2017 fehlt für mindestens einen Kaufposten; Steuer unsicher
+    old_note: str | None = None             # Hinweis zu Käufen vor 2009
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,11 +380,28 @@ class SaleSimulation:
     advance: RationalAmount = ZERO          # vom Gewinn abgezogene belegte Vorabpauschalen
     legacy_gain: RationalAmount = ZERO      # Gewinn bis 31.12.2017 ohne Teilfreistellung
     legacy_open: bool = False
+    tax_free: RationalAmount = ZERO         # steuerfreier Gewinn aus Käufen vor 2009
+    old_note: str | None = None
 
 
-def taxable_gain(gain, advance, legacy_gain, exemption) -> RationalAmount:
-    """Steuerpflichtiger Teil: Teilfreistellung nur auf den Gewinn ab 2018 (§ 56 Abs. 2 und 3 InvStG)."""
-    return (gain - advance) * (ONE - exemption) + legacy_gain * exemption
+def taxable_gain(gain, advance, legacy_gain, exemption, tax_free=ZERO) -> RationalAmount:
+    """Steuerpflichtiger Teil: Teilfreistellung nur auf den Gewinn ab 2018 (§ 56 Abs. 2 und 3 InvStG), ohne den steuerfreien
+    Gewinn aus Käufen vor 2009."""
+    return (gain - tax_free - advance) * (ONE - exemption) + legacy_gain * exemption
+
+
+def old_purchase_note(lots) -> str | None:
+    """Hinweis zu Käufen vor 2009 in den betrachteten Kaufposten."""
+    kinds = {lot.protected for lot in lots}
+    if "stock" in kinds:
+        return "Vor 2009 gekaufte Aktien sind steuerfrei und hier ohne Steuer gerechnet."
+    if "fund" in kinds:
+        unknown = any(lot.protected == "fund" and lot.legacy_open for lot in lots)
+        return ("Vor 2009 gekaufte Fondsanteile: Der Gewinn bis Ende 2017 ist steuerfrei. "
+                + ("Der Wert vom 31.12.2017 fehlt, deshalb ist der ganze Gewinn gerechnet; die Steuer ist eher niedriger. " if unknown else "")
+                + "Für den Gewinn ab 2018 gilt ein persönlicher Freibetrag von 100.000 €. Die Bank zieht die Steuer trotzdem ab, "
+                "zurück gibt es sie über die Steuererklärung.")
+    return None
 
 
 def _total(values) -> RationalAmount | None:
@@ -394,9 +415,20 @@ def _valued(quantity, lot: OpenLot, price, exemption) -> OpenLot:
     gain = value - cost if value is not None and cost is not None else None
     advance = lot.advance * (quantity / lot.quantity)
     legacy = lot.legacy_gain * (quantity / lot.quantity)
+    free = (gain or ZERO) if lot.protected == "stock" else lot.tax_free * (quantity / lot.quantity)
     return OpenLot(lot.acquired_on, quantity, cost, value, gain,
-                   taxable_gain(gain, advance, legacy, exemption) if gain is not None and exemption is not None else None,
-                   advance, legacy, lot.legacy_open)
+                   taxable_gain(gain, advance, legacy, exemption, free) if gain is not None and exemption is not None else None,
+                   advance, legacy, lot.legacy_open, lot.protected, free)
+
+
+def _with_protection(lot: OpenLot, asset_class) -> OpenLot:
+    if lot.acquired_on is None or lot.acquired_on >= OLD_PURCHASE_END:
+        return lot
+    if asset_class == "stock":
+        return replace(lot, protected="stock")
+    if asset_class in FUND_CLASSES:         # Der Gewinn bis Ende 2017 ist hier steuerfrei statt nur ohne Teilfreistellung
+        return replace(lot, protected="fund", tax_free=lot.legacy_gain, legacy_gain=ZERO)
+    return lot
 
 
 def simulate_sale(position: LotPosition, quantity: RationalAmount) -> SaleSimulation:
@@ -418,16 +450,17 @@ def simulate_sale(position: LotPosition, quantity: RationalAmount) -> SaleSimula
     gain = proceeds - cost if proceeds is not None and cost is not None else None
     advance = sum((lot.advance for lot in used), ZERO)
     legacy = sum((lot.legacy_gain for lot in used), ZERO)
-    taxable = taxable_gain(gain, advance, legacy, position.exemption) if gain is not None and position.exemption is not None else None
+    free = sum((lot.tax_free for lot in used), ZERO)
+    taxable = taxable_gain(gain, advance, legacy, position.exemption, free) if gain is not None and position.exemption is not None else None
     tax = expected_tax_without_church_tax(taxable, ZERO) if taxable is not None else None
     return SaleSimulation(quantity, proceeds, cost, gain, taxable, tax,
                           proceeds - tax if proceeds is not None and tax is not None else None, tuple(used), advance,
-                          legacy, legacy_uncertain(used, position.exemption))
+                          legacy, legacy_uncertain(used, position.exemption), free, old_purchase_note(used))
 
 
 def legacy_uncertain(lots, exemption) -> bool:
     """Ohne Teilfreistellung ist der Gewinn bis Ende 2017 für die Steuer gleichgültig."""
-    return exemption is not None and ZERO < exemption and any(lot.legacy_open for lot in lots)
+    return exemption is not None and ZERO < exemption and any(lot.legacy_open and not lot.protected for lot in lots)
 
 
 def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, exemption, problem, advance_gaps=()) -> LotPosition:
@@ -437,13 +470,18 @@ def lot_position(account_id, instrument_id, quantity, price, lots, asset_class, 
         exemption, note = None, "Steuer nicht berechnet: Nach einem Jahr Haltedauer kann der Gewinn steuerfrei sein (§ 23 EStG)."
     elif asset_class in FUND_CLASSES and exemption is None:
         note = "Steuer nicht berechnet: Teilfreistellung des Fonds ist nicht hinterlegt."
+    elif asset_class not in KNOWN_CLASSES:
+        exemption, note = None, "Steuer nicht berechnet: Die Anlageklasse ist nicht hinterlegt."
     elif asset_class not in FUND_CLASSES:
         exemption = ZERO
+        if asset_class != "stock" and any(lot.acquired_on is not None and lot.acquired_on < OLD_PURCHASE_END for lot in lots):
+            exemption, note = None, "Steuer nicht berechnet: Bei Käufen vor 2009 kann der Gewinn steuerfrei sein, je nach Papier."
+    lots = tuple(_with_protection(lot, asset_class) for lot in lots)
     base = LotPosition(account_id, instrument_id, quantity, price,
                        tuple(_valued(lot.quantity, lot, price, exemption) for lot in lots), exemption, note, problem)
     sale = simulate_sale(base, quantity)
     return LotPosition(account_id, instrument_id, quantity, price, base.lots, exemption, note, problem, sale.gain, sale.tax,
-                       tuple(advance_gaps) if asset_class in FUND_CLASSES else (), sale.legacy_open)
+                       tuple(advance_gaps) if asset_class in FUND_CLASSES else (), sale.legacy_open, sale.old_note)
 
 
 @dataclass(frozen=True, slots=True)

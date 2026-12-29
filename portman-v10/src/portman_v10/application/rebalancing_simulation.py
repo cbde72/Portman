@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 
 from portman_v10.application.portfolio_check import KNOWN_CLASSES, distribute_new_money
-from portman_v10.application.portfolio_health import LotPosition, OpenLot, legacy_uncertain, simulate_sale, taxable_gain
+from portman_v10.application.portfolio_health import LotPosition, OpenLot, legacy_uncertain, old_purchase_note, simulate_sale, taxable_gain
 from portman_v10.domain.rational import RationalAmount
 
 ZERO, ONE, HUNDRED = RationalAmount(0), RationalAmount(1), RationalAmount(100)
@@ -108,6 +108,7 @@ class TaxState:
     next_exemption: RationalAmount | None = None
     own: tuple[str, ...] = ()               # vom Nutzer überschriebene Angaben
     exemption_as_of: date | None = None     # Tag des Bankstands hinter ``exemption``; None = aus Auftrag und Verbräuchen
+    bank_pots: tuple[str, ...] = ()         # Töpfe, bei denen der Stand der Bank gilt, weil Portmans eigene Rechnung abweicht oder fehlt
 
     @property
     def missing(self) -> tuple[str, ...]:
@@ -160,6 +161,8 @@ class TradeResult:
     legacy_gain: RationalAmount = ZERO      # Gewinn bis 31.12.2017 ohne Teilfreistellung
     legacy_open: bool = False               # dieser Gewinn ist unbekannt, die Steuer kann höher sein
     advance_gaps: tuple[int, ...] = ()      # Jahre ohne belegte Vorabpauschale, die Steuer kann niedriger sein
+    tax_free: RationalAmount = ZERO         # steuerfreier Gewinn aus Käufen vor 2009
+    old_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,13 +249,16 @@ class _Book:
             problem = "Der FIFO-Gewinn ist nicht berechenbar."
         if problem is not None:
             return TradeResult(trade, quantity, volume, fee, subject_id=subject_id, problem=problem)
-        cost, advance, legacy, lots = sale.cost, sale.advance, sale.legacy_gain, sale.lots
+        cost, advance, legacy, lots, free = sale.cost, sale.advance, sale.legacy_gain, sale.lots, sale.tax_free
         if ZERO < before:                   # Zweiter Auftrag derselben Position: FIFO läuft dort weiter, wo der erste aufhörte
             earlier = simulate_sale(position, before)
             cost, advance, legacy = cost - earlier.cost, advance - earlier.advance, legacy - earlier.legacy_gain
+            free = free - earlier.tax_free
             lots = _rest(lots, before)
         gain = volume - fee - cost
-        taxable = taxable_gain(gain, advance, legacy, position.exemption)
+        # Die Verkaufsgebühr mindert auch den steuerfreien Gewinn, anteilig nach Stück.
+        free = free - fee * (sum((lot.quantity for lot in lots if lot.protected == "stock"), ZERO) / quantity)
+        taxable = taxable_gain(gain, advance, legacy, position.exemption, free)
         old = settle(self.states[subject_id], *self.totals[subject_id])
         new = settle(self.states[subject_id], *self._with(subject_id, asset_class, taxable))
         change = taxable - (new.base - old.base)
@@ -261,7 +267,7 @@ class _Book:
                            change if ZERO < taxable else ZERO, ZERO - change if taxable < ZERO else ZERO,
                            new.exemption_used - old.exemption_used, tax, volume - fee - tax, lots, subject_id,
                            legacy_gain=legacy, legacy_open=legacy_uncertain(lots, position.exemption),
-                           advance_gaps=_gaps(position, lots) if position.exemption != ONE else ())
+                           advance_gaps=_gaps(position, lots) if position.exemption != ONE else (), tax_free=free, old_note=old_purchase_note(lots))
 
     def _with(self, subject_id, asset_class, taxable):
         stock, other = self.totals[subject_id]

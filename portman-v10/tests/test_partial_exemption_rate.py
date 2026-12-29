@@ -62,7 +62,7 @@ class PartialExemptionRateTest(unittest.TestCase):
         workflow = ImportWorkflow(self.store, self.root)
         self.addCleanup(workflow.close)
         for index in range(2):  # zwei Mitteilungen: eine Summe der Sätze (0.6) wäre sinnlos
-            uploaded = workflow.upload_document(DocumentUpload(f"vap-{index}.pdf", make_text_pdf(advance() + f"Ref {index}\n")))
+            uploaded = workflow.upload_document(DocumentUpload(f"vap-{index}.pdf", make_text_pdf(advance().replace("140,18", f"14{index},18"))))
             job = workflow.wait(workflow.start_import(ImportStart((uploaded.document.document_id,))).job_id, 10)
             preview = workflow.get_import_preview(job.import_id)
             workflow.commit_import(CommitImport(job.import_id, preview.revision, f"vap-{index}"))
@@ -75,7 +75,7 @@ class PartialExemptionRateTest(unittest.TestCase):
         self.assertFalse([total for total in overview.totals if total.subtype == "partial_exemption_rate"])
         basis = next(total for total in overview.totals
                      if total.component_type == "advance_detail" and total.subtype == "advance_before_partial_exemption")
-        self.assertEqual(basis.amount, ExactValue("280.36"))
+        self.assertEqual(basis.amount, ExactValue("281.36"))
 
 
 def import_advance(store, root, texts):

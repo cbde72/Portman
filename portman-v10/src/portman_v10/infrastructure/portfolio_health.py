@@ -132,11 +132,13 @@ def lot_advances(connection, account_id: str, instrument_id: str, parts, as_of: 
     Nichts wird geschätzt: Ein fehlendes Jahr bleibt genannt, denn die Steuer kann dann niedriger sein."""
     from portman_v10.application.advance_tax import FIRST_ADVANCE_YEAR, NO_ADVANCE_YEARS, allocate_to_lots
     from portman_v10.infrastructure.realized_gains import open_lots
+    from portman_v10.infrastructure.tax_notices import distinct_notices
 
     totals: dict[int, RationalAmount | None] = {}
-    for row in connection.execute(
-            "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
-            "AND instrument_id=? AND depot_account_id=? AND accrual_date<=?", (instrument_id, account_id, as_of.isoformat())):
+    for row in distinct_notices(connection.execute(
+            "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
+            "AND instrument_id=? AND depot_account_id=? AND accrual_date<=? ORDER BY created_at,notice_id",
+            (instrument_id, account_id, as_of.isoformat()))):
         year = date.fromisoformat(row["accrual_date"]).year - 1
         stated = [item for item in json.loads(row["components_json"])
                   if item.get("category") == "tax_detail" and item.get("kind") == "advance_before_partial_exemption"]

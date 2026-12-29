@@ -5645,7 +5645,7 @@ def create_app(
                               "quantity": share_count(item.quantity), "gain": tone(plain_euro(item.gain, True), item.gain),
                               "tax": plain_euro(item.tax), "tax_note": item.tax_note,
                               "advance_gaps": ", ".join(map(str, item.advance_gaps)) if item.tax is not None else "", "problem": item.problem,
-                              "legacy_open": item.legacy_open and item.tax is not None,
+                              "legacy_open": item.legacy_open and item.tax is not None, "old_note": item.old_note if item.tax is not None else None,
                               "lots": len(item.lots),
                               "sort": {"wert": str((item.price * item.quantity).display(2)) if item.price is not None else "",
                                        "gewinn": str(item.gain.display(2)) if item.gain is not None else "",
@@ -5669,6 +5669,8 @@ def create_app(
                         "oldest": neu_view.german_date(min(days)) if days else None,
                         "youngest": neu_view.german_date(max(days)) if days else None,
                         "exemption": percent_points(chosen.exemption, 0) if chosen.exemption is not None and zero < chosen.exemption else None,
+                        "tax_free": plain_euro(result.tax_free, True) if result.tax_free != zero and result.tax is not None else None,
+                        "old_note": result.old_note if result.tax is not None else None,
                         "legacy_open": result.legacy_open and result.tax is not None, "reason": chosen.problem or chosen.tax_note
                         or ("Mindestens eine Tranche hat keinen Einstand oder der Kurs fehlt." if result.tax is None else None)}
         cost = report.cost

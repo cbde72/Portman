@@ -6707,6 +6707,7 @@ class SQLiteStore:
         from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
                                                           taxable_gross_components)
         from portman_v10.infrastructure.ing_loss_offset_addendum import advance_components_from_addenda
+        from portman_v10.infrastructure.tax_notices import distinct_notices, last_state
 
         if not 1900 <= tax_year <= 2100 or not 1 <= limit <= 2000:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ungültiges Steuerjahr oder ungültige Grenze")
@@ -6768,9 +6769,9 @@ class SQLiteStore:
                 advance_clause = " AND depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 advance_params.extend(account_ids)
             advance = []
-            for row in connection.execute(
-                    "SELECT notice_id,instrument_id,depot_account_id,accrual_date,document_id,components_json FROM instrument_tax_notices "
-                    "WHERE notice_kind='ADVANCE_TAX' AND tax_year=?" + advance_clause + " ORDER BY accrual_date,notice_id", advance_params):
+            for row in distinct_notices(connection.execute(
+                    "SELECT * FROM instrument_tax_notices "
+                    "WHERE notice_kind='ADVANCE_TAX' AND tax_year=?" + advance_clause + " ORDER BY accrual_date,created_at,notice_id", advance_params)):
                 values = []
                 components = advance_components_from_addenda(connection, row["notice_id"], json.loads(row["components_json"]))
                 for item in infer_zero_exemption_for_advance(components):
@@ -6809,12 +6810,15 @@ class SQLiteStore:
             for row in connection.execute(
                     "SELECT s.* FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
                     "WHERE s.tax_year=?" + state_clause + " ORDER BY s.as_of,s.created_at,s.state_id", state_params):
-                latest_states[row["tax_account_id"]] = row
+                known = latest_states.get(row["tax_account_id"], ())
+                latest_states[row["tax_account_id"]] = [*known, row] if known and known[0]["as_of"] == row["as_of"] else [row]
+            latest_states = {key: last_state(rows, self._state_key("before"), self._state_key("after")) for key, rows in latest_states.items()}
             checks, checked = self._tax_state_checks(connection, tax_year, account_ids)
             pot_checks, pot_checked = self._foreign_tax_pot_checks(connection, tax_year, account_ids)
             checks += pot_checks
             checked += pot_checked
-            checks += self._tax_booking_checks(connection, notices)
+            reversals = {row["event_id"] for row, _components in events if row["reversal"]}
+            checks += self._tax_booking_checks(connection, [notice for notice in notices if notice.event_id not in reversals])
             if tax_subject_id is not None:
                 checks += self._zero_order_checks(connection, tax_subject_id, tax_year, notices, advance)
             bank_states = tuple(TaxYearStateEntry(
@@ -6842,6 +6846,7 @@ class SQLiteStore:
         from collections import Counter
 
         from portman_v10.application.contracts import TaxStateGap
+        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR
 
         marks = ",".join("?" for _ in account_ids)
         rows = connection.execute(
@@ -6874,10 +6879,10 @@ class SQLiteStore:
         unlinked = sum((Decimal(row[0]) for row in connection.execute(
             "SELECT c.amount_decimal FROM events e JOIN event_components c ON c.event_id=e.event_id AND c.component_type='other' "
             "AND c.component_subtype='assessment_basis' AND c.amount_decimal IS NOT NULL "
-            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? AND EXISTS (SELECT 1 FROM positions p WHERE "
+            "WHERE " + EVENT_TAX_DAY + " BETWEEN ? AND ? AND EXISTS (SELECT 1 FROM positions p WHERE "
             "p.event_id=e.event_id AND p.account_id IN (" + marks + ")) AND NOT EXISTS (SELECT 1 FROM event_documents d JOIN "
             "tax_year_states s ON s.document_id=d.document_id WHERE d.event_id=e.event_id) "
-            "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)",
+            "AND NOT " + REVERSED_IN_SAME_YEAR,
             (f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31", *account_ids))), Decimal(0))
         gap_days = sorted(item[0] for item in chain if open_befores[item[1]] and item[0])
         gaps = sum(open_befores.values())
@@ -6891,10 +6896,12 @@ class SQLiteStore:
     def _income_coverage(connection, tax_year: int, account_ids):
         """Jahressummen-Abgleich (19.12.2026): Ertrags- und Verkaufsbuchungen des Jahres ganz ohne Steuerangaben (zählen in
         keiner Steuersumme) und erste Buchung des Steuerbezugs überhaupt (davor erfasst Portman nichts)."""
+        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY
+
         marks = ",".join("?" for _ in account_ids)
         untaxed = connection.execute(
             "SELECT COUNT(DISTINCT e.event_id) FROM events e JOIN positions p ON p.event_id=e.event_id AND p.account_id IN (" + marks + ") "
-            "WHERE e.kind IN ('DIVIDEND','INTEREST','REDEMPTION','SELL') AND COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? "
+            "WHERE e.kind IN ('DIVIDEND','INTEREST','REDEMPTION','SELL') AND " + EVENT_TAX_DAY + " BETWEEN ? AND ? "
             "AND NOT EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other')) "
             "AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id OR r.cash_event_id=e.event_id)",
             (*account_ids, f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31")).fetchone()[0]
@@ -7012,32 +7019,39 @@ class SQLiteStore:
         return False
 
     def _tax_year_events(self, connection, tax_year: int, account_ids):
-        """Steuerbelege des Jahres (Valuta, sonst Buchungstag) mit ihren Steuerbestandteilen; gemeinsame Grundlage von
-        get_tax_year_overview und get_tax_by_instrument. ``account_ids`` None = alle Konten."""
+        """Steuerbelege des Jahres (Verkauf: Handelstag, sonst Valuta, ersatzweise Buchungstag) mit ihren Steuerbestandteilen;
+        gemeinsame Grundlage von get_tax_year_overview und get_tax_by_instrument. ``account_ids`` None = alle Konten.
+
+        V10-472: Ein Storno in einem späteren Jahr lässt das Vorjahr unverändert (§ 43a Abs. 3 Satz 7 EStG) und zählt im Jahr
+        des Stornos negativ (``reversal``). Verbrauchte Freistellung des Vorjahres lebt dadurch nicht wieder auf."""
         from portman_v10.application.contracts import TaxComponentValue
+        from portman_v10.application.tax_analysis import infer_zero_exemption_if_full_tax
+        from portman_v10.infrastructure.tax_notices import EVENT_TAX_DAY, REVERSED_IN_SAME_YEAR, later_reversals
 
         first, last = f"{tax_year:04d}-01-01", f"{tax_year:04d}-12-31"
-        account_clause, params = "", [first, last]
+        account_clause, params, account_params = "", [first, last], []
         if account_ids is not None:
             # V10-436: Kontofilter vor den Bestandteilen prüfen; „+“ hält den Durchgang über den Zeitraum (sonst liest SQLite
             # bei großen Konten jeden Vorgang einzeln).
             account_clause = (" AND +e.event_id IN (SELECT sp.event_id FROM positions sp WHERE sp.account_id IN ("
                               + ",".join("?" for _ in account_ids) + "))")
-            params.extend(account_ids)
-        events = connection.execute(
-            "SELECT e.event_id,COALESCE(e.value_date,e.booking_date) AS tax_day,e.kind,e.original_text FROM events e "
-            "WHERE COALESCE(e.value_date,e.booking_date) BETWEEN ? AND ? " + account_clause +
+            account_params = list(account_ids)
+        select = "SELECT e.event_id," + EVENT_TAX_DAY + " AS tax_day,e.kind,e.original_text,0 AS reversal FROM events e WHERE "
+        relevant = (
             " AND (EXISTS (SELECT 1 FROM event_components c WHERE c.event_id=e.event_id AND c.component_type IN ('tax','other'))"
             # Renault-Zinsen (20.12.2026): Zinsgutschriften auf Konten mit deutscher IBAN zählen auch ohne Steuerangaben (im
             # Freistellungsauftrag); ihre Bemessungsgrundlage leitet _derive_domestic_and_fund_bases ab.
             " OR EXISTS (SELECT 1 FROM positions ip JOIN position_cash_types it ON it.position_id=ip.position_id "
             "JOIN account_identifiers ia ON ia.account_id=ip.account_id AND ia.identifier_type='iban' AND upper(ia.value) LIKE 'DE%' "
             "WHERE ip.event_id=e.event_id AND (it.movement_type='INTEREST_CREDIT' OR (it.movement_type='INTEREST_DEBIT' AND "
-            + _INTEREST_REVERSAL_SQL.format(position="ip") + "))))"
-            # Baader-Neuabrechnung (12.12.2026): eine per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre Steuern und
-            # Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
-            " AND NOT EXISTS (SELECT 1 FROM dividend_reversal_links r WHERE r.original_event_id=e.event_id)"
-            " ORDER BY tax_day,e.event_id", params).fetchall()
+            + _INTEREST_REVERSAL_SQL.format(position="ip") + "))))")
+        # Baader-Neuabrechnung (12.12.2026): eine im selben Jahr per Storno verknüpfte Originalabrechnung ist aufgehoben; ihre
+        # Steuern und Erträge zählen nicht mehr (die Stornobuchung selbst trägt keine Steuerbestandteile).
+        events = connection.execute(select + EVENT_TAX_DAY + " BETWEEN ? AND ? " + account_clause + relevant
+                                    + " AND NOT " + REVERSED_IN_SAME_YEAR + " ORDER BY tax_day,e.event_id", params + account_params).fetchall()
+        for link in later_reversals(connection, tax_year):
+            events.extend({**dict(original), "reversal": 1, "reversal_day": link["reversal_day"]} for original in connection.execute(
+                select + "e.event_id=?" + account_clause + relevant, [link["event_id"], *account_params]))
         # Nutzerentscheidung 20.11.2026: Steuerbezug ohne Kirchensteuerpflicht → fehlende KiSt gilt als 0 (manuell).
         no_church_tax_accounts = {row[0] for row in connection.execute(
             "SELECT a.account_id FROM tax_subject_accounts a JOIN tax_subjects s ON s.tax_subject_id=a.tax_subject_id "
@@ -7083,8 +7097,20 @@ class SQLiteStore:
             components = _convert_with_printed_rate(components)
             components = _drop_placeholders_with_known_value(components)
             components = self._derive_domestic_and_fund_bases(connection, row, components)
+            if row["reversal"]:
+                components = tuple(self._reversed_component(value) for value in infer_zero_exemption_if_full_tax(components))
+                row = {**row, "tax_day": row["reversal_day"], "original_text": f"Storno: {row['original_text'] or row['kind']}"}
             result.append((row, components))
+        result.sort(key=lambda entry: (entry[0]["tax_day"], entry[0]["event_id"]))
         return result
+
+    @staticmethod
+    def _reversed_component(value):
+        if value.subtype in _TAX_RATE_KINDS or value.amount is None:
+            return value
+        if value.subtype == "exemption_order_used":
+            return replace(value, amount=ExactValue("0"), derived=True)
+        return replace(value, amount=ExactValue(canonical_decimal(format(-Decimal(value.amount.text), "f"))), derived=True)
 
     def _derive_domestic_and_fund_bases(self, connection, row, components):
         """Jahressummen-Abgleich (19.12.2026), beide als abgeleitet gekennzeichnet, belegte Werte bleiben unverändert:
@@ -7296,6 +7322,7 @@ class SQLiteStore:
         Ein Vorgang zählt beim Wertpapier, wenn er genau eines nennt (Position oder Zuordnung); mit mehreren Wertpapieren
         steht er unter „mehrere“, ohne Wertpapier unter „ohne“ – nie geschätzt aufgeteilt. Vorabpauschalen zählen beim
         Wertpapier ihrer Steuerinformation. Summen exakt, fehlende Werte unbekannt (nie 0)."""
+        from portman_v10.infrastructure.tax_notices import distinct_notices
         from portman_v10.application.contracts import TaxByInstrument, TaxInstrumentRow
         from portman_v10.application.tax_analysis import (infer_zero_exemption_for_advance, infer_zero_exemption_if_full_tax,
                                                           taxable_gross_components)
@@ -7340,10 +7367,10 @@ class SQLiteStore:
             if account_ids is not None:
                 advance_clause = " AND depot_account_id IN (" + ",".join("?" for _ in account_ids) + ")"
                 advance_params.extend(account_ids)
-            for row in connection.execute(
-                    "SELECT instrument_id,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=?"
-                    + advance_clause,
-                    advance_params):
+            for row in distinct_notices(connection.execute(
+                    "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=?"
+                    + advance_clause + " ORDER BY created_at,notice_id",
+                    advance_params)):
                 group_key = ("instrument", row["instrument_id"])
                 counts.setdefault(group_key, [0, 0])[1] += 1
                 buckets.setdefault(group_key, {})
@@ -7367,6 +7394,15 @@ class SQLiteStore:
     _STATE_CHAIN = (("exemption_available", "verfügbarer Freistellungsauftrag"), ("capital_gains_tax", "einbehaltene Kapitalertragsteuer"),
                     ("solidarity_surcharge", "einbehaltener Solidaritätszuschlag"), ("church_tax", "einbehaltene Kirchensteuer"),
                     ("other_balance", "Verrechnungssaldo sonstige"), ("stock_balance", "Verrechnungssaldo Aktien"))
+
+    @staticmethod
+    def _state_key(side):
+        """Vergleichswert eines Jahresstands „vor“ (before) oder „nach“ (after) der Mitteilung."""
+        def key(row):
+            values = json.loads(row["values_json"])
+            return tuple(canonical_decimal(values[f"{name}_{side}"]) if values.get(f"{name}_{side}") is not None else None
+                         for name, _label in SQLiteStore._STATE_CHAIN)
+        return key
 
     @staticmethod
     def _tax_state_checks(connection, tax_year, account_ids):
@@ -9210,6 +9246,8 @@ class SQLiteStore:
         as_of = as_of or date(tax_year, 12, 31)
         if as_of.year != tax_year:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag muss im abgefragten Steuerjahr liegen")
+        from portman_v10.infrastructure.tax_notices import distinct_notices, last_state
+
         connection = self.connect()
         try:
             if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (tax_subject_id,)).fetchone() is None:
@@ -9289,11 +9327,18 @@ class SQLiteStore:
                 "SELECT account_id FROM tax_subject_accounts WHERE tax_subject_id=?", (tax_subject_id,)))
             state = None
             if account_ids:
-                state = connection.execute(
+                rows = connection.execute(
                     "SELECT s.* FROM tax_year_states s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
                     "WHERE s.tax_year=? AND s.as_of IS NOT NULL AND s.as_of<=? AND s.tax_account_id IN ("
-                    + ",".join("?" for _ in account_ids) + ") ORDER BY s.as_of DESC,s.created_at DESC LIMIT 1",
-                    (tax_year, as_of.isoformat(), *account_ids)).fetchone()
+                    + ",".join("?" for _ in account_ids) + ") ORDER BY s.as_of,s.created_at,s.state_id",
+                    (tax_year, as_of.isoformat(), *account_ids)).fetchall()
+                # Der jüngste Tag, an dem die Bank die Freistellung nennt; Stände ohne diese Zeile sagen darüber nichts.
+                stated = [row for row in rows if json.loads(row["values_json"]).get("exemption_available_after") is not None]
+                if stated:
+                    same_day = [row for row in rows if row["as_of"] == stated[-1]["as_of"]]
+                    state = last_state(same_day, self._state_key("before"), self._state_key("after"))
+                    if state not in stated:
+                        state = stated[-1]
             bank_available = bank_as_of = bank_document = None
             if state is not None:
                 values = json.loads(state["values_json"])
@@ -9361,10 +9406,10 @@ class SQLiteStore:
                         detail_values.append(component.amount.text)
                         detail_dates.append(date.fromisoformat(event["tax_day"]))
                         dated_details.append((detail_dates[-1], component.amount.text))
-                advance_rows = connection.execute(
-                    "SELECT accrual_date,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? "
+                advance_rows = distinct_notices(connection.execute(
+                    "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? "
                     "AND depot_account_id IN ("
-                    + ",".join("?" for _ in account_ids) + ")", (tax_year, *account_ids)).fetchall()
+                    + ",".join("?" for _ in account_ids) + ") ORDER BY created_at,notice_id", (tax_year, *account_ids)))
                 from portman_v10.application.tax_analysis import infer_zero_exemption_for_advance
 
                 for advance_row in advance_rows:
@@ -11012,6 +11057,7 @@ class SQLiteStore:
         der Depotaktivität (Belegbestandteile), Vorabpauschale aus Steuerinformationen, sonstige Geldbuchungen mit
         Wertpapierbezug getrennt als „nicht eingeordnet“. Fehlende Einzelwerte machen die Zeile unvollständig, nie null.
         """
+        from portman_v10.infrastructure.tax_notices import distinct_notices
         from portman_v10.application.contracts import InstrumentDepotResult, InstrumentResult, InstrumentResultLine
         from portman_v10.domain.rational import RationalAmount
 
@@ -11070,10 +11116,10 @@ class SQLiteStore:
                         bucket["unknown"] = True
                     if line.amount is not None:
                         bucket["values"].append(RationalAmount.from_decimal(line.amount.text))
-            for notice in connection.execute(
-                    "SELECT notice_id,depot_account_id,components_json FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
-                    "AND instrument_id=? AND accrual_date<=?",
-                    (instrument_id, day)):
+            for notice in distinct_notices(connection.execute(
+                    "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' "
+                    "AND instrument_id=? AND accrual_date<=? ORDER BY created_at,notice_id",
+                    (instrument_id, day))):
                 for component in json.loads(notice["components_json"]):
                     if component["category"] != "tax_detail" or component["kind"] in _TAX_RATE_KINDS:
                         continue
@@ -13617,6 +13663,7 @@ class SQLiteStore:
         from portman_v10.application.advance_tax import (
             advance_per_unit, compare, reversed_notices, taxable_after_partial_exemption, weighted_units, within_price_tolerance)
         from portman_v10.application.contracts import AdvanceTaxCheck, AdvanceTaxRecalculation
+        from portman_v10.infrastructure.tax_notices import distinct_notices
         from portman_v10.infrastructure.cached_closes import CachedCloses
         from portman_v10.infrastructure.performance_bridge import _PriceBook
         from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
@@ -13631,9 +13678,9 @@ class SQLiteStore:
             closes = stack.enter_context(CachedCloses(self.path.parent, SplitPriceAdjuster(connection)))
             overviews: dict = {}
             checks = []
-            notices = connection.execute(
-                "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,notice_id",
-                (tax_year,)).fetchall()
+            notices = distinct_notices(connection.execute(
+                "SELECT * FROM instrument_tax_notices WHERE notice_kind='ADVANCE_TAX' AND tax_year=? ORDER BY accrual_date,created_at,notice_id",
+                (tax_year,)))
 
             def stated(row):
                 values = {item.get("kind"): item.get("amount") for item in json.loads(row["components_json"])

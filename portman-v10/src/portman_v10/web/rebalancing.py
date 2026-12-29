@@ -87,6 +87,7 @@ def register_rebalancing(app, workflow, *, euro, percent, number, count, class_l
                          "problem": item.problem, "cost": money(item.cost), "gain": money(item.gain, True), "gain_tone": tone(item.gain),
                          "advance": money(item.advance) if item.advance != ZERO else None, "legacy_open": item.legacy_open,
                          "legacy": money(item.legacy_gain, True) if item.legacy_gain != ZERO else None,
+                         "tax_free": money(item.tax_free, True) if item.tax_free != ZERO else None, "old_note": item.old_note,
                          "advance_gaps": ", ".join(map(str, item.advance_gaps)), "taxable": money(item.taxable, True),
                          "offset": money(item.offset), "to_pot": money(item.to_pot) if item.to_pot is not None and ZERO < item.to_pot else None,
                          "exemption": money(item.exemption_used), "tax": money(item.tax), "refund": item.tax is not None and item.tax < ZERO,
@@ -112,6 +113,7 @@ def register_rebalancing(app, workflow, *, euro, percent, number, count, class_l
                 "fields": [{"name": name, "label": label, "own": plain(getattr(own, name)) if own and not outdated else "",
                             "portman": portman(name) if name in state.own else None,
                             "now": money(getattr(state, name)) if getattr(state, name) is not None else "unbekannt",
+                            "bank": name in base.bank_pots and name not in state.own,
                             "after": money(after(end)) if end is not None else None}
                            for name, label, after in (("exemption", "Freistellung frei", lambda e: (e.state.exemption or ZERO) - e.end.exemption_used),
                                                       ("stock_pot", "Aktienverluste", lambda e: e.end.stock_pot),
