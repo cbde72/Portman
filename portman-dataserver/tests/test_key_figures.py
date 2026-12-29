@@ -73,7 +73,7 @@ class RunTests(unittest.TestCase):
         (self.data / "yahoo_daily_updates.json").write_text(json.dumps({"securities": [
             {"isin": "XX0000000000", "quotes": [{"date": TODAY.isoformat(), "close": 6, "adjusted_close": 6}]}]}), encoding="utf-8")
         for name, value in (("DATA_DIR", self.data), ("CATALOG", self.data / "yahoo_initial_prices.json"),
-                            ("UPDATES", self.data / "yahoo_daily_updates.json"), ("OUTPUT", self.data / "key_figures.json"), ("PAUSE_SECONDS", 0)):
+                            ("PRICES", (self.data / "yahoo_initial_prices.json", self.data / "yahoo_daily_updates.json")), ("OUTPUT", self.data / "key_figures.json"), ("PAUSE_SECONDS", 0)):
             patcher = patch.object(kf, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)

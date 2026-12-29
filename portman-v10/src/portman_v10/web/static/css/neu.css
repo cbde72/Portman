@@ -1379,6 +1379,11 @@ html:not(.js) .import-view .js-only { display: none; }
 .sec-sum { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
 .sec-sum dd { margin: 0; text-align: right; }
 .sec-sum .total { padding-top: 6px; border-top: 1px solid var(--border); font-weight: 600; }
+/* Watchlist (V10-461) */
+.watch-add { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 14px; margin-bottom: 14px; }
+.watch-add label, .watch-edit label { display: grid; gap: 4px; font-size: var(--type-2); color: var(--text-2); }
+.watch-add input, .watch-edit input[type="text"] { font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.watch-edit summary { cursor: pointer; color: var(--accent); } .watch-edit form { display: grid; gap: 8px; margin-top: 8px; min-width: 190px; }
 .security-returns .chip { margin-top: 4px; }
 .security-returns th, .security-returns td { padding-left: 10px; padding-right: 10px; }
 .security-returns th, .security-returns td:first-child { white-space: normal; }

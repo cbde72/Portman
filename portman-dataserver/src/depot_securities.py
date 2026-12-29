@@ -5,6 +5,7 @@ Die Marktkapitalisierungen und Branchenzuordnungen brauchen diese Liste für Akt
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import date, timedelta
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Any
 from urllib.request import Request, urlopen
 
 FILE_NAME = "depot_securities.json"
+REQUESTED_NAME = "requested_securities.json"
+MAX_REQUESTED = 500
 KEEP_DAYS = 90
 MAX_ROWS = 2000
 _LOCK = threading.Lock()
@@ -50,6 +53,41 @@ def remember(data_dir: Path, rows: list[dict[str, Any]], today: date | None = No
         temporary = data_dir / (FILE_NAME + ".tmp")
         temporary.write_text(json.dumps({"securities": merged}, ensure_ascii=False, indent=1), encoding="utf-8")
         temporary.replace(data_dir / FILE_NAME)
+
+
+def valid_isin(value: Any) -> bool:
+    """Aufbau und Prüfziffer einer ISIN."""
+    text = str(value or "")
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", text):
+        return False
+    digits = "".join(str(int(char, 36)) for char in text)
+    return sum(sum(divmod(int(digit) * (1 + position % 2), 10)) for position, digit in enumerate(reversed(digits))) % 10 == 0
+
+
+def requested(data_dir: Path) -> dict[str, str]:
+    """ISINs, nach deren Kursen vergeblich gefragt wurde, mit dem Tag der letzten Anfrage."""
+    try:
+        stored = json.loads((data_dir / REQUESTED_NAME).read_text(encoding="utf-8"))
+        return {isin: str(day) for isin, day in stored.items() if valid_isin(isin)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def remember_request(data_dir: Path, isin: str, today: date | None = None) -> None:
+    """Merkt eine unbekannte ISIN für die automatische Aufnahme; höchstens ein Schreibvorgang je ISIN und Tag."""
+    today = today or date.today()
+    if not valid_isin(isin):
+        return
+    with _LOCK:
+        known = requested(data_dir)
+        if known.get(isin) == today.isoformat() or (isin not in known and len(known) >= MAX_REQUESTED):
+            return
+        oldest = (today - timedelta(days=KEEP_DAYS)).isoformat()
+        known = {**{key: day for key, day in known.items() if day >= oldest}, isin: today.isoformat()}
+        data_dir.mkdir(parents=True, exist_ok=True)
+        temporary = data_dir / (REQUESTED_NAME + ".tmp")
+        temporary.write_text(json.dumps(known), encoding="utf-8")
+        temporary.replace(data_dir / REQUESTED_NAME)
 
 
 def combined_rows(base: str, catalog: dict[str, Any], limit: int | None = None) -> list[dict[str, Any]]:

@@ -12,7 +12,7 @@ RESULTS = "rechenstand.sqlite"
 SETTINGS = "server-abgleich.json"
 # Bleibt auf jedem Gerät für sich: Sicherungen, Protokolle, Belegordner-Einstellung und die Adresse des Servers.
 LOCAL_FOLDERS = frozenset({"backups", "hintergrund"})
-LOCAL_FILES = frozenset({"hintergrund.json", SETTINGS})
+LOCAL_FILES = frozenset({"hintergrund.json", "kursserver-kontakt.json", SETTINGS})
 # Wählbare Teile. Die Datenbank geht immer mit; was nicht gewählt ist, behält der Server in seiner eigenen Fassung.
 GROUPS = ("belege", "einstellungen", "kursdaten", "auswertungen")
 MAX_FILES = 50_000

@@ -110,7 +110,7 @@ def stale_accounts(activity, as_of: date) -> tuple[StaleAccount, ...]:
 # Hinweise ------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class Hint:
-    kind: str                          # laufzeit, rebalancing, dividende, konto, freistellung, kursmarke
+    kind: str                          # laufzeit, rebalancing, dividende, konto, freistellung, kursmarke, kursquelle
     urgent: bool
     subject: str                       # Konto-, Wertpapier- oder Klassenschlüssel
     day: date | None = None

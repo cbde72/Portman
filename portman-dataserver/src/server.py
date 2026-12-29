@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import re
+import shutil
 import statistics
 import zipfile
 from functools import lru_cache
@@ -26,8 +27,13 @@ from zoneinfo import ZoneInfo
 from holdings_scheduler import ishares_rows, xlsx_to_rows
 from yahoo_live_quotes import refresh as refresh_yahoo_live_quotes
 import api_budget
+import backup_scheduler
 import depot_securities
+import earnings_scheduler
+import economy_scheduler
 import market_cap_store
+import price_check
+import yahoo_added
 from status_log import configure_logging, send_gotify, status
 
 from portfolio_config import config_section
@@ -216,6 +222,7 @@ def classify_replication(value: Any) -> tuple[str, str]:
 DATA_FILE = DATA_DIR / "yahoo_initial_prices.json"
 YAHOO_DAILY_UPDATES_FILE = DATA_DIR / "yahoo_daily_updates.json"
 YAHOO_BITCOIN_FILE = DATA_DIR / "bitcoin_yahoo_prices.json"
+YAHOO_ADDED_FILE = DATA_DIR / yahoo_added.FILE_NAME
 ALPHA_VANTAGE_FILE = DATA_DIR / "alpha_vantage_prices.json"
 EODHD_FILE = DATA_DIR / "eodhd_prices.json"
 LEEWAY_FILE = DATA_DIR / "leeway_prices.json"
@@ -252,6 +259,8 @@ WEB_PAGES = {
     "/holdings/positions": ("holdings-positions.html", "ETF-Bestandteile"),
     "/holdings/combined": ("holdings-combined.html", "Kombinierte Bestände"),
     "/fundamentals": ("fundamentals.html", "Kennzahlen"),
+    "/pruefung": ("check.html", "Prüfung"),
+    "/wirtschaft": ("economy.html", "Termine & Zinsen"),
     "/howto": ("howto.html", "Datenquellen"),
     "/install": ("installation.html", "Installation"),
     "/api/v1/docs": ("api.html", "API"),
@@ -394,6 +403,8 @@ class DataStore:
         self.yahoo = load_yahoo_data()
         self.yahoo.update(load_yahoo_bitcoin_data())
         self.yahoo_bitcoin_mtime = self._mtime(YAHOO_BITCOIN_FILE)
+        self.yahoo_added_mtime = None
+        self._merge_added()
         self.yahoo_live_mtime = None
         self.yahoo_live_quotes = {}
         self.yahoo_daily_mtime = None
@@ -474,6 +485,16 @@ class DataStore:
         except OSError:
             return None
 
+    def _merge_added(self) -> bool:
+        """Selbsttätig aufgenommene Wertpapiere; vorhandene Kursreihen werden nie ersetzt. Liefert, ob neue dazukamen."""
+        mtime = self._mtime(YAHOO_ADDED_FILE)
+        if mtime == self.yahoo_added_mtime:
+            return False
+        new = {isin: item for isin, item in load_provider_data(YAHOO_ADDED_FILE).items() if isin not in self.yahoo}
+        self.yahoo.update(new)
+        self.yahoo_added_mtime = mtime
+        return bool(new)
+
     def _merge_yahoo_daily_updates(self) -> None:
         """Hängt fehlende Tage aus dem kleinen Yahoo-Overlay an die Basis-Historie an."""
         if not YAHOO_DAILY_UPDATES_FILE.is_file():
@@ -503,9 +524,12 @@ class DataStore:
                     self.yahoo.pop(symbol, None)
                 self.yahoo.update(load_yahoo_bitcoin_data())
                 self.yahoo_bitcoin_mtime = current_mtime
+            added = self._merge_added()
             current_mtime = self._mtime(YAHOO_DAILY_UPDATES_FILE)
-            if current_mtime != self.yahoo_daily_mtime:
+            if added or current_mtime != self.yahoo_daily_mtime:
                 self._merge_yahoo_daily_updates()
+            if added and os.environ.get("PORTMAN_SECURITY_CATALOG"):
+                write_catalog(self.yahoo)   # damit auch die übrigen Anbieter die neuen Papiere abrufen
             current_mtime = self._mtime(YAHOO_LIVE_FILE)
             if current_mtime != self.yahoo_live_mtime:
                 self.yahoo_live_quotes = json.loads(YAHOO_LIVE_FILE.read_text(encoding="utf-8")).get("data", {}) if YAHOO_LIVE_FILE.is_file() else {}
@@ -562,6 +586,66 @@ class DataStore:
                 "sec": self.sec,
                 "fonds_nav": self.fonds_nav,
             }
+
+
+def write_catalog(yahoo: dict[str, dict[str, Any]]) -> Path:
+    """Stammdaten für die Anbieterabrufe, ohne die große Kurshistorie."""
+    catalog = DATA_DIR / "fetcher_security_catalog.json"
+    temporary = catalog.with_suffix(".json.tmp")
+    securities = [{key: value for key, value in item.items() if key not in {"quotes", "intraday_quotes", "events", "series"}} for item in yahoo.values()]
+    temporary.write_text(json.dumps({"securities": securities}, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(catalog)
+    return catalog
+
+
+# Zugang je Quelle: Name der Umgebungsvariable und, was ohne ihn oder trotz seiner fehlt.
+PROVIDER_ACCESS = {
+    "alpha_vantage": "ALPHA_VANTAGE_API_KEY", "eodhd": "EODHD_API_KEY", "leeway": "LEEWAY_API_KEY", "finnhub": "FINNHUB_API_KEY",
+    "sifting": "SIFTING_API_KEY", "quandl": "NASDAQ_DATA_LINK_API_KEY", "divvydiary": "DIVVYDIARY_ICAL_URL", "tiingo": "TIINGO_API_KEY",
+    "twelve_data": "TWELVE_DATA_API_KEY", "coingecko": "COINGECKO_API_KEY", "fmp": "FMP_API_KEY", "marketstack": "MARKETSTACK_API_KEY",
+}
+
+
+def provider_state(name: str) -> dict[str, Any]:
+    """Ob ein Zugang eingerichtet ist und warum eine Quelle dauerhaft leer bleibt; der Zugang selbst wird nie ausgegeben."""
+    variable = PROVIDER_ACCESS.get(name)
+    configured = variable is None or bool(os.environ.get(variable))
+    note = None
+    if not configured:
+        note = ("Kein Kalenderlink eingerichtet; Dividendentermine kommen von den öffentlichen Wertpapierseiten." if name == "divvydiary"
+                else "Kein Zugangsschlüssel eingerichtet.")
+    elif name == "finnhub":
+        note = "Der kostenlose Zugang liefert keine Tageskurse, nur aktuelle Kurse für US-Aktien."
+    elif name == "quandl" and not (DATA_DIR / "nasdaq_dataset_map.json").is_file():
+        note = "Zuordnung nasdaq_dataset_map.json fehlt; ohne sie wird nichts abgerufen."
+    return {"configured": configured, "note": note}
+
+
+_QUALITY_LOCK = threading.Lock()
+_QUALITY: tuple[float, Any] = (0.0, None)
+QUALITY_SECONDS = 600
+
+
+def quality(store) -> dict[str, Any]:
+    """Quellenvergleich, höchstens alle zehn Minuten neu berechnet."""
+    global _QUALITY
+    with _QUALITY_LOCK:
+        stamp, result = _QUALITY
+        if result is None or time.monotonic() - stamp > QUALITY_SECONDS:
+            providers = store.get()
+            view = {**providers, "yahoo": {isin: _correct_yahoo_item(isin, "yahoo", item) for isin, item in providers.get("yahoo", {}).items()}}
+            result = price_check.check(view, store.ecb, datetime.now(BERLIN_TZ).date())
+            _QUALITY = (time.monotonic(), result)
+        return result
+
+
+def price_issues(store) -> int | None:
+    """Zahl für die Statusseite; ein Fehler im Vergleich darf die Statusabfrage (auch der Aktualisierung) nicht stören."""
+    try:
+        return quality(store)["affecting_portman"]
+    except Exception:  # noqa: BLE001
+        LOG.exception("Quellenvergleich fehlgeschlagen")
+        return None
 
 
 def load_last_runs() -> dict[str, float]:
@@ -651,6 +735,10 @@ def start_fetcher(interval_hours: float) -> None:
         ("Kennzahlen", "key_figures_scheduler.py", None),
         ("ETF-Positionslisten", "holdings_scheduler.py", None),
         ("Marktkapitalisierungen", "market_cap_scheduler.py", None),
+        ("Neue Wertpapiere", "yahoo_added.py", None),
+        ("Wirtschaftsdaten", "economy_scheduler.py", None),
+        ("Quartalstermine", "earnings_scheduler.py", None),
+        ("Sicherung", "backup_scheduler.py", None),
     )
     provider_intervals = {
         "Yahoo Finance täglich": 2.0,
@@ -667,6 +755,11 @@ def start_fetcher(interval_hours: float) -> None:
         "Kennzahlen": 24.0,
         # Öffentliche Seiten, je ISIN ein Abruf mit 3 s Abstand: einmal am Tag genügt (Termine ändern sich selten).
         "DivvyDiary Wertpapierseiten": 24.0,
+        # Meist ohne Internetabruf: Nur unbekannte ISINs werden gesucht, eine erfolglose Suche ruht 30 Tage.
+        "Neue Wertpapiere": 2.0,
+        "Wirtschaftsdaten": 24.0,
+        "Quartalstermine": 24.0,
+        "Sicherung": 24.0,
     }
 
     # Nach einem Neustart nur nachholen, was wirklich fällig ist.
@@ -919,6 +1012,11 @@ def api_openapi_spec() -> dict[str, Any]:
         "paths": {
             "/api/v1/providers": {"get": {"summary": "Datenanbieter und Datensätze auflisten", "responses": {"200": ok}}},
             "/api/v1/status": {"get": {"summary": "Lokalen Datenbestand und Größen anzeigen", "responses": {"200": ok}}},
+            "/api/v1/quality": {"get": {"summary": "Quellenvergleich: abweichende, sprunghafte und veraltete Kurse", "responses": {"200": ok}}},
+            "/api/v1/maintenance": {"get": {"summary": "Automatisch aufgenommene Wertpapiere und vorhandene Sicherungen", "responses": {"200": ok}}},
+            "/api/v1/backups/{name}": {"get": {"summary": "Sicherung der Kursdaten herunterladen", "parameters": [{"name": "name", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": {"description": "Archiv"}, "404": {"description": "Nicht vorhanden"}}}},
+            "/api/v1/economy": {"get": {"summary": "Inflation und Leitzinsen (EZB)", "responses": {"200": ok}}},
+            "/api/v1/earnings": {"get": {"summary": "Termine der nächsten Quartalszahlen", "responses": {"200": ok}}},
             "/api/v1/securities": {"get": {"summary": "Wertpapierliste abfragen", "parameters": [query("provider", "Anbieter-ID oder all"), query("q", "Suche nach ISIN, Name oder Symbol"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/security/{isin}": {"get": {"summary": "Alle lokal gespeicherten Daten eines Wertpapiers abrufen", "parameters": [{"name": "isin", "in": "path", "required": True, "schema": {"type": "string"}}, query("provider", "Anbieter-ID")], "responses": {"200": ok, "404": {"description": "ISIN nicht gefunden"}}}},
             "/api/v1/yahoo/refresh": {"post": {"summary": "Aktuelle Yahoo-Notierungen aller Wertpapiere abrufen", "responses": {"200": ok}}},
@@ -1039,6 +1137,13 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
             except OSError as error:
                 LOG.warning("Wertpapierliste konnte nicht gespeichert werden: %s", type(error).__name__)
             self._combined_holdings(params, rows)
+
+        def _remember_unknown(self, isin: str) -> None:
+            """Unbekanntes Wertpapier für die automatische Aufnahme vormerken; die Antwort hängt nicht davon ab."""
+            try:
+                depot_securities.remember_request(DATA_DIR, isin)
+            except OSError as error:
+                LOG.warning("Unbekannte ISIN konnte nicht vorgemerkt werden: %s", type(error).__name__)
 
         def _json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1576,6 +1681,12 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     "tiingo": TIINGO_FILE, "twelve_data": TWELVE_DATA_FILE, "coingecko": COINGECKO_FILE, "fmp": FMP_FILE,
                     "marketstack": MARKETSTACK_FILE, "sec": SEC_FILE, "fonds_nav": FONDS_NAV_FILE,
                 }
+
+                def latest_date(name, items):
+                    """Letzter gespeicherter Kurstag; updated_at ändert sich auch ohne neue Kurse."""
+                    rows = store.ecb if name == "ecb" else (row for item in items.values() for row in item.get("quotes", []))
+                    return max((str(row.get("date") or "")[:10] for row in rows), default="") or None
+
                 self._json(200, {
                     "status": "ok",
                     "limits": api_budget.overview(),
@@ -1584,6 +1695,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                             "securities": len(providers.get(name, {})),
                             "quotes": sum(len(item.get("quotes", [])) for item in providers.get(name, {}).values()),
                             "intraday_quotes": sum(len(item.get("intraday_quotes", [])) for item in providers.get(name, {}).values()),
+                            "latest_date": latest_date(name, providers.get(name, {})),
+                            **provider_state(name),
                             "file_bytes": path.stat().st_size if path.is_file() else 0,
                             "updated_at": datetime.fromtimestamp(max(path.stat().st_mtime, YAHOO_DAILY_UPDATES_FILE.stat().st_mtime) if name == "yahoo" and YAHOO_DAILY_UPDATES_FILE.is_file() else path.stat().st_mtime).astimezone().isoformat() if path.is_file() else None,
                         }
@@ -1593,7 +1706,38 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                     "divvydiary_events": len(store.divvydiary),
                     "eodhd_news": len(store.eodhd_news),
                     "sec_companies": len(providers.get("sec", {})),
+                    "price_issues": price_issues(store),
                 })
+                return
+
+            if parsed.path == "/api/v1/quality":
+                self._json(200, quality(store))
+                return
+
+            if parsed.path == "/api/v1/maintenance":
+                self._json(200, {"new_securities": yahoo_added.overview(DATA_DIR), "backups": backup_scheduler.archives(DATA_DIR)})
+                return
+
+            if parsed.path == "/api/v1/economy":
+                self._json(200, economy_scheduler.load(DATA_DIR))
+                return
+
+            if parsed.path == "/api/v1/earnings":
+                self._json(200, earnings_scheduler.load(DATA_DIR))
+                return
+
+            backup_match = re.fullmatch(r"/api/v1/backups/(kurse-\d{4}-\d{2}-\d{2}\.tar\.gz)", parsed.path)
+            if backup_match:
+                try:
+                    with (DATA_DIR / backup_scheduler.FOLDER / backup_match.group(1)).open("rb") as stream:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/gzip")
+                        self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                        self.send_header("Content-Disposition", f'attachment; filename="{backup_match.group(1)}"')
+                        self.end_headers()
+                        shutil.copyfileobj(stream, self.wfile)
+                except FileNotFoundError:
+                    self._json(404, {"error": "Diese Sicherung gibt es nicht."})
                 return
 
             if parsed.path == "/api/v1/securities":
@@ -1672,6 +1816,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 if item is None:
                     base = providers["yahoo"].get(isin)
                     if base is None:
+                        self._remember_unknown(isin)
                         self._json(404, {"error": "ISIN nicht gefunden"})
                         return
                     item = {"isin": isin, "name": base.get("name"), "symbol": base.get("symbol"), "currency": base.get("currency"), "provider": provider, "status": "not_downloaded", "quotes": []}
@@ -1932,6 +2077,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 item = providers[provider].get(isin)
                 base = base_securities.get(isin)
                 if item is None and base is None:
+                    self._remember_unknown(isin)
                     self._json(404, {"error": "Wertpapier nicht gefunden"})
                     return
                 if item is None:
@@ -2077,14 +2223,7 @@ def main() -> None:
         send_gotify("Portman-Datenserver gestartet", f"Webserver lauscht auf {args.host}:{args.port}.", priority=3)
     if args.auto_fetch:
         # Anbieter brauchen Stammdaten statt der großen Yahoo-Kurshistorie.
-        catalog = DATA_DIR / "fetcher_security_catalog.json"
-        temporary = catalog.with_suffix(".json.tmp")
-        securities = [{key: value for key, value in item.items()
-                       if key not in {"quotes", "intraday_quotes", "events", "series"}}
-                      for item in store.yahoo.values()]
-        temporary.write_text(json.dumps({"securities": securities}, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(catalog)
-        os.environ["PORTMAN_SECURITY_CATALOG"] = str(catalog)
+        os.environ["PORTMAN_SECURITY_CATALOG"] = str(write_catalog(store.yahoo))
         start_fetcher(args.fetch_interval_hours)
         start_previous_close_scheduler()
         start_hourly_quotes_scheduler(store)

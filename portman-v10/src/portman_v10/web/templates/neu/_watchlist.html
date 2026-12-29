@@ -1,0 +1,11 @@
+{# Reiter „Watchlist“ (V10-461) #}
+<h2 class="section-title">Watchlist</h2>
+<p class="section-sub">Wertpapiere, die du beobachtest. Mit dem Schalter „Watchlist“ stehen sie auch in „Wertpapiere“ und „Korrelation“.</p>
+<form method="post" action="{{ url_for('neu_watchlist_save') }}" class="card watch-add" id="an-watch-add"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+  <label>ISIN <input type="text" name="isin" required minlength="12" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+  <label>Name <input type="text" name="name" maxlength="120" placeholder="leer: automatisch" autocomplete="off"></label>
+  <label>Wunschkurs in € <input type="text" name="wunschkurs" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
+  <button type="submit" class="btn btn-primary">Aufnehmen</button>
+</form>
+{% if watch and watch.rows %}{% set watch_edit = true %}{% include "neu/_watchlist_tabelle.html" %}
+{% else %}<div class="empty"><p class="empty-title">{{ "Kein Treffer" if query else "Noch kein Wertpapier auf der Watchlist" }}</p></div>{% endif %}

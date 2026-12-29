@@ -75,6 +75,9 @@
 {%- endmacro %}
 {# Trades: Markierungen „unvollständig“/„unbekannt“/„manuell“ öffnen das Fenster „Daten nachtragen“ (10. Dezember 2026). #}
 {% macro trade_value(c, wide=false) -%}{% if c.amount %}<span{% if c.amount.title %} title="{{ c.amount.title }}"{% endif %}>{{ c.amount.text }}&nbsp;{{ c.amount.currency }}</span>{% if c.partial %}{% if c.fill_url %}{% if wide %} {{ fill_button(c.fill_url, "unvollständig", "unvollständig – fehlende Beträge nachtragen") }}{% else %}<sup>{{ fill_button(c.fill_url, "*", "unvollständig – fehlende Beträge nachtragen") }}</sup>{% endif %}{% else %}<sup title="unvollständig: mindestens ein Beleg ohne Betrag">*</sup>{% endif %}{% endif %}{% if c.manual and c.fill_url %} {{ fill_button(c.fill_url, "manuell" if not wide else c.manual ~ " manuell ergänzt", "manuell ergänzte Beträge ansehen, ändern oder rückgängig machen") }}{% endif %}{% elif c.present %}{% if c.fill_url %}{{ fill_button(c.fill_url, "unbekannt", "Betrag unbekannt – nachtragen") }}{% else %}<span title="Betrag in den Belegen nicht ausgewiesen">unbekannt</span>{% endif %}{% else %}<span title="Kein Beleg im Zeitraum">–</span>{% endif %}{%- endmacro %}
+{# Schalter Watchlist (V10-461): blendet beobachtete Wertpapiere ein, je Gerät gemerkt. #}
+{% macro watch_switch() %}<div class="fee-bar"><a class="switch{% if watch_on %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if watch_on else 'false' }}" id="an-watch-switch"
+  href="{{ url_for('neu_analysis_page', tab=tab, date=as_of_input, step=step, depot=selected_depot or none, q=query or none, jahre=corr_years if tab == 'korrelation' else none, sold='1' if include_sold else none, watch='0' if watch_on else '1') }}"><span class="switch-knob" aria-hidden="true"></span>Watchlist</a></div>{% endmacro %}
 {% block title %}Portfolioanalyse{% endblock %}
 {% block content %}
 <div class="analysis-view" id="analysis-view">
@@ -165,6 +168,7 @@
   {% elif tab == "ziele" %}{% include "neu/_ist_soll.html" %}
   {% elif tab == "simulation" %}{% include "neu/_rebalancing.html" %}
   {% elif tab == "korrelation" %}{% include "neu/_korrelation.html" %}{% if class_corr %}{% include "neu/_korrelation_klassen.html" %}{% endif %}
+  {% elif tab == "watchlist" %}{% include "neu/_watchlist.html" %}
   {% elif tab == "netto" %}{% include "neu/_netto.html" %}
   {% elif tab == "wertpapiere" %}
     {% include "neu/_wertpapier_renditen.html" %}

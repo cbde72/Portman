@@ -17,6 +17,7 @@ from portman_v10.application.everyday import (
     exemption_plan, missing_payments, savings_projection, stale_accounts, term_hints)
 from portman_v10.application.price_marks import mark_hints
 from portman_v10.domain.rational import RationalAmount
+from portman_v10.infrastructure.price_sources import source_hints
 
 EVERYDAY_NAME = "ueberblick.json"
 ZERO = RationalAmount(0)
@@ -127,6 +128,7 @@ def build_hints(service, as_of: date) -> HintReport:
                                      for item in _missing(service, accounts, as_of))),
         ("Kontobewegungen", lambda: tuple(Hint("konto", False, item.account_id, item.last, days=(as_of - item.last).days)
                                           for item in stale_accounts(account_activity(service, accounts, as_of), as_of))),
+        ("Kursquellen", lambda: source_hints(service.store.path.parent, as_of)),
     )
     hints, failed = [], []
     for name, check in checks:

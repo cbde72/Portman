@@ -7,7 +7,7 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 - `GET /api/v1` – Einstiegspunkte und Versionsnummer
 - `GET /api/v1/docs` – Online-Dokumentation
 - `GET /api/v1/openapi.json` – OpenAPI 3.1 Beschreibung
-- `GET /api/v1/status` – lokale Datenmengen, Zeitstempel und Dateigrößen
+- `GET /api/v1/status` – lokale Datenmengen, letzter Kurstag je Quelle (`latest_date`), Zeitstempel und Dateigrößen
 - `GET /api/v1/providers` – Anbieter und vorhandene Datentypen
 
 ## Datenabfragen
@@ -41,6 +41,11 @@ Die API ist eine read-only REST-Schnittstelle. Sie gibt ausschließlich lokal ge
 | `POST /api/v1/depotstand/pruefen` | Depotpositionen prüfen und vereinheitlichen, ohne sie zu speichern. |
 | `GET /api/v1/holdings/combined` | Nach Wertpapier zusammengefasste ETF-Positionen mit gemeinsamer Gewichtung. Standard: ETFs gleich gewichtet; eigene ETF-Anteile durch wiederholte Parameter `allocation=ISIN:Prozent` übergeben. Optional `q`, `limit`, `offset`. |
 | `GET /api/v1/holdings/{ISIN}.csv` oder `.xlsx` | Aktuelle lokale Positionsdatei als CSV beziehungsweise Excel herunterladen |
+| `GET /api/v1/quality` | Quellenvergleich der letzten 60 Tage: Abweichungen, einzelne Fehlkurse, Sprünge, veraltete Kurse. `affecting_portman` zählt nur, was den heutigen Wert betrifft |
+| `GET /api/v1/maintenance` | Vorhandene Sicherungen und automatisch aufgenommene Wertpapiere |
+| `GET /api/v1/economy` | Inflation (HVPI Deutschland und Euroraum) und EZB-Leitzinsen |
+| `GET /api/v1/earnings` | Nächste Quartalstermine, soweit Alpha Vantage oder Leeway sie nennen |
+| `GET /api/v1/backups/{Dateiname}` | Eine Sicherung herunterladen |
 | `GET /api/v1/data?provider=all` | Alle gespeicherten Daten aller Anbieter, einschließlich EZB und DivvyDiary |
 
 Bei Listen liefern `limit` (Standard 1000, maximal 5000) und `offset` (Standard 0) Seiten. `from` und `to` sind inklusive und verwenden `YYYY-MM-DD`. Wenn du alle Felder eines Wertpapiers brauchst, verwende `dataset=all`; bei großen Beständen besser einzelne ISINs und Datensätze abfragen.

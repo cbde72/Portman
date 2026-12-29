@@ -29,7 +29,7 @@ def amount_cell(euro, value, signed=False) -> dict:
     return {"text": view["text"] + "\u00a0€" if view else "–", "tone": _tone(amount) if signed else "", "partial": not complete and view is not None}
 
 
-def register_everyday(app, workflow, *, all_pages, euro, number, class_labels):
+def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, course_server_url=lambda: ""):
     """Liefert die Ansicht des Reiters: ``overview(ansicht)`` → Bereich, Bereichsliste, Daten und Meldung."""
     def cell(value, signed=False) -> dict:
         return amount_cell(euro, value, signed)
@@ -78,6 +78,18 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels):
                 title = f"{accounts.get(hint.subject, 'Konto')}: seit {hint.days} Tagen nichts Neues"
                 text = f"Letzte Buchung oder letzter Report am {hint.day:%d.%m.%Y}; das ist länger als sonst. Auszug importieren oder Umsätze abrufen."
                 link, action = url_for("neu_onlineabruf_page"), "Onlineabruf"
+            elif hint.kind == "kursquelle":
+                since = f"seit {hint.days} Tagen"
+                if hint.subject == "server":
+                    title, text = f"Kursserver {since} nicht erreichbar", f"Letzter Kontakt am {hint.day:%d.%m.%Y}. Kurse in Portman werden nicht mehr erneuert."
+                elif hint.subject == "abweichung":
+                    title = "Ein Kurs ist auffällig" if hint.days == 1 else f"{hint.days} Kurse sind auffällig"
+                    text = "Der Quellenvergleich des Kursservers meldet eine Abweichung, einen Sprung oder einen veralteten Kurs. Bitte dort unter „Prüfung“ ansehen."
+                elif hint.subject == "weitere":
+                    title, text = "Weitere Kursquellen liefern nichts Neues", f"Letzter Kurstag: {hint.note}. Portman bewertet nicht mit diesen Quellen."
+                else:
+                    title, text = f"{hint.note}: {since} keine neuen Kurse", f"Letzter Kurstag {hint.day:%d.%m.%Y}. Portman bewertet mit dieser Quelle, die Werte sind veraltet."
+                link, action = course_server_url() or url_for("neu_background_page"), "Kursserver"
             elif hint.subject == "summe":
                 title, text = f"Freistellungsaufträge liegen {amount['text']} € über dem Pauschbetrag", "Mindestens einen Auftrag bei der Bank senken oder den Pauschbetrag prüfen."
                 link, action = url_for("neu_tax_page", ansicht="freistellung"), "Freistellung"

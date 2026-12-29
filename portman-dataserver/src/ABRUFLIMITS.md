@@ -1,6 +1,6 @@
 # Abruflimits der Anbieter
 
-Stand: 24. Dezember 2026. Alle Fetcher mit Schlüssel buchen jede Anfrage vor dem Senden im gemeinsamen Kontingent (`api_budget.py`). Der Stand liegt in `data/api_budget.json` und übersteht Neustarts. Auch fehlgeschlagene Anfragen zählen.
+Stand: 29. Dezember 2026. Alle Fetcher mit Schlüssel buchen jede Anfrage vor dem Senden im gemeinsamen Kontingent (`api_budget.py`). Der Stand liegt in `data/api_budget.json` und übersteht Neustarts. Auch fehlgeschlagene Anfragen zählen.
 
 | Anbieter | Tarifgrenze (kostenlos) | Eingestellt | Quelle |
 |---|---|---|---|
@@ -26,7 +26,9 @@ Yahoo nennt keine Grenze. Der Kennzahlenabruf (`key_figures_scheduler.py`) stell
 - **Überlappung:** Tageskurse werden immer für die letzten zehn Tage mitgelesen und ersetzt. Früher begann der Abruf am Tag nach der letzten Prüfung; ein Lauf vor Börsenschluss ließ den Schlusskurs dieses Tages dauerhaft aus oder behielt einen Zwischenstand.
 - **Frühere Lücken:** Tiingo, Twelve Data, FMP, Sifting und EODHD lesen je Wertpapier einmalig die ganze verfügbare Reihe neu.
 - **Nicht unterstützte Symbole:** Lehnt ein Anbieter ein Symbol ab (HTTP 400, 402, 403, 404), fragt der Abruf es bei Tiingo, Twelve Data und FMP erst nach sieben Tagen erneut an. Finnhub-Datenarten ohne Zugang ruhen 30 Tage.
-- **EODHD:** Kurse zuerst (je Papier etwa alle fünf Tage), danach Ausschüttungen und Splits (alle 30 Tage). Nachrichten und Stimmungswerte kosten je zehn Aufrufe und laufen nur, wenn sonst nichts fällig ist.
+- **Verteilung (29.12.2026):** Wertpapiere, für die mindestens zwei der Quellen Tiingo, Twelve Data, SiftingIO und FMP aktuelle Kurse liefern, fragen Alpha Vantage, EODHD und Leeway nur noch alle 30 Tage ab. Das freie Kontingent geht an die übrigen: Alpha Vantage 17 tägliche Reihen je Lauf (abgelehnte Symbole ruhen 30 Tage), EODHD alle drei Tage, Leeway alle zwei Tage.
+- **Quartalstermine:** Alpha Vantage ein Aufruf je Woche, Leeway bis zu zehn Wertpapiere je Lauf.
+- **EODHD:** Kurse zuerst (je Papier etwa alle drei Tage), danach Ausschüttungen und Splits (alle 30 Tage). Nachrichten und Stimmungswerte kosten je zehn Aufrufe und laufen nur, wenn sonst nichts fällig ist.
 - **Alpha Vantage:** Der kostenlose Abruf liefert rund 100 Tage; ältere gespeicherte Kurse bleiben jetzt erhalten.
 - **Marketstack:** je Tag drei Wertpapiere im Wechsel.
 - **Neustart:** Abgeschlossene Läufe stehen in `data/fetch_last_runs.json`. Nach einem Neustart läuft nur, was fällig ist.

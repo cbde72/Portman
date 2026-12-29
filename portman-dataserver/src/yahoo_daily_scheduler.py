@@ -17,6 +17,7 @@ DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 BASE_FILE = DATA_DIR / "yahoo_initial_prices.json"
 UPDATES_FILE = DATA_DIR / "yahoo_daily_updates.json"
 BITCOIN_FILE = DATA_DIR / "bitcoin_yahoo_prices.json"
+ADDED_FILE = DATA_DIR / "yahoo_added_prices.json"
 USER_AGENT = "Mozilla/5.0 (compatible; PortmanNL-local-data-server/0.1)"
 
 
@@ -71,9 +72,11 @@ def main() -> None:
     new_total = updated = unchanged = errors = 0
     today = datetime.now(UTC).date()
     securities = [item for item in base.get("securities", []) if item.get("symbol") and item.get("quotes")]
-    if BITCOIN_FILE.is_file():
-        bitcoin = json.loads(BITCOIN_FILE.read_text(encoding="utf-8"))
-        securities.extend(item for item in bitcoin.get("securities", []) if item.get("symbol") and item.get("quotes"))
+    known_isins = {item["isin"] for item in securities}
+    for path in (BITCOIN_FILE, ADDED_FILE):
+        if path.is_file():
+            extra = json.loads(path.read_text(encoding="utf-8"), object_hook=dates_only)
+            securities.extend(item for item in extra.get("securities", []) if item.get("symbol") and item.get("quotes") and item["isin"] not in known_isins)
     print(f"Yahoo-Tagesabruf: {len(securities)} Wertpapiere; bestehende Historien bleiben unverändert.", flush=True)
     for index, base_item in enumerate(securities, 1):
         isin, symbol = base_item["isin"], base_item["symbol"]

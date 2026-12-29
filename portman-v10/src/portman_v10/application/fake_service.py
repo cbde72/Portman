@@ -2129,7 +2129,16 @@ class FakeService(OfflineOnlineService):
         from portman_v10.application.comparison import ComparisonSeries
         return ComparisonSeries(key, key, error="Datenserver ist in der Testanwendung nicht verbunden.")
 
-    def get_position_correlation(self, as_of, account_ids=(), years=3):
+    def get_watchlist(self, as_of):
+        return ()
+
+    def save_watch_item(self, item):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Watchlist ist in der Testanwendung nicht verfügbar.")
+
+    def remove_watch_item(self, isin):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Watchlist ist in der Testanwendung nicht verfügbar.")
+
+    def get_position_correlation(self, as_of, account_ids=(), years=3, *, watchlist=False):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Korrelation ist in der Testanwendung nicht verfügbar.")
 
     def get_instrument_returns(self, as_of: date, account_ids: tuple[str, ...] = (), currency: str = "EUR", *, only_ready: bool = False):

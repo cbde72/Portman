@@ -148,6 +148,22 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(closes, {"/api/prices": [100.0, 101.0], "/api/v1/prices": [100.0, 101.0]})
 
 
+    def test_status_names_the_latest_quote_day_per_provider(self):
+        store = SimpleNamespace(get=lambda: {"yahoo": {SHARE: {"quotes": [{"date": "2026-12-23"}, {"date": "2026-12-22"}]},
+                                                       FUND: {"quotes": [{"date": "2026-12-18"}]}}, "tiingo": {SHARE: {}}},
+                                ecb=[{"date": "2026-12-21"}, {"date": "2026-12-22"}], divvydiary=[], eodhd_news=[])
+        http = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(store))
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        connection = HTTPConnection("127.0.0.1", http.server_address[1], timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/api/v1/status")
+        providers = json.loads(connection.getresponse().read())["providers"]
+        self.assertEqual({name: providers[name]["latest_date"] for name in ("yahoo", "ecb", "tiingo", "fmp")},
+                         {"yahoo": "2026-12-23", "ecb": "2026-12-22", "tiingo": None, "fmp": None})
+
+
 class DepotTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()

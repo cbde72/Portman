@@ -5300,7 +5300,7 @@ def create_app(
 
     ANALYSIS_TABS = (("ueberblick", "Überblick"), ("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
                      ("gebuehren", "Gebühren"), ("netto", "Kosten"), ("trades", "Trades"), ("steuern", "Steuern"),
-                     ("ziele", "Ist & Soll"), ("simulation", "Simulator"), ("korrelation", "Korrelation"), ("vorschau", "Vorschau"))
+                     ("ziele", "Ist & Soll"), ("simulation", "Simulator"), ("korrelation", "Korrelation"), ("watchlist", "Watchlist"), ("vorschau", "Vorschau"))
     # V10-426: Ist-Stand, Rebalancing und Zielschema sind der Reiter „Ist & Soll“; alte Adressen öffnen den passenden Abschnitt.
     FORMER_TABS = {"schema": "", "rebalancing": "#an-classes", "ist": "#an-check"}
     # Noch nicht umgesetzte Reiter verweisen auf die vorhandene Seite (Nutzerauftrag 8. Dezember 2026: Seite vorbereiten).
@@ -6322,11 +6322,22 @@ def create_app(
         returns_view = map_view = fees_view = capital_view = tax_view = trades_view = forecast_view = None
         class_corr = net_view = concentration_view = corr_view = returns_table = None
         corr_years = 1 if request.args.get("jahre") == "1" else 3
+        watch_choice = request.args.get("watch") if request.args.get("watch") in {"0", "1"} else None
+        watch_on = tab in SWITCH_TABS and (watch_choice or request.cookies.get(WATCH_COOKIE)) == "1"
+        watch_view = None
+        if tab == "watchlist" or (watch_on and tab == "wertpapiere"):
+            try:
+                watch_view = watchlist_view(as_of, query)
+            except ApplicationError as failure:
+                error = error or failure.message
         if tab == "korrelation":
             from portman_v10.web.correlation import correlation_view
             try:
-                corr_view = correlation_view(workflow.get_position_correlation(as_of, (requested_depot,) if requested_depot else (), corr_years),
-                                             {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}, percent_points, query)
+                names = {item.instrument_id: item.name for item in all_pages(workflow.list_instruments)}
+                if watch_on:
+                    names.update((row.item.key, f"{row.item.name} (Watchlist)") for row in workflow.get_watchlist(as_of))
+                corr_view = correlation_view(workflow.get_position_correlation(as_of, (requested_depot,) if requested_depot else (), corr_years, watchlist=watch_on),
+                                             names, percent_points, query)
                 data_revision = corr_view["data_revision"]
                 class_corr = class_correlation_view(as_of, (requested_depot,) if requested_depot else ())
             except ApplicationError as failure:
@@ -6648,7 +6659,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, ist=check_view, schema=scheme_view, sim=plan_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, watch=watch_view, watch_on=watch_on, ist=check_view, schema=scheme_view, sim=plan_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"), message_area=request.args.get("bereich", ""),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6657,6 +6668,8 @@ def create_app(
         if xray_choice is not None:
             # Reine Anzeigeauswahl je Gerät; übersteht im Gegensatz zur Sitzung einen Neustart des Servers.
             response.set_cookie("v10_xray", xray_choice, max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
+        if watch_choice is not None:
+            response.set_cookie(WATCH_COOKIE, watch_choice, max_age=365 * 86400, httponly=True, samesite="Lax", secure=request.is_secure)
         return response
 
     def background_pending() -> int:
@@ -6727,6 +6740,8 @@ def create_app(
     from portman_v10.web.rebalancing import register_rebalancing
     rebalancing_view = register_rebalancing(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                             count=share_count, class_labels=ASSET_CLASS_LABELS)
+    from portman_v10.web.watchlist import COOKIE as WATCH_COOKIE, SWITCH_TABS, register_watchlist
+    watchlist_view = register_watchlist(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal)
     from portman_v10.web.target_scheme import register_target_scheme
     target_scheme_view = register_target_scheme(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                                 class_labels=ASSET_CLASS_LABELS)
@@ -6735,7 +6750,8 @@ def create_app(
         shares=share_count, account_names=lambda: account_names(), class_labels=ASSET_CLASS_LABELS)
 
     from portman_v10.web.everyday import register_everyday
-    everyday_view = register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS)
+    everyday_view = register_everyday(app, workflow, all_pages=all_pages, euro=plain_euro, number=parse_german_decimal, class_labels=ASSET_CLASS_LABELS,
+                                      course_server_url=course_server_url)
 
     from portman_v10.web.server_sync import register_server_sync
     register_server_sync(app, server_sync, sync_receiver, chrome=lambda: {

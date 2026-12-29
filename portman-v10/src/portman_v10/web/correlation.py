@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from portman_v10.application.watchlist import KEY_PREFIX
 from portman_v10.web import neu as neu_view
 
 YEARS = (1, 3)
@@ -24,7 +25,7 @@ def correlation_view(report, names: dict, percent, query: str = "") -> dict:
     needle = query.casefold()
     return {
         "heads": [{"number": index, "name": name(key)} for index, key in enumerate(report.keys, 1)],
-        "rows": [{"number": index + 1, "name": name(key), "weight": percent(report.weights[index], 2),
+        "rows": [{"number": index + 1, "name": name(key), "weight": "kein Bestand" if key.startswith(KEY_PREFIX) else percent(report.weights[index], 2) + " %",
                   "cells": [{"text": text(value), "tone": tone(value), "weeks": report.weeks[index][column]}
                             for column, value in enumerate(report.values[index])]}
                  for index, key in enumerate(report.keys) if needle in name(key).casefold()],

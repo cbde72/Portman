@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import api_budget
+import price_coverage
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
@@ -23,10 +24,11 @@ STATE = DATA_DIR / "leeway_scheduler_state.json"
 API = "https://api.leeway.tech/api/v1/public"
 MAX_UNITS = 50
 OVERLAP_DAYS = 10
-# Preis je Abruf in Leeway-Einheiten und Abstand in Tagen: Bei rund 60 Wertpapieren bräuchte ein täglicher Vollabruf ein Mehrfaches der
-# 50 Einheiten. Tageskurse liefern die anderen Anbieter; hier reichen wöchentliche Kurse und monatliche Maßnahmen.
+# Preis je Abruf in Leeway-Einheiten und Abstand in Tagen: Bei rund 60 Wertpapieren kosten Kurse alle zwei Tage und
+# monatliche Maßnahmen gut 30 der 50 Einheiten. Papiere, die andere Quellen täglich liefern, genügen einmal im Monat.
 COST = {"resolve": 1, "quotes": 1, "dividends": 2, "splits": 1}
-INTERVAL_DAYS = {"resolve": 30, "quotes": 7, "dividends": 30, "splits": 30}
+COVERED_INTERVAL_DAYS = 30
+INTERVAL_DAYS = {"resolve": 30, "quotes": 2, "dividends": 30, "splits": 30}
 
 
 class LeewayError(RuntimeError):
@@ -72,10 +74,10 @@ def _merge(existing: list[dict[str, Any]], incoming: list[dict[str, Any]], ident
     return [rows[key] for key in sorted(rows)]
 
 
-def _due(item: dict[str, Any], step: str, today: date) -> bool:
+def _due(item: dict[str, Any], step: str, today: date, covered: bool = False) -> bool:
     checked = item.get("checked_through", {}).get(step)
     try:
-        return checked is None or (today - date.fromisoformat(checked)).days >= INTERVAL_DAYS[step]
+        return checked is None or (today - date.fromisoformat(checked)).days >= (COVERED_INTERVAL_DAYS if covered else INTERVAL_DAYS[step])
     except (TypeError, ValueError):
         return True
 
@@ -102,6 +104,7 @@ def run_cycle() -> dict[str, int]:
         raise LeewayError("Keine ISINs in der Yahoo-Wertpapierliste.")
     calls = visited = units = 0
     today = date.today()
+    covered = price_coverage.widely_covered(DATA_DIR, today)
     steps = ("resolve", "quotes", "dividends", "splits")
     while units < MAX_UNITS and visited < len(securities) * len(steps):
         idx = cursor % (len(securities) * len(steps))
@@ -114,7 +117,7 @@ def run_cycle() -> dict[str, int]:
         symbol = item.get("symbol")
         if step == "resolve" and symbol:
             continue
-        if not _due(item, step, today):
+        if not _due(item, step, today, isin in covered):
             continue
         if step != "resolve" and not symbol:
             continue

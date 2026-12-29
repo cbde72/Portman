@@ -32,7 +32,7 @@ Für jedes Wertpapier wird fortlaufend Folgendes angefordert:
 - wöchentliche und monatliche OHLCV-Historie mit Adjusted Close und Ausschüttungsbetrag;
 - Dividenden und Aktiensplits, soweit Alpha Vantage sie für das Symbol liefert.
 
-Die aktuelle Planung nutzt höchstens 23 API-Aufrufe pro 24-Stunden-Zyklus und wartet 12 Sekunden zwischen Aufrufen. Sie verteilt zehn tägliche Reihen und 13 weitere Datensätze je Zyklus, damit das kostenlose Limit von 25 nicht vollständig ausgeschöpft wird. Der Tagesabruf rotiert über alle ISINs; die übrigen Datensätze rotieren ebenfalls. Dadurch wird der anfängliche Bestand über mehrere Tage aufgebaut und danach fortlaufend erneuert.
+Die aktuelle Planung nutzt höchstens 23 API-Aufrufe pro 24-Stunden-Zyklus und wartet 12 Sekunden zwischen Aufrufen. Sie verteilt bis zu 17 tägliche Reihen und die übrigen Datensätze je Zyklus, damit das kostenlose Limit von 25 nicht vollständig ausgeschöpft wird. Der Tagesabruf rotiert über alle ISINs; die übrigen Datensätze rotieren ebenfalls. Dadurch wird der anfängliche Bestand über mehrere Tage aufgebaut und danach fortlaufend erneuert.
 
 ## EODHD
 
@@ -119,6 +119,22 @@ Die angezeigte Zeile bei GitHub im Repository unter „Settings → Deploy keys�
     git clone --filter=blob:none --sparse -c core.sshCommand="ssh -i /root/.ssh/portman_github -o IdentitiesOnly=yes" git@github.com:cbde72/Portman.git /opt/portman-dataserver/repo
     git -C /opt/portman-dataserver/repo sparse-checkout set portman-dataserver
     bash /opt/portman-dataserver/repo/portman-dataserver/scripts/aktualisieren.sh
+
+## Tägliche Sicherung (29.12.2026)
+
+Der Kursserver sichert einmal am Tag seine Kurs- und Zustandsdateien nach `data/sicherungen/kurse-JJJJ-MM-TT.tar.gz`. Er behält sieben Tage und dazu je Woche den neuesten Stand der letzten vier Wochen. Ist die neue Sicherung deutlich kleiner als die vorige, löscht er keine alte. Große Bestandslisten und Factsheets sind nicht enthalten. Die Seite „Prüfung“ zeigt die Sicherungen und bietet sie zum Herunterladen an.
+
+Die Sicherung liegt auf derselben Festplatte. Gegen einen Defekt hilft nur eine Kopie an anderer Stelle, zum Beispiel die Sicherung der VM in Proxmox.
+
+Zurückspielen (als `root`, im Ordner mit `compose.yaml`):
+
+    docker compose stop
+    tar -xzf data/sicherungen/kurse-JJJJ-MM-TT.tar.gz -C data
+    docker compose start
+
+## Neue Wertpapiere automatisch (29.12.2026)
+
+Fragt Portman nach einer unbekannten ISIN oder steht sie in einem übermittelten Depotstand, sucht der Kursserver sie alle zwei Stunden bei Yahoo und nimmt sie mit ihrer Kurshistorie auf, höchstens zehn je Lauf. Ohne Treffer versucht er es nach 30 Tagen erneut. ISINs, die nie aufgenommen werden sollen, stehen in `portfolio_config.json` als Liste unter `auto_add_exclude`.
 
 ## Start und Zugriff
 

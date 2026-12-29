@@ -2,6 +2,11 @@
 {% macro cell(value) %}{% if value %}<strong{% if value.tone %} class="tone-{{ value.tone }}"{% endif %}>{{ value.text }}</strong>{% else %}–{% endif %}{% endmacro %}
 <h2 class="section-title">Rendite je Wertpapier</h2>
 <p class="section-sub">Seit dem ersten Kauf, mit Dividenden, Gebühren und Steuern. Ein Klick auf eine Spalte sortiert.</p>
+{{ watch_switch() }}
+{% if watch_on and watch %}
+{% if watch.rows %}{% include "neu/_watchlist_tabelle.html" %}
+{% else %}<p class="note">{{ "Kein Treffer auf der Watchlist." if query else "Noch kein Wertpapier auf der Watchlist." }} <a href="{{ url_for('neu_analysis_page', tab='watchlist') }}">Zur Watchlist</a></p>{% endif %}
+{% endif %}
 {% if returns_table %}
 <div class="fee-bar">
   <a class="switch{% if include_sold %} is-on{% endif %}" role="switch" aria-checked="{{ 'true' if include_sold else 'false' }}" id="an-returns-sold"

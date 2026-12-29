@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import alpha_vantage_fetch as provider
+import price_coverage
 
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "src" / "data"))
 STATE_FILE = DATA_DIR / "alpha_vantage_scheduler_state.json"
 MAX_CALLS_PER_CYCLE = 23
-DAILY_CALLS_PER_CYCLE = 10
+# 17 Tageskurse am Tag: Papiere ohne weitere Quelle kommen so etwa alle drei Tage dran.
+DAILY_CALLS_PER_CYCLE = 17
+BROKEN_RETRY_DAYS = 30
 EXTRA_DATASETS = ("weekly", "monthly", "dividends", "splits")
 
 
@@ -69,6 +72,13 @@ def _merge_quotes(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
     """Der kostenlose Abruf liefert nur rund 100 Tage; ältere, schon gespeicherte Kurse bleiben erhalten."""
     rows = {str(row["date"]): row for row in [*existing, *incoming] if row.get("date")}
     return [rows[day] for day in sorted(rows)]
+
+
+def _broken(entry: dict[str, Any] | None, dataset: str, today: date) -> bool:
+    """Kürzlich abgelehntes Symbol: Jeder neue Versuch kostet samt Symbolsuche mehrere Aufrufe."""
+    entry = entry or {}
+    return bool((entry.get("dataset_errors") or {}).get(dataset)) and \
+        str((entry.get("last_updated") or {}).get(dataset) or "")[:10] > (today - timedelta(days=BROKEN_RETRY_DAYS)).isoformat()
 
 
 def _fetch_dataset(
@@ -162,14 +172,17 @@ def run_cycle() -> dict[str, int]:
     results = dict(existing)
     state = _read_state()
     fetched_at = datetime.now(UTC).isoformat()
-    daily_count = min(DAILY_CALLS_PER_CYCLE, len(securities))
+    today = date.today()
+    covered = price_coverage.widely_covered(DATA_DIR, today)
+    daily_securities = [row for row in securities if row["isin"] not in covered and not _broken(existing.get(row["isin"]), "daily", today)]
+    daily_count = min(DAILY_CALLS_PER_CYCLE, len(daily_securities))
     daily_start = state["daily_cursor"]
     halted = False
     for offset in range(daily_count):
         if provider._API_CALLS >= MAX_CALLS_PER_CYCLE:
             break
-        index = (daily_start + offset) % len(securities)
-        security = securities[index]
+        index = (daily_start + offset) % len(daily_securities)
+        security = daily_securities[index]
         try:
             entry, processed = _fetch_dataset(
                 security, results.get(security["isin"]), "daily", api_key
@@ -180,7 +193,7 @@ def run_cycle() -> dict[str, int]:
             break
         results[security["isin"]] = entry
         if processed:
-            state["daily_cursor"] = (index + 1) % len(securities)
+            state["daily_cursor"] = (index + 1) % len(daily_securities)
             provider.save_results(results, fetched_at)
             _write_state(state)
 
@@ -188,6 +201,7 @@ def run_cycle() -> dict[str, int]:
         (security, dataset)
         for security in securities
         for dataset in EXTRA_DATASETS
+        if not _broken(existing.get(security["isin"]), dataset, today)
     ]
     extra_count = min(
         MAX_CALLS_PER_CYCLE - DAILY_CALLS_PER_CYCLE, len(extra_tasks)

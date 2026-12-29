@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import api_budget
+import price_coverage
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,10 +28,11 @@ MAX_DAILY_CALLS = 20
 REQUEST_DELAY_SECONDS = 1
 DATASETS = ("eod", "dividends", "splits", "live")
 OTHER_DATASETS = ("sentiment", "news", "news_word_weights")
-# Kurse zuerst: Bei 20 Aufrufen am Tag kommt jedes Papier etwa alle fünf Tage dran, Ausschüttungen und Splits alle 30 Tage.
+# Kurse zuerst: Bei 20 Aufrufen am Tag kommt jedes Papier ohne weitere Quelle etwa alle drei bis vier Tage dran, Ausschüttungen und Splits alle 30 Tage.
 # Nachrichten kosten je zehn Aufrufe und laufen nur, wenn sonst nichts fällig ist.
-REFRESH_DAYS = {"eod": 5, "dividends": 30, "splits": 30, "live": 30, "sentiment": 30, "news": 30, "news_word_weights": 30}
+REFRESH_DAYS = {"eod": 3, "dividends": 30, "splits": 30, "live": 30, "sentiment": 30, "news": 30, "news_word_weights": 30}
 SYMBOL_RETRY_DAYS = 30
+COVERED_REFRESH_DAYS = 30   # andere Quellen liefern diese Papiere täglich
 OVERLAP_DAYS = 10
 _API_CALLS = 0
 _RUN_BUDGET = MAX_DAILY_CALLS
@@ -299,7 +301,7 @@ def _save(results: dict[str, dict[str, Any]], news: dict[str, dict[str, Any]], f
 
 
 def due_tasks(securities: list[dict[str, Any]], results: dict[str, dict[str, Any]], datasets: tuple[str, ...],
-              today: date) -> list[tuple[dict[str, Any], str]]:
+              today: date, covered: frozenset[str] = frozenset()) -> list[tuple[dict[str, Any], str]]:
     """Fällige Abrufe: Kurse vor Ausschüttungen und Splits vor dem Rest, darin die ältesten zuerst."""
     rank = {"eod": 0, "dividends": 1, "splits": 1, "live": 2}
     due: list[tuple[int, str, int, dict[str, Any], str]] = []
@@ -311,7 +313,8 @@ def due_tasks(securities: list[dict[str, Any]], results: dict[str, dict[str, Any
                 continue
         for dataset in datasets:
             last = max(str((entry.get("checked_through") or {}).get(dataset) or ""), str((entry.get("attempted_on") or {}).get(dataset) or ""))
-            if last and date.fromisoformat(last) > today - timedelta(days=REFRESH_DAYS[dataset]):
+            interval = max(REFRESH_DAYS[dataset], COVERED_REFRESH_DAYS if security["isin"] in covered else 0)
+            if last and date.fromisoformat(last) > today - timedelta(days=interval):
                 continue
             due.append((rank.get(dataset, 3), last, position, security, dataset))
     due.sort(key=lambda row: row[:3])
@@ -351,7 +354,7 @@ def run_cycle() -> dict[str, int]:
 
     datasets = (*DATASETS, *OTHER_DATASETS)
     today = date.today()
-    tasks = due_tasks(securities, results, datasets, today)
+    tasks = due_tasks(securities, results, datasets, today, price_coverage.widely_covered(DATA_DIR, today))
     task_count = len(tasks)
     cursor = 0
     fetched_at = datetime.now(UTC).isoformat()

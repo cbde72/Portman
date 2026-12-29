@@ -19,7 +19,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 CATALOG = Path(os.environ.get("PORTMAN_SECURITY_CATALOG", DATA_DIR / "yahoo_initial_prices.json"))
-UPDATES = DATA_DIR / "yahoo_daily_updates.json"
+PRICES = (DATA_DIR / "yahoo_initial_prices.json", DATA_DIR / "yahoo_added_prices.json", DATA_DIR / "yahoo_daily_updates.json")
 OUTPUT = DATA_DIR / "key_figures.json"
 HOST = "https://query1.finance.yahoo.com"
 USER_AGENT = "Mozilla/5.0 (compatible; PortmanNL-local-data-server/0.1)"
@@ -180,12 +180,14 @@ def load_quotes(today: date) -> tuple[list[dict[str, Any]], dict[str, dict[str, 
     for item in _read(CATALOG, {}, object_hook=slim).get("securities", []):
         if item.get("isin") and item.get("symbol"):
             securities.append({key: item.get(key) for key in ("isin", "name", "symbol", "currency")})
-            quotes[item["isin"]] = dict(row for row in item.get("quotes") or () if row)
-    for item in _read(UPDATES, {}, object_hook=slim).get("securities", []):
-        if item.get("isin") in quotes:
-            for row in item.get("quotes") or ():
-                if row:
-                    quotes[item["isin"]].setdefault(*row)
+            quotes[item["isin"]] = {}
+    # Der Katalog des Servers enthält nur Stammdaten; die Kurse stehen in den Kursdateien.
+    for path in PRICES:
+        for item in _read(path, {}, object_hook=slim).get("securities", []):
+            if item.get("isin") in quotes:
+                for row in item.get("quotes") or ():
+                    if row:
+                        quotes[item["isin"]].setdefault(*row)
     return securities, quotes
 
 

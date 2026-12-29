@@ -185,7 +185,10 @@ class CycleTests(unittest.TestCase):
         with patch.object(alpha_vantage_fetch, "fetch_series", side_effect=series), patch.object(alpha_vantage_fetch, "fetch_actions", return_value=[]), \
                 patch.object(alpha_vantage_fetch, "find_symbol", return_value={"symbol": "S0X", "region": "", "currency": ""}):
             alpha_scheduler.run_cycle()
-        self.assertEqual(sum(bool(row.get("quotes")) for row in self.rows(alpha_vantage_fetch.OUTPUT.name)), 9)
+        self.assertEqual(sum(bool(row.get("quotes")) for row in self.rows(alpha_vantage_fetch.OUTPUT.name)), 11)
+        with patch.object(alpha_vantage_fetch, "fetch_series", return_value=[]) as again, patch.object(alpha_vantage_fetch, "fetch_actions", return_value=[]):
+            alpha_scheduler.run_cycle()
+        self.assertNotIn("S0", {call.args[0] for call in again.call_args_list if call.args[2] == "daily"}, "abgelehntes Symbol ruht")
 
 
 if __name__ == "__main__":

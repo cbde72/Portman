@@ -1172,6 +1172,9 @@ class ImportWorkflow(OnlineServiceMixin):
             cursor = page.next_cursor
             if cursor is None:
                 break
+        from portman_v10.infrastructure.watchlist import load_watchlist
+        for item in load_watchlist(self.store.path.parent):
+            instruments.setdefault(item.isin, item.name)
         reports, currencies = [], set()
         for index, (symbol, name) in enumerate(instruments.items(), 1):
             if progress:
@@ -2917,8 +2920,44 @@ class ImportWorkflow(OnlineServiceMixin):
             correlation_report(prices, weights, {key: item.asset_type for key, item in masters.items()}, as_of),
             len(dimensions["klasse"].unvalued_instrument_ids), weighting.data_revision)
 
-    def get_position_correlation(self, as_of, account_ids=(), years=3):
-        """V10-393: Korrelation aller bewerteten Positionen der Depotauswahl aus dem lokalen Kurscache."""
+    def get_watchlist(self, as_of):
+        """V10-461: beobachtete Wertpapiere mit Kurs und Entwicklung aus dem lokalen Kurscache."""
+        from portman_v10.infrastructure.watchlist import build_rows
+
+        return build_rows(self, as_of)
+
+    def save_watch_item(self, item):
+        """Speichert den Eintrag und holt bei neuen Papieren die Kurse; liefert (Eintrag, ob Kurse vorhanden sind)."""
+        from dataclasses import replace
+
+        from portman_v10.application.price_development import PERIODS, START_LOOKBACK_DAYS, months_before
+        from portman_v10.domain.identifiers import isin_checksum_valid
+        from portman_v10.infrastructure.watchlist import known_name, load_watchlist, save_item
+
+        folder = self.store.path.parent
+        new = all(known.isin != item.isin for known in load_watchlist(folder))
+        if not item.name and isin_checksum_valid(item.isin):
+            item = replace(item, name=known_name(self, item.isin) or item.isin)
+        item = save_item(folder, item)
+        self._setting_saved("Watchlist")
+        today = date.today()
+        if new:
+            try:
+                self.refresh_market_cache(item.isin, months_before(today, max(PERIODS)) - timedelta(days=START_LOOKBACK_DAYS), today)
+            except (OSError, ValueError, sqlite3.Error):
+                pass                     # der Eintrag bleibt; die nächste Aktualisierung des Kurscaches holt die Kurse nach
+        return item, any(row.item.isin == item.isin and row.price is not None for row in self.get_watchlist(today))
+
+    def remove_watch_item(self, isin):
+        from portman_v10.infrastructure.watchlist import remove_item
+
+        remove_item(self.store.path.parent, isin)
+        self._setting_saved("Watchlist")
+
+    def get_position_correlation(self, as_of, account_ids=(), years=3, *, watchlist=False):
+        """V10-393: Korrelation aller bewerteten Positionen der Depotauswahl aus dem lokalen Kurscache.
+
+        ``watchlist`` ergänzt beobachtete Wertpapiere mit Gewicht null; sie ändern die Werte der Positionen nicht."""
         from portman_v10.application.portfolio_health import position_correlation
         from portman_v10.infrastructure.portfolio_health import cached_prices
 
@@ -2926,6 +2965,13 @@ class ImportWorkflow(OnlineServiceMixin):
         weights = {group.key: group.ratio for item in weighting.dimensions if item.key == "asset" for group in item.groups}
         masters = self._all_instruments()
         isins = {key: masters[key].isin for key in weights if key in masters and masters[key].isin}
+        if watchlist:
+            from portman_v10.domain.rational import RationalAmount
+            from portman_v10.infrastructure.watchlist import load_watchlist
+            held = set(isins.values())
+            for item in load_watchlist(self.store.path.parent):
+                if item.isin not in held:
+                    weights[item.key], isins[item.key] = RationalAmount(0), item.isin
         prices = cached_prices(self.market_data_cache(), isins, as_of) if isins else {}
         return position_correlation(prices, weights, as_of, years, weighting.data_revision)
 

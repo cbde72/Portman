@@ -212,7 +212,7 @@
       document.querySelectorAll("#priceType button").forEach(item=>item.classList.toggle("active",item===button));priceMode=button.dataset.value;if(selected)loadPrices(selected.isin);
     }));
     new ResizeObserver(draw).observe(wrap);
-    loadSecurities().catch(error=>{select.replaceChildren(new Option("Fehler beim Laden der Wertpapierliste",""));document.querySelector("#name").textContent=error.message;});
+    loadSecurities(new URLSearchParams(location.search).get("isin")||"").catch(error=>{select.replaceChildren(new Option("Fehler beim Laden der Wertpapierliste",""));document.querySelector("#name").textContent=error.message;});
     loadDocumentAvailability().catch(()=>{});loadIndexChoices().catch(error=>{indexSelect.replaceChildren(new Option(error.message,""));});
   </script>
 </body>
