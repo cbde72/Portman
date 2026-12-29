@@ -1,22 +1,39 @@
 """Analyse-Reiter „Watchlist“ und ihr Schalter in anderen Reitern (V10-461); alle Werte kommen aus dem Kern."""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from flask import redirect, request, url_for
 
 from portman_v10.application.contracts import ApplicationError
 from portman_v10.application.price_development import PERIODS
-from portman_v10.application.watchlist import WatchItem
+from portman_v10.application.watchlist import KINDS, WatchItem
 from portman_v10.domain.rational import RationalAmount
 
 COOKIE = "v10_watch"
-SWITCH_TABS = ("wertpapiere", "korrelation")
+SWITCH_TABS = ("gewichtung", "wertpapiere", "korrelation")
 PERIOD_LABELS = {3: "3 Monate", 12: "1 Jahr", 36: "3 Jahre", 60: "5 Jahre", 120: "10 Jahre"}
 ZERO = RationalAmount(0)
 
 
-def register_watchlist(app, workflow, *, euro, percent, number):
+def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
+    labels = {**class_labels, "etc": "ETC"}
+
+    def amount(text: str) -> RationalAmount | None:
+        """„1.500“ sind eintausendfünfhundert, nicht eineinhalb."""
+        value = text.strip().replace(" ", "")
+        if not value:
+            return None
+        return RationalAmount.from_decimal(format(number(value.replace(".", "") if re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", value) else value), "f"))
+
+    def plain(value) -> str:
+        """Eingabetext ohne Rundung auf Cent, wie eingetippt."""
+        if value is None:
+            return ""
+        text = value.display(8)
+        return text.rstrip("0").rstrip(".").replace(".", ",")
+
     def share(value, signed=True):
         if value is None:
             return None
@@ -31,10 +48,12 @@ def register_watchlist(app, workflow, *, euro, percent, number):
             target = euro(row.item.target)
             rows.append({"isin": row.item.isin, "name": row.item.name, "price": euro(row.price), "price_sort": row.price.display(6) if row.price else "",
                          "day": f"{row.day:%d.%m.%Y}" if row.day else None, "target": target["text"] if target else None,
+                         "target_input": plain(row.item.target), "quantity": plain(row.item.quantity), "kind": row.item.kind or "",
+                         "value": euro(row.value), "value_sort": row.value.display(6) if row.value else "",
                          "distance": share(row.distance), "reached": row.reached,
                          "developments": [{**(share(row.developments[months].ratio) or {}), "reason": row.developments[months].reason} for months in PERIODS],
                          "volatility": share(row.volatility.ratio, False), "volatility_reason": row.volatility.reason})
-        return {"rows": rows, "periods": [PERIOD_LABELS[months] for months in PERIODS], "missing": any(row["price"] is None for row in rows)}
+        return {"rows": rows, "kinds": [(key, labels.get(key, key)) for key in KINDS], "periods": [PERIOD_LABELS[months] for months in PERIODS], "missing": any(row["price"] is None for row in rows)}
 
     def back(problem: str | None, done: str):
         return redirect(url_for("neu_analysis_page", tab="watchlist", manual_error=problem, manual_ok=None if problem else done), code=303)
@@ -43,15 +62,15 @@ def register_watchlist(app, workflow, *, euro, percent, number):
     def neu_watchlist_save():
         isin = "".join(request.form.get("isin", "").split()).upper()
         try:
-            text = request.form.get("wunschkurs", "").strip()
-            target = RationalAmount.from_decimal(format(number(text), "f")) if text else None
-            item, loaded = workflow.save_watch_item(WatchItem(isin, request.form.get("name", "").strip(), date.today(), target))
+            item, loaded = workflow.save_watch_item(WatchItem(
+                isin, request.form.get("name", "").strip(), date.today(), amount(request.form.get("wunschkurs", "")),
+                amount(request.form.get("stueck", "")), request.form.get("art") or None))
         except ValueError as failure:
             return back(str(failure), "")
         except ApplicationError as failure:
             return back(failure.message, "")
         return back(None, f"{item.name} gespeichert." + ("" if loaded else " Der Kursserver hat dazu noch keine Kurse. Unbekannte Wertpapiere sucht er selbst; "
-                                                         "danach erscheinen die Kurse mit der nächsten Aktualisierung des Kurscaches."))
+                                                         "danach erscheinen die Kurse mit dem nächsten Kursabruf."))
 
     @app.post("/neu/analyse/watchlist/entfernen")
     def neu_watchlist_remove():
@@ -61,4 +80,17 @@ def register_watchlist(app, workflow, *, euro, percent, number):
             return back(failure.message, "")
         return back(None, "Von der Watchlist entfernt.")
 
-    return view
+    def plan_view(plan) -> dict | None:
+        """Heute gegen „mit gedachten Käufen“; None ohne eingetragene Stückzahl."""
+        if plan is None:
+            return None
+
+        def compared(before, after):
+            return {"before": percent(before, 2), "after": percent(after, 2), "change": percent(after - before, 2, True),
+                    "sort": (after - before).display(8)}
+        return {"added": euro(plan.added), "total": euro(plan.weighting.dimensions[0].total), "skipped": plan.skipped,
+                "rows": [{"name": item.row.item.name, "quantity": plain(item.row.item.quantity), "value": euro(item.row.value),
+                          "value_sort": item.row.value.display(6), **compared(item.before, item.after)} for item in plan.changes],
+                "classes": [{"name": {**labels, "unbekannt": "Ohne Anlageklasse"}.get(item.key, item.key), **compared(item.before, item.after)} for item in plan.classes]}
+
+    return view, plan_view

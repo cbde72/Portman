@@ -61,12 +61,22 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+def _free_name(data_dir: Path, kind: str) -> str:
+    """Noch freier Ordnername; zwei Wechsel in derselben Sekunde erhalten „-2“, „-3“ … und bleiben so in Reihenfolge."""
+    name, number = f"{data_dir.name}-{kind}-{_stamp()}", 1
+    free = name
+    while (data_dir.parent / free).exists():
+        number += 1
+        free = f"{name}-{number}"
+    return free
+
+
 def apply_pending(data_dir: Path) -> str | None:
     """Vor dem Öffnen der Datenbank: geprüftes Profil einsetzen oder ein nicht gestartetes zurücknehmen."""
     state = read_state(data_dir)
     phase, new = state.get("phase"), work_folder(data_dir) / "neu"
     if phase == "bereit" and new.is_dir():
-        state.update(phase="wechsel", alt=f"{data_dir.name}-bis-{_stamp()}")
+        state.update(phase="wechsel", alt=_free_name(data_dir, "bis"))
         write_state(data_dir, **state)
         phase = "wechsel"
     if phase == "wechsel":
@@ -81,7 +91,7 @@ def apply_pending(data_dir: Path) -> str | None:
         old = data_dir.parent / state["alt"]
         if old.is_dir():
             if data_dir.exists():
-                data_dir.rename(data_dir.parent / f"{data_dir.name}-fehlerhaft-{_stamp()}")
+                data_dir.rename(data_dir.parent / _free_name(data_dir, "fehlerhaft"))
             old.rename(data_dir)
             write_state(data_dir, **state | {"phase": "zurueck"})
             return "Portman startete mit den neuen Daten nicht; die bisherigen sind wieder aktiv"

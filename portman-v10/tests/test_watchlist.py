@@ -2,14 +2,16 @@
 import re
 import unittest
 from datetime import date, timedelta
+from decimal import Decimal
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from portman_v10.application.contracts import ApplicationError
+from portman_v10.application.contracts import ApplicationError, PortfolioWeighting, WeightDimension, WeightGroup
 from portman_v10.application.portfolio_health import position_correlation
-from portman_v10.application.watchlist import WatchItem
+from portman_v10.application.watchlist import PlannedPosition, PlannedSecurity, WatchItem, plan_weighting, watch_row
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.infrastructure.backup import SETTINGS_FILES
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
@@ -105,7 +107,7 @@ class WatchlistTests(unittest.TestCase):
         self.assertIn('id="an-watchlist"', self.get("/neu/analyse?tab=wertpapiere&watch=1"))
         self.assertIn('id="an-watchlist"', self.get("/neu/analyse?tab=wertpapiere"))
         self.assertNotIn("Ändern</summary>", self.get("/neu/analyse?tab=wertpapiere"))
-        self.assertNotIn('id="an-watch-switch"', self.get("/neu/analyse?tab=gewichtung"))
+        self.assertNotIn('id="an-watch-switch"', self.get("/neu/analyse?tab=trades"))
         self.assertNotIn('id="an-watchlist"', self.get("/neu/analyse?tab=wertpapiere&watch=0"))
         self.assertNotIn('id="an-watchlist"', self.get("/neu/analyse?tab=wertpapiere"))
 
@@ -119,6 +121,65 @@ class WatchlistTests(unittest.TestCase):
         with patch.object(ImportWorkflow, "get_position_correlation", return_value=full):
             html = self.get("/neu/analyse?tab=korrelation&watch=1")
         self.assertIn("Beispiel (Watchlist)", html)
+
+    def test_planned_quantities_change_the_weighting_only(self):
+        """Bestand 300 € Aktie A und 100 € ETF B; gedacht: 100 € mehr A und 500 € neues Papier."""
+        def dimension(key, *groups):
+            total = sum((amount for _key, amount in groups), R(0))
+            return WeightDimension(key, total, tuple(WeightGroup(name, amount, amount / total, 1, 0) for name, amount in groups), None, 0, 0, ())
+        weighting = PortfolioWeighting(TODAY, "EUR", 1, (
+            dimension("asset", ("a", R(300)), ("b", R(100))), dimension("klasse", ("stock", R(300)), ("ETF", R(100))),
+            dimension("depot", ("d", R(400))), dimension("waehrung", ("EUR", R(400)))), 2)
+        masters = {"a": PlannedSecurity("a", "A", OTHER, "stock"), "b": PlannedSecurity("b", "B", "IE00B4L5Y983", "ETF")}
+        closes = [(TODAY, Decimal(50))]
+        rows = (watch_row(WatchItem(OTHER, "A", TODAY, quantity=R(2)), TODAY, closes, closes, "EUR"),
+                watch_row(WatchItem(ISIN, "Neu", TODAY, quantity=R(10), kind="ETF"), TODAY, closes, closes, "USD"),
+                watch_row(WatchItem("US5949181045", "Ohne Kurs", TODAY, quantity=R(1)), TODAY, [], []),
+                watch_row(WatchItem("US1912161007", "Nur beobachtet", TODAY), TODAY, closes, closes))
+        plan = plan_weighting(weighting, masters, rows, 2)
+        groups = {item.key: {group.key: (group.amount, group.ratio) for group in item.groups} for item in plan.weighting.dimensions}
+        self.assertEqual(groups["asset"], {"a": (R(400), R(2, 5)), "watch:" + ISIN: (R(500), R(1, 2)), "b": (R(100), R(1, 10))})
+        self.assertEqual(groups["klasse"], {"stock": (R(400), R(2, 5)), "ETF": (R(600), R(3, 5))})
+        self.assertEqual((groups["depot"]["watch"][0], groups["waehrung"]["USD"][0]), (R(600), R(500)))
+        self.assertEqual([(item.key, item.before, item.after) for item in plan.changes], [("a", R(3, 4), R(2, 5)), ("watch:" + ISIN, R(0), R(1, 2))])
+        self.assertEqual((plan.added, plan.skipped, plan.weighting.dimensions[0].other_ratio), (R(600), ("Ohne Kurs",), R(1, 10)))
+        actual = SimpleNamespace(combined=(PlannedPosition("a", R(6)), PlannedPosition("b", None)))
+        self.assertEqual({item.instrument_id: item.current_quantity for item in plan.holdings(actual).combined},
+                         {"a": R(8), "b": None, "watch:" + ISIN: R(10)})
+        self.assertEqual((weighting.dimensions[0].total, set(masters)), (R(400), {"a", "b"}), "Bestand unverändert")
+        self.assertIsNone(plan_weighting(weighting, masters, rows[3:], 2))
+
+    def test_quantity_input_and_weighting_page(self):
+        self.assertIn("noch keine gedachte Stückzahl", self.get("/neu/analyse?tab=gewichtung&watch=1&xray=0"))
+        html = self.post("/neu/analyse/watchlist", isin=ISIN, name="Beispiel", stueck="1.500", art="ETF")
+        self.assertIn("165.000,00", html)
+        item = load_watchlist(self.folder)[0]
+        self.assertEqual((item.quantity, item.kind), (R(1500), "ETF"))
+        self.assertIn('name="stueck" value="1500"', html)
+        html = self.get("/neu/analyse?tab=gewichtung&watch=1&xray=0&dim=depot")
+        self.assertIn("Dein Bestand ist unverändert.", html)
+        self.assertIn("Watchlist (gedacht)", html)
+        self.assertIn("100,00\xa0%", html)
+        self.assertNotIn('id="an-watch-plan"', self.get("/neu/analyse?tab=gewichtung&watch=0&xray=0"))
+        self.assertIn("über 0", self.post("/neu/analyse/watchlist", isin=ISIN, name="x", stueck="0"))
+
+    def test_xray_receives_the_planned_holdings(self):
+        self.workflow.save_watch_item(WatchItem(ISIN, "Beispiel", TODAY, quantity=R(3), kind="ETF"))
+        with patch.object(ImportWorkflow, "get_xray_positions", side_effect=ValueError("Ende")) as call:
+            self.get("/neu/analyse?tab=gewichtung&watch=1&xray=1&laden=1")
+        weighting, holdings, masters = call.call_args.args
+        self.assertEqual([(group.key, group.amount) for group in weighting.dimensions[0].groups], [("watch:" + ISIN, R(330))])
+        self.assertEqual([(item.instrument_id, item.current_quantity) for item in holdings.combined], [("watch:" + ISIN, R(3))])
+        self.assertEqual((masters["watch:" + ISIN].isin, masters["watch:" + ISIN].asset_type), (ISIN, "ETF"))
+
+    def test_price_fetch_also_updates_the_watchlist(self):
+        save_item(self.folder, WatchItem(ISIN, "Beispiel", TODAY))
+        api = SimpleNamespace(api_url="http://127.0.0.1:9", unreachable=False)
+        self.workflow.fetch_api_prices(TODAY - timedelta(days=1), price_api=api)
+        self.assertIsNone(self.workflow.get_watchlist(TODAY)[0].price, "früherer Stichtag: kein Abruf")
+        self.workflow.fetch_api_prices(TODAY, price_api=api)
+        self.assertEqual(self.workflow.get_watchlist(TODAY)[0].price, R(110))
+        self.assertEqual(self.workflow.refresh_watchlist_prices(), 0, "aktuelle Kurse werden nicht erneut geholt")
 
     def test_full_cache_refresh_includes_watchlist(self):
         save_item(self.folder, WatchItem(ISIN, "Beispiel", TODAY))

@@ -1375,6 +1375,8 @@ class ImportWorkflow(OnlineServiceMixin):
         # Belegkurse in Fremdwährung (Depotauszüge) werden mit dem EZB-Kurs ihres Kurstags in EUR bewertet.
         if not online:
             result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
+        if as_of == date.today() and not result["unreachable"]:
+            self.refresh_watchlist_prices()
         return result
 
     def _fetch_price_history(self, api, as_of: date, account_ids: tuple[str, ...], fetched_at: str) -> dict:
@@ -2930,7 +2932,6 @@ class ImportWorkflow(OnlineServiceMixin):
         """Speichert den Eintrag und holt bei neuen Papieren die Kurse; liefert (Eintrag, ob Kurse vorhanden sind)."""
         from dataclasses import replace
 
-        from portman_v10.application.price_development import PERIODS, START_LOOKBACK_DAYS, months_before
         from portman_v10.domain.identifiers import isin_checksum_valid
         from portman_v10.infrastructure.watchlist import known_name, load_watchlist, save_item
 
@@ -2940,13 +2941,33 @@ class ImportWorkflow(OnlineServiceMixin):
             item = replace(item, name=known_name(self, item.isin) or item.isin)
         item = save_item(folder, item)
         self._setting_saved("Watchlist")
-        today = date.today()
         if new:
+            self.refresh_watchlist_prices(item.isin)
+        return item, any(row.item.isin == item.isin and row.price is not None for row in self.get_watchlist(date.today()))
+
+    def refresh_watchlist_prices(self, isin=None) -> int:
+        """Holt fehlende Tage der Watchlist (oder nur eines Wertpapiers) vom Kursserver in den Kurscache.
+
+        Läuft mit jedem Kursabruf (V10-463). Wer den Schlusskurs des letzten Werktags schon hat, wird übersprungen; Fehler
+        lassen den Altbestand stehen, der nächste Lauf versucht es erneut."""
+        from portman_v10.application.price_development import PERIODS, START_LOOKBACK_DAYS, months_before
+
+        today, count = date.today(), 0
+        newest = today - timedelta(days=max(1, today.weekday() - 4 if today.weekday() > 4 else 3 if today.weekday() == 0 else 1))
+        start = months_before(today, max(PERIODS)) - timedelta(days=START_LOOKBACK_DAYS)
+        try:
+            rows = self.get_watchlist(today)
+        except ApplicationError:         # unlesbare Watchlist: der übrige Kursabruf läuft weiter, die Seite meldet den Fehler
+            return 0
+        for row in rows:
+            if (isin is not None and row.item.isin != isin) or (row.day is not None and row.day >= newest):
+                continue
             try:
-                self.refresh_market_cache(item.isin, months_before(today, max(PERIODS)) - timedelta(days=START_LOOKBACK_DAYS), today)
+                self.refresh_market_cache(row.item.isin, start, today)
+                count += 1
             except (OSError, ValueError, sqlite3.Error):
-                pass                     # der Eintrag bleibt; die nächste Aktualisierung des Kurscaches holt die Kurse nach
-        return item, any(row.item.isin == item.isin and row.price is not None for row in self.get_watchlist(today))
+                continue
+        return count
 
     def remove_watch_item(self, isin):
         from portman_v10.infrastructure.watchlist import remove_item

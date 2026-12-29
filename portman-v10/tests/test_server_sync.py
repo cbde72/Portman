@@ -371,6 +371,21 @@ class ServerSyncTests(unittest.TestCase):
         self.assertIn("nicht", self.wait(client, "fehler").text)
         self.assertEqual(len(list(self.server.parent.glob("profil-fehlerhaft-*"))), 1)
 
+    def test_two_changes_in_the_same_second_keep_both_old_profiles(self):
+        with patch.object(receiver_module, "_stamp", lambda: "20260101-000000"):
+            for number in (1, 2):
+                new = self.server.parent / "abgleich" / "neu"
+                new.mkdir(parents=True)
+                (new / "stand.txt").write_text(str(number), encoding="utf-8")
+                receiver_module.write_state(self.server, phase="bereit", id=str(number))
+                self.assertIn("eingesetzt", apply_pending(self.server))
+                self.assertEqual((self.server / "stand.txt").read_text(encoding="utf-8"), str(number))
+                receiver_module.write_state(self.server, phase="bestaetigt", id=str(number))
+        first, second = sorted(self.server.parent.glob("profil-bis-*"))
+        self.assertEqual((first.name, second.name), ("profil-bis-20260101-000000", "profil-bis-20260101-000000-2"))
+        self.assertTrue((first / "v10.sqlite").exists())
+        self.assertEqual((second / "stand.txt").read_text(encoding="utf-8"), "1")
+
     def _received(self):
         self.start()
         client, job = self.compared()

@@ -6324,7 +6324,7 @@ def create_app(
         corr_years = 1 if request.args.get("jahre") == "1" else 3
         watch_choice = request.args.get("watch") if request.args.get("watch") in {"0", "1"} else None
         watch_on = tab in SWITCH_TABS and (watch_choice or request.cookies.get(WATCH_COOKIE)) == "1"
-        watch_view = None
+        watch_view = watch_plan = plan = None
         if tab == "watchlist" or (watch_on and tab == "wertpapiere"):
             try:
                 watch_view = watchlist_view(as_of, query)
@@ -6417,6 +6417,11 @@ def create_app(
                 weighting = workflow.get_portfolio_weighting(as_of, (requested_depot,) if requested_depot else (), "EUR",
                                                              neu_view.DONUT_SLOTS)
                 masters = {item.instrument_id: item for item in all_pages(workflow.list_instruments)}
+                held_ids = {entry.key for entry in weighting.dimensions[0].groups}
+                if watch_on:      # V10-463: gedachte Käufe der Watchlist; gilt bis in X-Ray und die weiteren Gewichtungen
+                    plan = plan_weighting(weighting, masters, workflow.get_watchlist(as_of), neu_view.DONUT_SLOTS)
+                    if plan is not None:
+                        weighting, masters, watch_plan = plan.weighting, plan.masters, watch_plan_view(plan)
             except ApplicationError as failure:
                 error = error or failure.message
             else:
@@ -6424,7 +6429,7 @@ def create_app(
                 data_revision = weighting.data_revision
                 from portman_v10.application.portfolio_health import concentration
                 spread = concentration([entry.ratio for item in weighting.dimensions if item.key == "asset" for entry in item.groups])
-                names = {depot.account_id: depot.name for depot in depots}
+                names = {**{depot.account_id: depot.name for depot in depots}, PLAN_DEPOT: "Watchlist (gedacht)"}
 
                 def instrument_label(instrument_id):
                     master = masters.get(instrument_id)
@@ -6454,8 +6459,8 @@ def create_app(
                             "calculated": entry.calculated_count, "count": entry.holding_count,
                             "isin": master.isin if master is not None else None,
                             "url": (url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, requested_depot, entry.key))
-                                    if key == "asset" else url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, entry.key))
-                                    if key == "depot" else None),
+                                    if key == "asset" and entry.key in held_ids else url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, entry.key))
+                                    if key == "depot" and entry.key != PLAN_DEPOT else None),
                         })
                     # Ringdiagramm: die ersten Gruppen in fester Farbreihenfolge, der Rest (Kern: other_ratio) als „Sonstige“.
                     shown = dimension.groups[:neu_view.DONUT_SLOTS]
@@ -6502,7 +6507,7 @@ def create_app(
                 warm_holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
                                                             include_history=False, include_closed=False,
                                                             include_combined=True, include_costs=False, include_evidence=False)
-                workflow.warm_xray_positions(weighting, warm_holdings, masters, holdings_as_of=as_of)
+                workflow.warm_xray_positions(weighting, plan.holdings(warm_holdings) if plan else warm_holdings, masters, holdings_as_of=as_of)
             except Exception:  # noqa: BLE001 - Vorladen ist optional
                 pass
         if sections and (xray_load or dim in look_dims):
@@ -6510,7 +6515,7 @@ def create_app(
                 holdings = workflow.get_depot_holdings(as_of, (requested_depot,) if requested_depot else (),
                                                        include_history=False, include_closed=False,
                                                        include_combined=True, include_costs=False, include_evidence=False)
-                result = workflow.get_xray_positions(weighting, holdings, masters, all_positions=True,
+                result = workflow.get_xray_positions(weighting, plan.holdings(holdings) if plan else holdings, masters, all_positions=True,
                                             industry_groups=dim == "branche", geography=dim in {"region", "land"}, market_caps=dim == "groesse", market_cap_as_of=as_of if dim == "groesse" else None, holdings_as_of=as_of)
                 from portman_v10.application.sector_analysis import UNCLASSIFIED, row_ratio, sector_groups, undissolved_rows
                 unresolved_funds = [
@@ -6659,7 +6664,7 @@ def create_app(
             is_today=as_of == today, step=step, steps=STEPS, depots=depots, selected_depot=requested_depot, error=error,
             tab_link=(url_for(link[0]), link[1]) if link else None, data_revision=data_revision,
             returns=returns_view, perf_map=map_view, rp="q" if request.args.get("rp") == "q" else "m",
-            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, watch=watch_view, watch_on=watch_on, ist=check_view, schema=scheme_view, sim=plan_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
+            returns_table=returns_table, concentration=concentration_view, class_corr=class_corr, corr=corr_view, corr_years=corr_years, watch=watch_view, watch_plan=watch_plan, watch_on=watch_on, ist=check_view, schema=scheme_view, sim=plan_view, netto=net_view, fees=fees_view, include_sold=include_sold, capital=capital_view, tax=tax_view, trades=trades_view, forecast=forecast_view,
             manual_ok=request.args.get("manual_ok"), manual_error=request.args.get("manual_error"), message_area=request.args.get("bereich", ""),
             cp="j" if request.args.get("cp") == "j" else "m",
             csrf_token=session.setdefault("v10_csrf_token", secrets.token_urlsafe(32)),
@@ -6741,7 +6746,9 @@ def create_app(
     rebalancing_view = register_rebalancing(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                             count=share_count, class_labels=ASSET_CLASS_LABELS)
     from portman_v10.web.watchlist import COOKIE as WATCH_COOKIE, SWITCH_TABS, register_watchlist
-    watchlist_view = register_watchlist(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal)
+    from portman_v10.application.watchlist import PLAN_DEPOT, plan_weighting
+    watchlist_view, watch_plan_view = register_watchlist(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
+                                                         class_labels=ASSET_CLASS_LABELS)
     from portman_v10.web.target_scheme import register_target_scheme
     target_scheme_view = register_target_scheme(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                                 class_labels=ASSET_CLASS_LABELS)

@@ -20,12 +20,16 @@ from portman_v10.infrastructure.cached_closes import CACHE_NAME
 WATCHLIST_NAME = "watchlist.json"
 
 
+def _amount(row: dict, key: str) -> RationalAmount | None:
+    return RationalAmount.from_storage_text(row[key]) if row.get(key) else None
+
+
 def load_watchlist(folder: Path) -> tuple[WatchItem, ...]:
     """Nach Namen. Eine unlesbare Datei wird gemeldet, damit Speichern keine Einträge verwirft."""
     try:
         raw = json.loads((folder / WATCHLIST_NAME).read_text(encoding="utf-8"))
-        items = [WatchItem(row["isin"], row["name"], date.fromisoformat(row["seit"]),
-                           RationalAmount.from_storage_text(row["wunschkurs"]) if row.get("wunschkurs") else None) for row in raw["wertpapiere"]]
+        items = [WatchItem(row["isin"], row["name"], date.fromisoformat(row["seit"]), _amount(row, "wunschkurs"), _amount(row, "stueck"),
+                           row.get("art")) for row in raw["wertpapiere"]]
     except FileNotFoundError:
         return ()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation) as failure:
@@ -35,7 +39,8 @@ def load_watchlist(folder: Path) -> tuple[WatchItem, ...]:
 
 def _store(folder: Path, items) -> None:
     rows = [{"isin": item.isin, "name": item.name, "seit": item.added.isoformat(),
-             "wunschkurs": item.target.to_storage_text() if item.target is not None else None} for item in items]
+             "wunschkurs": item.target.to_storage_text() if item.target is not None else None,
+             "stueck": item.quantity.to_storage_text() if item.quantity is not None else None, "art": item.kind} for item in items]
     temporary = folder / f"{WATCHLIST_NAME}.tmp"
     temporary.write_text(json.dumps({"wertpapiere": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, folder / WATCHLIST_NAME)
@@ -97,7 +102,9 @@ def build_rows(service, as_of: date) -> tuple[WatchRow, ...]:
             return [(date.fromisoformat(row["day"]), row["value"]) for row in rows if row["value"] is not None]
 
         for item in items:
-            result.append(watch_row(item, as_of, series(item.isin, "close"), series(item.isin, "adjusted")))
+            currency = next(iter(cache._currencies(db, item.isin, "yahoo")), None)
+            result.append(watch_row(item, as_of, series(item.isin, "close"), series(item.isin, "adjusted"),
+                                    "GBP" if currency in {"GBp", "GBX"} else currency))
     return tuple(result)
 
 
