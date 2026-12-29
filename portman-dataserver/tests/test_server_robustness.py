@@ -124,7 +124,7 @@ class HoldingsIndexTests(unittest.TestCase):
             (data / "etf_holdings.json").write_text(json.dumps({"as_of": None, "data": {"ALT": {"isin": "ALT", "snapshots": []}}}), encoding="utf-8")
             with patch.object(holdings_scheduler, "HOLDINGS_DIR", data / "etf_holdings"), patch.object(holdings_scheduler, "INDEX_FILE", data / "etf_holdings.json"), \
                     patch.object(holdings_scheduler, "ADDED_FILE", data / "added.json"), patch.object(holdings_scheduler, "KNOWN_ETF_ISINS", set()), \
-                    patch.object(holdings_scheduler, "fetch", fetch), patch.object(holdings_scheduler, "xlsx_to_rows", return_value=(["Name"], [["Name"], ["A"], ["B"]])), \
+                    patch.object(holdings_scheduler, "fetch", fetch), patch.dict(holdings_scheduler.ISSUERS, clear=True), patch.object(holdings_scheduler, "ishares_ids", return_value={}), patch.object(holdings_scheduler, "xlsx_to_rows", return_value=(["Name"], [["Name"], ["A"], ["B"]])), \
                     patch.object(holdings_scheduler.time, "sleep"):
                 self.assertEqual(holdings_scheduler.add_one(fund, "Beispiel"), {"result": "added", "positions": 2, "as_of": "2026-11-10"})
                 self.assertEqual(holdings_scheduler.add_one(fund)["result"], "known")

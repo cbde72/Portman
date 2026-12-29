@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 
 from factsheet_fetch import KNOWN_ETF_ISINS
 from file_lock import exclusive
-
+from issuer_holdings import COLUMNS, ISSUERS, CollateralOnly, Listing, ishares_ids, overlap
 from portfolio_config import config_section
 
 
@@ -46,11 +46,13 @@ ISHARES_BASE = "https://www.ishares.com/de/privatanleger/de/produkte/{product_id
 REBALIX_PAGE = "https://rebalix.com/en/etf/{isin}"
 
 
-def fetch(url: str, *, referer: str | None = None) -> tuple[bytes, dict[str, str]]:
+def fetch(url: str, *, referer: str | None = None, data: bytes | None = None) -> tuple[bytes, dict[str, str]]:
     headers = {"User-Agent": "Portman-Dataserver/1.0 (ETF holdings downloader)", "Accept": "application/json, text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, */*"}
     if referer:
         headers["Referer"] = referer
-    request = urllib.request.Request(url, headers=headers)
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, headers=headers, data=data)
     with urllib.request.urlopen(request, timeout=45) as response:
         return response.read(), {key.lower(): value for key, value in response.headers.items()}
 
@@ -124,10 +126,8 @@ def add_one(isin: str, name: str | None = None) -> dict[str, Any]:
         raise RuntimeError("Zu viele zusätzliche Fonds.")
     data = {isin: item}
     try:
-        save_rebalix(isin, data)
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
+        load(isin, data, name or "")
+    except (CollateralOnly, NoList):
         _remember(isin, "not_found")
         return answer("not_found", {})
     if name:
@@ -270,18 +270,132 @@ def save_rebalix(isin: str, index: dict[str, Any]) -> tuple[bool, str]:
     return True, as_of
 
 
+class NoList(Exception):
+    """Keine Quelle führt eine Positionsliste zu dieser ISIN."""
+
+
+_ISHARES: tuple[float, dict[str, str]] = (0.0, {})
+AUTOMATIC = ("iShares", "Rebalix", "Amundi", "Invesco", "DWS", "State Street")
+
+
+def _ishares_id(isin: str, item: dict[str, Any]) -> str | None:
+    """Produktnummer aus der Konfiguration, einer früheren Liste oder dem Verzeichnis von iShares (einmal am Tag geladen)."""
+    global _ISHARES
+    if isin in ISHARES_PRODUCT_IDS:
+        return ISHARES_PRODUCT_IDS[isin]
+    for row in item["snapshots"]:
+        if found := re.search(r"ishares\.com/.*/produkte/(\d+)", str(row.get("source") or "")):
+            return found.group(1)
+    if time.time() - _ISHARES[0] > 86_400:
+        _ISHARES = (time.time(), ishares_ids(fetch))
+    return _ISHARES[1].get(isin)
+
+
+def _snapshot_rows(isin: str, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    content = (HOLDINGS_DIR / isin / snapshot["filename"]).read_bytes()
+    if snapshot.get("format") == "csv":
+        return list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+    columns, rows = xlsx_to_rows(content)
+    return [dict(zip(columns, row)) for row in rows[1:]]
+
+
+def _set_aside_collateral(item: dict[str, Any]) -> None:
+    """Listen von Rebalix zu einem Swap-ETF zeigen den Sicherheitenkorb; sie bleiben erhalten, zählen aber nicht mehr."""
+    baskets = [row for row in item["snapshots"] if str(row.get("provider")).startswith("Rebalix")]
+    if baskets:
+        item["collateral_snapshots"] = item.get("collateral_snapshots", []) + baskets
+        item["snapshots"] = [row for row in item["snapshots"] if row not in baskets]
+
+
+def save_listing(isin: str, listing: Listing, index: dict[str, Any]) -> tuple[bool, str]:
+    item = index[isin]
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=COLUMNS)
+    writer.writeheader()
+    writer.writerows(listing.rows)
+    content = buffer.getvalue().encode("utf-8-sig")
+    latest = max(item["snapshots"], key=lambda row: str(row.get("as_of") or ""), default=None)
+    if latest and str(latest.get("provider")).startswith("Rebalix") and listing.provider == "Invesco":
+        try:
+            if overlap(_snapshot_rows(isin, latest), listing.rows) < 80:
+                _set_aside_collateral(item)
+                latest = None
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            LOG.warning("%s: frühere Positionsliste ist nicht lesbar.", isin)
+    if latest and (listing.as_of <= latest["as_of"] or latest.get("provider") == listing.provider and (HOLDINGS_DIR / isin / latest["filename"]).exists()
+                   and (HOLDINGS_DIR / isin / latest["filename"]).read_bytes() == content):
+        return False, latest["as_of"]
+    filename = f"{isin}-{listing.as_of}-anbieter.csv"
+    write_new(HOLDINGS_DIR / isin / filename, content)
+    item["snapshots"].append({"as_of": listing.as_of, "provider": listing.provider, "source": listing.source, "filename": filename, "format": "csv",
+                              "positions": len(listing.rows)})
+    return True, listing.as_of
+
+
+def load(isin: str, data: dict[str, Any], name: str) -> tuple[bool, str]:
+    """Neueste Liste des Anbieters; nur wenn kein Anbieter das Papier führt, die ältere Sammlung von Rebalix."""
+    item = data[isin]
+    try:
+        product_id = _ishares_id(isin, item)
+    except (OSError, ValueError) as error:
+        LOG.warning("Verzeichnis von iShares nicht verfügbar: %s", type(error).__name__)
+        product_id = None
+    if product_id and "swap" not in name.casefold():
+        return save_ishares(isin, product_id, data)
+    known = item.get("issuer")
+    for issuer in [known] if known in ISSUERS else ISSUERS:
+        try:
+            listing = ISSUERS[issuer](isin, name, fetch)
+        except CollateralOnly:
+            item["issuer"] = issuer
+            _set_aside_collateral(item)
+            raise
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+            if known:
+                raise
+            LOG.warning("%s: %s lieferte keine lesbare Positionsliste (%s).", isin, issuer, type(error).__name__)
+            continue
+        if listing:
+            item["issuer"] = issuer
+            return save_listing(isin, listing, data)
+    if product_id or "swap" in name.casefold():
+        raise CollateralOnly
+    try:
+        return save_rebalix(isin, data)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise NoList("Keine Quelle führt eine Positionsliste.") from error
+        raise
+
+
+def _names() -> dict[str, str]:
+    rows = _read(DATA_DIR / "factsheet_summary.json", {}).get("data") or []
+    return {str(row.get("isin")): str(row.get("name") or "") for row in rows if isinstance(row, dict)}
+
+
+def _renewable(index: dict[str, Any]) -> set[str]:
+    """Konfigurierte, angefragte und bereits geladene Fonds; Listen aus Berichten (Deka, Indexregeln) bleiben, wie sie sind.
+
+    Ohne die Bestandskonfiguration liefe der Abruf sonst jeden Tag leer durch, ohne dass es auffällt."""
+    wanted = set(KNOWN_ETF_ISINS) | {isin for isin, row in _added().items() if row.get("result") == "added"}
+    for isin, item in index.items():
+        latest = max(item.get("snapshots") or [], key=lambda row: str(row.get("as_of") or ""), default=None)
+        if latest and not str(latest.get("provider") or "").startswith(AUTOMATIC):
+            wanted.discard(isin)
+        elif latest or item.get("collateral_snapshots"):
+            wanted.add(isin)
+    return wanted
+
+
 def run_once() -> dict[str, int]:
     HOLDINGS_DIR.mkdir(parents=True, exist_ok=True)
     updated = current = failed = 0
-    requested = {isin for isin, row in _added().items() if row.get("result") == "added"}
-    for isin in sorted(set(KNOWN_ETF_ISINS) | requested):
+    names = _names()
+    for isin in sorted(_renewable(_read(INDEX_FILE, {}).get("data", {}))):
         item = _read(INDEX_FILE, {}).get("data", {}).get(isin) or {"isin": isin, "snapshots": []}
         data = {isin: item}
         try:
-            if isin in ISHARES_PRODUCT_IDS:
-                changed, as_of = save_ishares(isin, ISHARES_PRODUCT_IDS[isin], data)
-            else:
-                changed, as_of = save_rebalix(isin, data)
+            changed, as_of = load(isin, data, item.get("name") or names.get(isin, ""))
             if changed:
                 updated += 1
                 LOG.info("%s: neue Positionsliste vom %s gespeichert.", isin, as_of)
@@ -289,7 +403,11 @@ def run_once() -> dict[str, int]:
                 current += 1
                 LOG.info("%s: Positionsliste vom %s bereits vorhanden; nichts überschrieben.", isin, as_of)
             item.pop("last_error", None)
-        except (OSError, urllib.error.URLError, json.JSONDecodeError, zipfile.BadZipFile, StopIteration, KeyError, ValueError) as error:
+        except CollateralOnly:
+            current += 1
+            item.pop("last_error", None)
+            LOG.info("%s: Swap-ETF, der Anbieter zeigt nur den Sicherheitenkorb; keine Zerlegung.", isin)
+        except (OSError, NoList, zipfile.BadZipFile, StopIteration, KeyError, TypeError, ValueError) as error:
             failed += 1
             item["last_error"] = f"{type(error).__name__}: {error}"[:300]
             item["last_attempt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
