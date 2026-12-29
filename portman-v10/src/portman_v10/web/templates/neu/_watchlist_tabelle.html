@@ -1,23 +1,20 @@
 {# Tabelle der Watchlist (V10-461), im Reiter Watchlist mit Eingabe, in anderen Reitern nur zum Vergleich. #}
 <div class="card fee-table-wrap"><table class="fee-table security-returns" id="an-watchlist">
-  <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Kurs</th><th scope="col" class="num" title="Abstand des Kurses zu deinem Wunschkurs">Wunschkurs</th>{% if watch_edit %}<th scope="col" class="num" title="Gedachte Stückzahl und ihr heutiger Wert">Stück</th>{% endif %}{% for label in watch.periods %}<th scope="col" class="num">{{ label }}</th>{% endfor %}<th scope="col" class="num" title="Schwankung der Tageskurse der letzten zwölf Monate, auf ein Jahr gerechnet">Volatilität</th>{% if watch_edit %}<th scope="col" aria-label="Bearbeiten"></th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Wertpapier</th><th scope="col" class="num">Kurs</th>{% if watch_edit %}<th scope="col" class="num" title="Gedachte Stückzahl und ihr heutiger Wert">Stück</th>{% endif %}{% for label in watch.periods %}<th scope="col" class="num">{{ label }}</th>{% endfor %}<th scope="col" class="num" title="Schwankung der Tageskurse der letzten zwölf Monate, auf ein Jahr gerechnet">Volatilität</th></tr></thead>
   <tbody>{% for row in watch.rows %}
     <tr class="row">
-      <td data-sort-value="{{ row.name }}"><span class="fee-name">{{ row.name }}</span><span class="sub">{{ row.isin }}</span></td>
-      <td class="num" data-sort-value="{{ row.price_sort }}">{% if row.price %}{{ row.price.text }}&nbsp;€<span class="sub">{{ row.day }}</span>{% else %}–{% endif %}</td>
-      <td class="num" data-sort-value="{{ row.distance.sort if row.distance else '' }}">{% if row.target %}{{ row.target }}&nbsp;€<span class="sub">{% if row.reached %}<strong class="tone-positive">erreicht</strong>{% elif row.distance %}Kurs {{ row.distance.text }}{% endif %}</span>{% else %}–{% endif %}</td>
-      {% if watch_edit %}<td class="num" data-sort-value="{{ row.value_sort }}">{% if row.quantity %}{{ row.quantity }}<span class="sub">{% if row.value %}{{ row.value.text }}&nbsp;€{% else %}ohne Kurs{% endif %}</span>{% else %}–{% endif %}</td>{% endif %}
-      {% for value in row.developments %}<td class="num" data-sort-value="{{ value.sort or '' }}"{% if value.reason %} title="{{ value.reason }}"{% endif %}>{% if value.text %}<strong{% if value.tone %} class="tone-{{ value.tone }}"{% endif %}>{{ value.text }}</strong>{% else %}–{% endif %}</td>{% endfor %}
-      <td class="num" data-sort-value="{{ row.volatility.sort if row.volatility else '' }}"{% if row.volatility_reason %} title="{{ row.volatility_reason }}"{% endif %}>{{ row.volatility.text if row.volatility else "–" }}</td>
-      {% if watch_edit %}<td><details class="watch-edit"><summary>Ändern</summary>
+      <td data-sort-value="{{ row.name }}"><span class="fee-name">{{ row.name }}</span><span class="sub">{{ row.isin }}</span>{% if row.positions %}<span class="sub">{{ row.positions }} Positionen in X-Ray</span>{% elif row.positions == 0 %}<span class="sub">nicht zerlegt: keine Positionsliste</span>{% endif %}{% if watch_edit %}<details class="watch-edit"><summary>Ändern</summary>
         <form method="post" action="{{ url_for('neu_watchlist_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="isin" value="{{ row.isin }}">
           <label>Name <input type="text" name="name" value="{{ row.name }}" maxlength="120" required></label>
-          <label>Wunschkurs in € <input type="text" name="wunschkurs" value="{{ row.target_input }}" inputmode="decimal"></label>
           <label>Gedachte Stückzahl <input type="text" name="stueck" value="{{ row.quantity }}" inputmode="decimal"></label>
           <label>Anlageklasse <select name="art"><option value="">automatisch</option>{% for key, label in watch.kinds %}<option value="{{ key }}"{% if key == row.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
           <button type="submit" class="btn btn-primary">Speichern</button></form>
         <form method="post" action="{{ url_for('neu_watchlist_remove') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="isin" value="{{ row.isin }}">
-          <button type="submit" class="btn">Entfernen</button></form></details></td>{% endif %}
+          <button type="submit" class="btn">Entfernen</button></form></details>{% endif %}</td>
+      <td class="num" data-sort-value="{{ row.price_sort }}">{% if row.price %}{{ row.price.text }}&nbsp;€<span class="sub">{{ row.day }}</span>{% else %}–{% endif %}</td>
+      {% if watch_edit %}<td class="num" data-sort-value="{{ row.value_sort }}">{% if row.quantity %}{{ row.quantity }}<span class="sub">{% if row.value %}{{ row.value.text }}&nbsp;€{% else %}ohne Kurs{% endif %}</span>{% else %}–{% endif %}</td>{% endif %}
+      {% for value in row.developments %}<td class="num" data-sort-value="{{ value.sort or '' }}"{% if value.reason %} title="{{ value.reason }}"{% endif %}>{% if value.text %}<strong{% if value.tone %} class="tone-{{ value.tone }}"{% endif %}>{{ value.text }}</strong>{% else %}–{% endif %}</td>{% endfor %}
+      <td class="num" data-sort-value="{{ row.volatility.sort if row.volatility else '' }}"{% if row.volatility_reason %} title="{{ row.volatility_reason }}"{% endif %}>{{ row.volatility.text if row.volatility else "–" }}</td>
     </tr>{% endfor %}</tbody>
 </table></div>
 <p class="note">Entwicklung in EUR mit Ausschüttungen aus dem <a href="{{ url_for('neu_market_cache') }}">lokalen Kurscache</a>. Neue Kurse kommen mit jedem Kursabruf vom Kursserver. Die Watchlist zählt in keiner Summe und keiner Rendite mit.</p>

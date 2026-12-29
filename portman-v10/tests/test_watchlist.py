@@ -18,7 +18,7 @@ from portman_v10.infrastructure.backup import SETTINGS_FILES
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.market_cache import MarketDataCache
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.infrastructure.watchlist import WATCHLIST_NAME, load_watchlist, save_item, request_security
+from portman_v10.infrastructure.watchlist import WATCHLIST_NAME, load_watchlist, request_positions, request_security, save_item
 from portman_v10.web.server import create_app
 
 ISIN, OTHER = "US0378331005", "DE000BASF111"
@@ -67,15 +67,13 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         return self.get(response.headers["Location"])
 
-    def test_price_development_and_target(self):
-        item, loaded = self.workflow.save_watch_item(WatchItem(ISIN, "Beispiel", TODAY, R(100)))
+    def test_price_and_development(self):
+        item, loaded = self.workflow.save_watch_item(WatchItem(ISIN, "Beispiel", TODAY, R(2)))
         self.assertTrue(loaded)
         row = self.workflow.get_watchlist(TODAY)[0]
-        self.assertEqual((row.price, row.distance, row.reached), (R(110), R(1, 10), False))
+        self.assertEqual((row.price, row.value), (R(110), R(220)))
         self.assertEqual(row.developments[12].ratio, R(1, 10))
         self.assertIsNone(row.developments[120].ratio, "ohne Kurs von damals unbekannt, nicht null")
-        self.workflow.save_watch_item(WatchItem(ISIN, "Beispiel", TODAY, R(110)))
-        self.assertTrue(self.workflow.get_watchlist(TODAY)[0].reached)
 
     def test_storage_keeps_entry_date_and_rejects_bad_values(self):
         save_item(self.folder, WatchItem(ISIN, "Alt", date(2026, 1, 2), R(1, 3)))
@@ -90,12 +88,16 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual((self.folder / WATCHLIST_NAME).read_text(encoding="utf-8"), "{", "unlesbare Datei bleibt liegen")
         self.assertIn(WATCHLIST_NAME, SETTINGS_FILES)
 
+    def test_file_with_a_former_target_price_stays_readable(self):
+        (self.folder / WATCHLIST_NAME).write_text('{"wertpapiere": [{"isin": "%s", "name": "Alt", "seit": "2026-12-01", "wunschkurs": "100/1"}]}' % ISIN, encoding="utf-8")
+        self.assertEqual(load_watchlist(self.folder), (WatchItem(ISIN, "Alt", date(2026, 12, 1)),))
+
     def test_page_adds_edits_and_removes(self):
         self.assertIn("Noch kein Wertpapier", self.get("/neu/analyse?tab=watchlist"))
-        html = self.post("/neu/analyse/watchlist", isin="us03 7833 1005", name="Beispiel", wunschkurs="120,50")
+        html = self.post("/neu/analyse/watchlist", isin="us03 7833 1005", name="Beispiel")
         self.assertIn("Beispiel gespeichert.", html)
         self.assertNotIn("keine Kurse gefunden", html)
-        self.assertIn("erreicht", html)
+        self.assertNotIn("Wunschkurs", html)
         self.assertIn("keine Kurse gefunden", self.post("/neu/analyse/watchlist", isin=OTHER))
         self.assertEqual({item.name for item in load_watchlist(self.folder)}, {"Beispiel", OTHER})
         self.assertIn("ungültig", self.post("/neu/analyse/watchlist", isin="US0378331006"))
@@ -204,6 +206,29 @@ class WatchlistTests(unittest.TestCase):
         self.assertIn("Gefunden gespeichert. Kurs vom", html)
         self.assertIn("2,5 Stück sind 275,00 € wert", html)
         self.assertEqual(asked, [OTHER], "bekannte Papiere werden nicht erneut gesucht")
+
+    def test_fund_positions_are_requested_kept_and_shown(self):
+        answers = {ISIN: 605, OTHER: 0}
+        with patch("portman_v10.infrastructure.watchlist.request_positions", side_effect=answers.get) as call:
+            html = self.post("/neu/analyse/watchlist", isin=ISIN, name="Beispiel", stueck="2")
+            self.assertIn("Zerlegt in 605 Positionen.", html)
+            self.assertIn("605 Positionen in X-Ray", html)
+            self.assertIn("nicht zerlegt", self.post("/neu/analyse/watchlist", isin=OTHER, name="Fonds ohne Liste"))
+            self.post("/neu/analyse/watchlist", isin="US5949181045", name="Aktie", art="stock")
+            self.assertEqual([args.args[0] for args in call.call_args_list], [ISIN, OTHER], "Aktien werden nicht angefragt")
+            call.side_effect = lambda isin: None      # Kursserver nicht erreichbar
+            self.post("/neu/analyse/watchlist", isin=ISIN, name="Beispiel", stueck="3")
+        items = {item.isin: item for item in load_watchlist(self.folder)}
+        self.assertEqual((items[ISIN].positions, items[ISIN].kind, items[ISIN].asset_class, items["US5949181045"].positions), (605, None, "ETF", None))
+        html = self.get("/neu/analyse?tab=gewichtung&watch=1&xray=0")
+        self.assertNotIn("Ohne Anlageklasse", html[html.index('id="an-plan-classes"'):][:1500])
+
+    def test_answers_about_funds(self):
+        def ask(text):
+            return request_positions(ISIN, lambda request, timeout: self.assertTrue(request.full_url.endswith("/api/v1/holdings/add")) or BytesIO(text))
+        with patch.dict("os.environ", {"PORTMAN_V10_DATASERVER_URL": "http://127.0.0.1:9"}):
+            self.assertEqual([ask(text) for text in (b'{"fund":true,"positions":12}', b'{"fund":true,"positions":0}', b'{"fund":false,"positions":0}', b'[]', b'x')],
+                             [12, 0, None, None, None])
 
     def test_security_request_survives_an_old_or_missing_server(self):
         self.assertFalse(request_security(ISIN))

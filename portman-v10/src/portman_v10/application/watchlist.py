@@ -19,7 +19,7 @@ KEY_PREFIX = "watch:"        # Kennung in gemeinsamen Auswertungen, unterscheidb
 PLAN_DEPOT = "watch"          # Schlüssel der gedachten Käufe in der Gewichtung nach Depot
 KINDS = ("stock", "ETF", "fund", "etc", "bond", "certificate", "crypto")
 UNKNOWN = "unbekannt"         # wie in der Gewichtung: ohne Anlageklasse bzw. Kurswährung
-ZERO, ONE = RationalAmount(0), RationalAmount(1)
+ZERO = RationalAmount(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,21 +27,24 @@ class WatchItem:
     isin: str
     name: str
     added: date
-    target: RationalAmount | None = None      # Wunschkurs in EUR: höchstens so viel soll das Papier kosten
     quantity: RationalAmount | None = None    # gedachte Stückzahl
     kind: str | None = None                   # Anlageklasse; None = aus den Stammdaten, sonst unbekannt
+    positions: int | None = None              # Fonds: Zahl der Positionen beim Kursserver, 0 = keine Liste; None = kein Fonds oder unbekannt
 
     @property
     def key(self) -> str:
         return KEY_PREFIX + self.isin
+
+    @property
+    def asset_class(self) -> str | None:
+        """Gewählte Anlageklasse; ohne Auswahl macht die Auskunft des Kursservers das Papier zum ETF."""
+        return self.kind or ("ETF" if self.positions is not None else None)
 
     def problem(self) -> str | None:
         if not isin_checksum_valid(self.isin):
             return "Diese ISIN ist ungültig. Sie hat zwölf Stellen, zum Beispiel US0378331005."
         if not self.name.strip() or len(self.name) > MAX_NAME:
             return f"Der Name fehlt oder ist länger als {MAX_NAME} Zeichen."
-        if self.target is not None and not ZERO < self.target:
-            return "Der Wunschkurs muss über 0 € liegen."
         if self.quantity is not None and not ZERO < self.quantity:
             return "Die Stückzahl muss über 0 liegen."
         if self.kind is not None and self.kind not in KINDS:
@@ -56,8 +59,6 @@ class WatchRow:
     day: date | None
     developments: dict[int, PriceDevelopment]  # je Zeitraum in Monaten, mit Ausschüttungen
     volatility: PriceVolatility
-    distance: RationalAmount | None            # Kurs ÷ Wunschkurs − 1
-    reached: bool
     value: RationalAmount | None = None        # gedachte Stückzahl × Kurs
     currency: str | None = None                # Kurswährung
 
@@ -74,10 +75,9 @@ def watch_row(item: WatchItem, as_of: date, closes: list[tuple[date, Decimal]], 
     """``closes``: Schlusskurse, ``adjusted``: um Splits und Ausschüttungen bereinigt; beide in EUR und aufsteigend."""
     quote, end = _last(closes, as_of, END_LOOKBACK_DAYS), _last(adjusted, as_of, END_LOOKBACK_DAYS)
     price = quote[1] if quote else None
-    distance = price / item.target - ONE if price is not None and item.target is not None else None
     return WatchRow(item, price, quote[0] if quote else None,
                     {months: price_development(as_of, months, _last(adjusted, months_before(as_of, months), START_LOOKBACK_DAYS), end) for months in PERIODS},
-                    price_volatility(as_of, adjusted), distance, distance is not None and not ZERO < distance,
+                    price_volatility(as_of, adjusted),
                     price * item.quantity if price is not None and item.quantity is not None else None, currency)
 
 
@@ -162,9 +162,9 @@ def plan_weighting(weighting: PortfolioWeighting, masters: dict, rows: tuple[Wat
         key = known.get(row.item.isin)
         if key is None:
             key = row.item.key
-            masters[key] = PlannedSecurity(key, row.item.name, row.item.isin, row.item.kind or UNKNOWN)
+            masters[key] = PlannedSecurity(key, row.item.name, row.item.isin, row.item.asset_class or UNKNOWN)
         additions["asset"].append((key, row.value))
-        additions["klasse"].append((masters[key].asset_type or row.item.kind or UNKNOWN, row.value))
+        additions["klasse"].append((masters[key].asset_type or row.item.asset_class or UNKNOWN, row.value))
         additions["depot"].append((PLAN_DEPOT, row.value))
         additions["waehrung"].append((row.currency or UNKNOWN, row.value))
         valued.append((row, key))

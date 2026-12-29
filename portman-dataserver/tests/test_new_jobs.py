@@ -251,6 +251,15 @@ class PageTests(FolderCase):
             self.assertEqual(self.post(path, json.dumps({"isin": OTHER}))[0], 502)
         self.assertIn(OTHER, depot_securities.requested(self.folder), "für den nächsten Lauf vorgemerkt")
 
+    def test_fund_positions_can_be_requested(self):
+        path, body = "/api/v1/holdings/add", json.dumps({"isin": OTHER})
+        with patch.object(server.holdings_scheduler, "add_one", return_value={"result": "added", "positions": 40, "as_of": "2026-12-01"}):
+            self.assertEqual((self.post(path, body)[1]["fund"], self.post(path, "{}")[0]), (True, 400))
+        with patch.object(server.holdings_scheduler, "add_one", return_value={"result": "not_found", "positions": 0, "as_of": None}):
+            self.assertFalse(self.post(path, body)[1]["fund"])
+        with patch.object(server.holdings_scheduler, "add_one", side_effect=OSError("aus")), self.assertLogs("portman", "WARNING"):
+            self.assertEqual(self.post(path, body)[0], 502)
+
     def test_failing_comparison_never_breaks_the_status(self):
         with patch.object(server.price_check, "check", side_effect=ValueError("kaputt")), self.assertLogs("portman", "ERROR"):
             status, body = self.get("/api/v1/status")

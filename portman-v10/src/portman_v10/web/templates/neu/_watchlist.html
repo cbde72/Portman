@@ -4,7 +4,6 @@
 <form method="post" action="{{ url_for('neu_watchlist_save') }}" class="card watch-add" id="an-watch-add"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
   <label>ISIN <input type="text" name="isin" required minlength="12" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
   <label>Name <input type="text" name="name" maxlength="120" placeholder="leer: automatisch" autocomplete="off"></label>
-  <label>Wunschkurs in € <input type="text" name="wunschkurs" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
   <label>Gedachte Stückzahl <input type="text" name="stueck" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
   <label>Anlageklasse <select name="art"><option value="">automatisch</option>{% for key, label in (watch.kinds if watch else []) %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
   <button type="submit" class="btn btn-primary">Aufnehmen</button>

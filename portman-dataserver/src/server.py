@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+import holdings_scheduler
 from holdings_scheduler import ishares_rows, xlsx_to_rows
 from yahoo_live_quotes import refresh as refresh_yahoo_live_quotes
 import api_budget
@@ -1024,6 +1025,7 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/previous-close": {"get": {"summary": "Letzte Schlusskurse bis zu einem Stichtag abrufen", "parameters": [query("date", "Stichtag YYYY-MM-DD; Standard ist gestern"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/prices": {"get": {"summary": "Kurse mit Zeitraum und Intervall abfragen", "parameters": [query("isin", "ISIN", True), query("provider", "Anbieter-ID"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("interval", "daily, hourly (Twelve Data), weekly oder monthly"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/securities/add": {"post": {"summary": "Wertpapier anhand der ISIN sofort in den Kursabruf aufnehmen (Yahoo)", "responses": {"200": ok, "400": {"description": "Ungültige ISIN"}, "502": {"description": "Yahoo nicht erreichbar"}}}},
+            "/api/v1/holdings/add": {"post": {"summary": "Positionsliste eines ETF anhand der ISIN sofort laden und regelmäßig erneuern", "responses": {"200": ok, "400": {"description": "Ungültige ISIN"}, "502": {"description": "Quelle nicht erreichbar"}}}},
             "/api/v1/data": {"get": {"summary": "Datensatz eines Anbieters abfragen", "parameters": [query("provider", "Anbieter-ID, ecb, divvydiary oder all", True), query("dataset", "all, quotes, intraday_quotes, actions, dividends, splits, live, sentiment, news, news_word_weights, fx oder calendar"), query("isin", "Optionaler Wertpapierfilter"), query("currency", "Währungsfilter für EZB"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/fx": {"get": {"summary": "EZB-Wechselkurse abrufen", "parameters": [query("currency", "ISO-Währungscode"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/dividends/outlook": {"get": {"summary": "DivvyDiary je ISIN: Forward-Dividende, Zahlweise, Termine (forecast=False bestätigt)", "parameters": [query("isin", "ISIN, mehrfach oder kommagetrennt; leer = alle")], "responses": {"200": ok}}},
@@ -1090,6 +1092,10 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 self._add_security()
                 return
 
+            if urlparse(self.path).path == "/api/v1/holdings/add":
+                self._add_holdings()
+                return
+
             if urlparse(self.path).path == "/api/v1/yahoo/refresh":
                 if not _YAHOO_LIVE_LOCK.acquire(blocking=False):
                     self._json(409, {"error": "Ein manueller Yahoo-Abruf läuft bereits."})
@@ -1144,14 +1150,45 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 LOG.warning("Wertpapierliste konnte nicht gespeichert werden: %s", type(error).__name__)
             self._combined_holdings(params, rows)
 
-        def _add_security(self) -> None:
-            """Nimmt ein Wertpapier sofort in den Kursabruf auf, statt auf den nächsten Lauf zu warten."""
+        def _requested_isin(self) -> str | None:
+            """ISIN aus der Anfrage; ohne gültige ISIN ist die Antwort schon gesendet."""
             try:
                 isin = str(self._json_body().get("isin") or "").strip().upper()
             except (ValueError, UnicodeDecodeError):
                 isin = ""
-            if not depot_securities.valid_isin(isin):
-                self._json(400, {"error": "Gültige ISIN erforderlich."})
+            if depot_securities.valid_isin(isin):
+                return isin
+            self._json(400, {"error": "Gültige ISIN erforderlich."})
+            return None
+
+        def _add_holdings(self) -> None:
+            """Holt die Positionsliste eines ETF sofort und nimmt ihn in den regelmäßigen Abruf auf."""
+            isin = self._requested_isin()
+            if isin is None:
+                return
+            item = store.get()["yahoo"].get(isin) or {}
+            name = str(item.get("name") or "")
+            if item.get("quote_type") == "EQUITY":
+                self._json(200, {"isin": isin, "result": "no_fund", "positions": 0, "as_of": None, "fund": False})
+                return
+            if not _ADD_LOCK.acquire(timeout=20):
+                self._json(409, {"error": "Es wird gerade ein anderes Wertpapier gesucht."})
+                return
+            try:
+                answer = holdings_scheduler.add_one(isin, name or None)
+            except Exception as error:  # noqa: BLE001 - jede Anfrage erhält eine Antwort
+                LOG.warning("ETF-Positionsliste konnte nicht geladen werden: %s", type(error).__name__)
+                self._json(502, {"error": "Quelle der Positionslisten nicht erreichbar."})
+                return
+            finally:
+                _ADD_LOCK.release()
+            fund = answer["positions"] > 0 or item.get("quote_type") in {"ETF", "MUTUALFUND"} or bool(re.search(r"\b(?:ETF|UCITS)\b", name, re.I))
+            self._json(200, {"isin": isin, **answer, "fund": fund})
+
+        def _add_security(self) -> None:
+            """Nimmt ein Wertpapier sofort in den Kursabruf auf, statt auf den nächsten Lauf zu warten."""
+            isin = self._requested_isin()
+            if isin is None:
                 return
             result = "known"
             if isin not in store.get()["yahoo"]:

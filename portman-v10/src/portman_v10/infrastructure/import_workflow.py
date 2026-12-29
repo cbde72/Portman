@@ -1377,6 +1377,7 @@ class ImportWorkflow(OnlineServiceMixin):
             result["report_rates"] = self._save_reference_rates(self.store.foreign_report_price_days(), fetched_at)
         if as_of == date.today() and not result["unreachable"]:
             self.refresh_watchlist_prices()
+            self.refresh_watchlist_positions()
         return result
 
     def _fetch_price_history(self, api, as_of: date, account_ids: tuple[str, ...], fetched_at: str) -> dict:
@@ -2933,7 +2934,7 @@ class ImportWorkflow(OnlineServiceMixin):
         from dataclasses import replace
 
         from portman_v10.domain.identifiers import isin_checksum_valid
-        from portman_v10.infrastructure.watchlist import known_name, request_security, save_item
+        from portman_v10.infrastructure.watchlist import known_name, load_watchlist, request_security, save_item
 
         folder = self.store.path.parent
         if not item.name and isin_checksum_valid(item.isin):
@@ -2951,7 +2952,26 @@ class ImportWorkflow(OnlineServiceMixin):
             loaded = priced()
             if item.name == item.isin:
                 item = save_item(folder, replace(item, name=known_name(self, item.isin) or item.isin))
-        return item, loaded
+        self.refresh_watchlist_positions(item.isin)
+        return next(known for known in load_watchlist(folder) if known.isin == item.isin), loaded
+
+    def refresh_watchlist_positions(self, isin=None) -> None:
+        """Fragt für Fonds der Watchlist die Positionsliste an (V10-466), damit X-Ray sie zerlegen kann.
+
+        Der Kursserver merkt sich Papiere ohne Liste; wiederholte Anfragen kosten dort keinen Abruf im Internet."""
+        from portman_v10.infrastructure.watchlist import load_watchlist, request_positions, save_positions
+
+        folder = self.store.path.parent
+        try:
+            items = load_watchlist(folder)
+        except ApplicationError:         # meldet die Seite der Watchlist
+            return
+        for item in items:
+            if (isin is not None and item.isin != isin) or item.kind in {"stock", "bond", "certificate", "crypto", "etc"}:
+                continue
+            positions = request_positions(item.isin)
+            if positions is not None:
+                save_positions(folder, item.isin, positions)
 
     def refresh_watchlist_prices(self, isin=None) -> int:
         """Holt fehlende Tage der Watchlist (oder nur eines Wertpapiers) vom Kursserver in den Kurscache.

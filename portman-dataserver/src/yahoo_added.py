@@ -10,12 +10,12 @@ import json
 import os
 import time
 import urllib.parse
-from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import depot_securities
+from file_lock import exclusive
 from portfolio_config import config_section
 from yahoo_initial_fetch import SYMBOL_OVERRIDES, _fetch_history, _get_json
 
@@ -45,32 +45,9 @@ def _write(path: Path, document: Any) -> None:
     temporary.replace(path)
 
 
-@contextmanager
-def _exclusive():
-    """Dienst und Server laufen als getrennte Prozesse und schreiben dieselben Dateien."""
-    lock = DATA_DIR / "yahoo_added.lock"
-    for _attempt in range(200):
-        try:
-            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            break
-        except (FileExistsError, PermissionError):
-            try:
-                if time.time() - lock.stat().st_mtime > 60:     # Rest eines abgebrochenen Laufs
-                    lock.unlink()
-            except OSError:
-                pass
-            time.sleep(0.05)
-    else:
-        raise OSError("Die Liste der neuen Wertpapiere ist gesperrt.")
-    try:
-        yield
-    finally:
-        lock.unlink(missing_ok=True)
-
-
 def _save(isin: str, name: str, entry: dict[str, Any] | None, today: date) -> None:
     """Ergänzt den aktuellen Dateistand; ein inzwischen aufgenommenes Papier bleibt, wie es ist."""
-    with _exclusive():
+    with exclusive(DATA_DIR / "yahoo_added.lock"):
         state = _read(DATA_DIR / STATE_NAME, {})
         if entry is None:
             state[isin] = {"checked_on": today.isoformat(), "result": "not_found", "name": name or None}
@@ -121,7 +98,7 @@ def find(isin: str, name: str, ticker: str, today: date, search=candidates, fetc
         if not history.get("quotes") or not history.get("currency"):
             continue
         entry = {"isin": isin, "name": name if name and name != isin else row.get("longname") or row.get("shortname") or isin, "provider": "Yahoo Finance",
-                 "symbol": row["symbol"], "exchange": row.get("exchange"), "price_type": "Yahoo chart daily close; adjusted_close separat",
+                 "symbol": row["symbol"], "quote_type": row.get("quoteType"), "exchange": row.get("exchange"), "price_type": "Yahoo chart daily close; adjusted_close separat",
                  "fetched_at_utc": datetime.now(UTC).isoformat(), "status": "ok", "added_automatically": today.isoformat(), **history}
         if entry["quotes"][-1]["date"] >= (today - timedelta(days=CURRENT_DAYS)).isoformat():
             return entry

@@ -45,12 +45,10 @@ def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
         for row in workflow.get_watchlist(as_of):
             if needle and needle not in f"{row.item.name} {row.item.isin}".casefold():
                 continue
-            target = euro(row.item.target)
             rows.append({"isin": row.item.isin, "name": row.item.name, "price": euro(row.price), "price_sort": row.price.display(6) if row.price else "",
-                         "day": f"{row.day:%d.%m.%Y}" if row.day else None, "target": target["text"] if target else None,
-                         "target_input": plain(row.item.target), "quantity": plain(row.item.quantity), "kind": row.item.kind or "",
+                         "day": f"{row.day:%d.%m.%Y}" if row.day else None,
+                         "quantity": plain(row.item.quantity), "kind": row.item.kind or "", "positions": row.item.positions,
                          "value": euro(row.value), "value_sort": row.value.display(6) if row.value else "",
-                         "distance": share(row.distance), "reached": row.reached,
                          "developments": [{**(share(row.developments[months].ratio) or {}), "reason": row.developments[months].reason} for months in PERIODS],
                          "volatility": share(row.volatility.ratio, False), "volatility_reason": row.volatility.reason})
         return {"rows": rows, "kinds": [(key, labels.get(key, key)) for key in KINDS], "periods": [PERIOD_LABELS[months] for months in PERIODS], "missing": any(row["price"] is None for row in rows)}
@@ -63,8 +61,7 @@ def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
         isin = "".join(request.form.get("isin", "").split()).upper()
         try:
             item, loaded = workflow.save_watch_item(WatchItem(
-                isin, request.form.get("name", "").strip(), date.today(), amount(request.form.get("wunschkurs", "")),
-                amount(request.form.get("stueck", "")), request.form.get("art") or None))
+                isin, request.form.get("name", "").strip(), date.today(), amount(request.form.get("stueck", "")), request.form.get("art") or None))
         except ValueError as failure:
             return back(str(failure), "")
         except ApplicationError as failure:
@@ -73,7 +70,8 @@ def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
             return back(None, f"{item.name} gespeichert. Der Kursserver hat dazu keine Kurse gefunden; mit dem nächsten Kursabruf fragt Portman erneut.")
         row = next(row for row in workflow.get_watchlist(date.today()) if row.item.isin == item.isin)
         value = f", {plain(item.quantity)} Stück sind {euro(row.value)['text']} € wert" if row.value is not None else ""
-        return back(None, f"{item.name} gespeichert. Kurs vom {row.day:%d.%m.%Y}: {euro(row.price)['text']} €{value}.")
+        parts = "" if item.positions is None else f" Zerlegt in {item.positions} Positionen." if item.positions else " Keine Positionsliste gefunden, der Fonds wird nicht zerlegt."
+        return back(None, f"{item.name} gespeichert. Kurs vom {row.day:%d.%m.%Y}: {euro(row.price)['text']} €{value}.{parts}")
 
     @app.post("/neu/analyse/watchlist/entfernen")
     def neu_watchlist_remove():

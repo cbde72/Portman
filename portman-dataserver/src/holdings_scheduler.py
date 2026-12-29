@@ -1,4 +1,6 @@
-"""Lädt datierte ETF-Bestandslisten und bewahrt frühere Snapshots auf."""
+"""Lädt datierte ETF-Bestandslisten und bewahrt frühere Snapshots auf.
+
+Neben den Fonds der Konfiguration kommen ETFs dazu, die Portman über ``add_one`` angefragt hat (Watchlist)."""
 
 from __future__ import annotations
 
@@ -13,12 +15,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
 from factsheet_fetch import KNOWN_ETF_ISINS
+from file_lock import exclusive
 
 from portfolio_config import config_section
 
@@ -27,6 +30,9 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
 HOLDINGS_DIR = DATA_DIR / "etf_holdings"
 INDEX_FILE = DATA_DIR / "etf_holdings.json"
+ADDED_FILE = DATA_DIR / "etf_holdings_added.json"   # angefragte ISINs: aufgenommen oder ohne Liste
+MAX_ADDED = 100
+RETRY_DAYS = 30
 LOG = logging.getLogger("portman.holdings")
 
 ISHARES_PRODUCT_IDS = config_section("ishares_product_ids", {})
@@ -71,6 +77,65 @@ def write_index(index: dict[str, Any]) -> None:
     temporary = INDEX_FILE.with_suffix(".json.part")
     temporary.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(INDEX_FILE)
+
+
+def _read(path: Path, default: Any) -> Any:
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+    return content if isinstance(content, dict) else default
+
+
+def _store_item(isin: str, item: dict[str, Any]) -> None:
+    """Schreibt nur diesen Fonds in den aktuellen Dateistand: Dienst und Server arbeiten gleichzeitig daran."""
+    with exclusive(INDEX_FILE.with_suffix(".lock")):
+        index = _read(INDEX_FILE, {"as_of": None, "data": {}})
+        index.setdefault("data", {})[isin] = item
+        write_index(index)
+
+
+def _added() -> dict[str, Any]:
+    return _read(ADDED_FILE, {})
+
+
+def _remember(isin: str, result: str) -> None:
+    with exclusive(ADDED_FILE.with_suffix(".lock")):
+        added = _added()
+        added[isin] = {"checked_on": date.today().isoformat(), "result": result}
+        temporary = ADDED_FILE.with_suffix(".json.part")
+        temporary.write_text(json.dumps(added, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(ADDED_FILE)
+
+
+def add_one(isin: str, name: str | None = None) -> dict[str, Any]:
+    """Holt die Positionsliste eines Fonds sofort: ``known``, ``added`` oder ``not_found``. Störungen werden geworfen."""
+    def answer(result: str, item: dict[str, Any]) -> dict[str, Any]:
+        latest = max(item.get("snapshots") or [{}], key=lambda row: str(row.get("as_of") or ""))
+        return {"result": result, "positions": latest.get("positions", 0), "as_of": latest.get("as_of")}
+
+    item = _read(INDEX_FILE, {}).get("data", {}).get(isin) or {"isin": isin, "snapshots": []}
+    if item["snapshots"]:
+        return answer("known", item)
+    added = _added()
+    if (added.get(isin) or {}).get("result") == "not_found" and added[isin]["checked_on"] > (date.today() - timedelta(days=RETRY_DAYS)).isoformat():
+        return answer("not_found", {})
+    if sum(row.get("result") == "added" for row in added.values()) >= MAX_ADDED:
+        raise RuntimeError("Zu viele zusätzliche Fonds.")
+    data = {isin: item}
+    try:
+        save_rebalix(isin, data)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        _remember(isin, "not_found")
+        return answer("not_found", {})
+    if name:
+        item["name"] = name
+    item.pop("last_error", None)
+    _store_item(isin, item)
+    _remember(isin, "added")
+    return answer("added", item)
 
 
 def _listed(index: dict[str, Any], isin: str, as_of: str) -> bool:
@@ -207,14 +272,11 @@ def save_rebalix(isin: str, index: dict[str, Any]) -> tuple[bool, str]:
 
 def run_once() -> dict[str, int]:
     HOLDINGS_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        index: dict[str, Any] = json.loads(INDEX_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        index = {"as_of": None, "data": {}}
-    data = index.setdefault("data", {})
     updated = current = failed = 0
-    for isin in sorted(KNOWN_ETF_ISINS):
-        item = data.setdefault(isin, {"isin": isin, "snapshots": []})
+    requested = {isin for isin, row in _added().items() if row.get("result") == "added"}
+    for isin in sorted(set(KNOWN_ETF_ISINS) | requested):
+        item = _read(INDEX_FILE, {}).get("data", {}).get(isin) or {"isin": isin, "snapshots": []}
+        data = {isin: item}
         try:
             if isin in ISHARES_PRODUCT_IDS:
                 changed, as_of = save_ishares(isin, ISHARES_PRODUCT_IDS[isin], data)
@@ -232,10 +294,12 @@ def run_once() -> dict[str, int]:
             item["last_error"] = f"{type(error).__name__}: {error}"[:300]
             item["last_attempt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             LOG.warning("%s: Positionsliste nicht verfügbar: %s", isin, item["last_error"])
-        write_index(index)
+        _store_item(isin, item)
         time.sleep(0.5)
-    index["as_of"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    write_index(index)
+    with exclusive(INDEX_FILE.with_suffix(".lock")):
+        index = _read(INDEX_FILE, {"as_of": None, "data": {}})
+        index["as_of"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        write_index(index)
     result = {"updated": updated, "already_current": current, "failed": failed}
     LOG.info("ETF-Positionsabruf beendet: %d neu, %d bereits aktuell, %d fehlgeschlagen.", updated, current, failed)
     return result

@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import unittest
+import urllib.error
 from datetime import date
 from http.client import HTTPConnection, IncompleteRead
 from http.server import ThreadingHTTPServer
@@ -108,13 +109,40 @@ class LoopTests(unittest.TestCase):
 
 
 class HoldingsIndexTests(unittest.TestCase):
+    def test_requested_fund_is_loaded_once_and_renewed(self):
+        fund, share = "IE000OEF25S1", "US0378331005"
+        header = {"content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+        day, calls = ["2026-11-10"], []
+
+        def fetch(url, **_more):
+            calls.append(url)
+            if share in url:
+                raise urllib.error.HTTPError(url, 404, "nichts", {}, None)
+            return b"PK" + day[0].encode(), {**header, "content-disposition": f'attachment; filename="{fund}-posizioni-{day[0]}.xlsx"'}
+        with TemporaryDirectory() as folder:
+            data = Path(folder)
+            (data / "etf_holdings.json").write_text(json.dumps({"as_of": None, "data": {"ALT": {"isin": "ALT", "snapshots": []}}}), encoding="utf-8")
+            with patch.object(holdings_scheduler, "HOLDINGS_DIR", data / "etf_holdings"), patch.object(holdings_scheduler, "INDEX_FILE", data / "etf_holdings.json"), \
+                    patch.object(holdings_scheduler, "ADDED_FILE", data / "added.json"), patch.object(holdings_scheduler, "KNOWN_ETF_ISINS", set()), \
+                    patch.object(holdings_scheduler, "fetch", fetch), patch.object(holdings_scheduler, "xlsx_to_rows", return_value=(["Name"], [["Name"], ["A"], ["B"]])), \
+                    patch.object(holdings_scheduler.time, "sleep"):
+                self.assertEqual(holdings_scheduler.add_one(fund, "Beispiel"), {"result": "added", "positions": 2, "as_of": "2026-11-10"})
+                self.assertEqual(holdings_scheduler.add_one(fund)["result"], "known")
+                self.assertEqual([holdings_scheduler.add_one(share)["result"] for _ in range(2)], ["not_found"] * 2)
+                self.assertEqual(len(calls), 2, "bekannte und vergebliche Anfragen gehen nicht erneut ins Internet")
+                day[0] = "2026-12-10"
+                self.assertEqual(holdings_scheduler.run_once(), {"updated": 1, "already_current": 0, "failed": 0})
+            index = json.loads((data / "etf_holdings.json").read_text(encoding="utf-8"))["data"]
+        self.assertEqual(set(index), {"ALT", fund})
+        self.assertEqual((index[fund]["name"], [row["as_of"] for row in index[fund]["snapshots"]]), ("Beispiel", ["2026-11-10", "2026-12-10"]))
+
     def test_lost_index_is_rebuilt_from_existing_files(self):
         payload = {"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
             "asOfDate": {"value": 20261201}, "issueName": {"value": ["Firma"]}, "holdingPercent": {"value": [100]}}}}}}}
         with TemporaryDirectory() as folder:
             data = Path(folder)
             with patch.object(holdings_scheduler, "HOLDINGS_DIR", data / "etf_holdings"), patch.object(holdings_scheduler, "INDEX_FILE", data / "etf_holdings.json"), \
-                    patch.object(holdings_scheduler, "KNOWN_ETF_ISINS", {FUND}), patch.object(holdings_scheduler, "ISHARES_PRODUCT_IDS", {FUND: "1"}), \
+                    patch.object(holdings_scheduler, "ADDED_FILE", data / "added.json"), patch.object(holdings_scheduler, "KNOWN_ETF_ISINS", {FUND}), patch.object(holdings_scheduler, "ISHARES_PRODUCT_IDS", {FUND: "1"}), \
                     patch.object(holdings_scheduler, "fetch", return_value=(json.dumps(payload).encode(), {})), patch.object(holdings_scheduler.time, "sleep"):
                 self.assertEqual(holdings_scheduler.run_once()["updated"], 1)
                 self.assertEqual(holdings_scheduler.run_once()["already_current"], 1)
