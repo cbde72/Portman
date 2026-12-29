@@ -71,6 +71,25 @@ class PerformanceRulesTest(unittest.TestCase):
         unknown_split.split(R(10))
         unknown_split.sell(R(1), R(10))
         self.assertIsNone(unknown_split.realized, "Split ohne belegte Lotmenge bleibt unbekannt")
+        delivered = PeriodFifo(R(0), R(0))
+        delivered.buy(None, R(500))
+        delivered.deliver(R(5), R(0))
+        delivered.sell(R(5), R(600))
+        self.assertEqual(delivered.realized, R(100), "gelieferte Stücke tragen den Betrag des Barkaufs")
+
+    def test_period_fifo_moves_basis_to_the_successor(self):
+        source, target = PeriodFifo(R(0), R(0)), PeriodFifo(R(0), R(0))
+        source.buy(R(10), R(1000))
+        self.assertEqual(source.move_out(R(4)), (R(400), True))
+        target.move_in(R(8), R(400), True)
+        target.sell(R(8), R(500))
+        source.sell(R(6), R(700))
+        self.assertEqual((source.realized, target.realized), (R(100), R(100)))
+        short = PeriodFifo(R(1), R(100))
+        self.assertEqual(short.move_out(R(2)), (R(100), False), "mehr abgegeben als belegt: Einstand nicht belegt")
+        target.move_in(R(2), R(100), False)
+        target.sell(R(2), R(150))
+        self.assertIsNone(target.realized)
 
 
 class PerformanceBridgeTest(unittest.TestCase):
@@ -194,7 +213,7 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(amounts["neutral_transfers"], R(43))
         self.assertEqual(bridge.difference, R(0))
 
-    def test_sale_of_purchase_without_quantity_leaves_split_as_reported_difference(self):
+    def test_sale_of_purchase_without_quantity_shows_total_as_incomplete_gain(self):
         self._golden()
         self._event("sell-b", "SELL", date(2026, 12, 1), "100", "-1", instrument=self.stock)
         bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31))
@@ -202,8 +221,70 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(categories["realized_capital_gains"].completeness, "incomplete")
         self.assertEqual(bridge.completeness, "incomplete")
         self.assertIn("realized_split_unknown", {note.code for note in bridge.notes})
-        # Kurserfolg B gesamt = 220 − 0 − (200 − 100) = 120 bleibt als Rest sichtbar, nichts wird geschätzt.
-        self.assertEqual(bridge.difference, R(120))
+        # Kurserfolg B gesamt = 220 − 0 − (200 − 100) = 120 ist belegt, nur die Aufteilung nicht (Nutzerauftrag 29.12.2026).
+        stock = next(item for item in categories["capital_gains"].positions if item.instrument_id == self.stock.instrument_id)
+        self.assertEqual((stock.amount, stock.completeness), (R(120), "incomplete"))
+        self.assertEqual(bridge.difference, R(0))
+
+    def _prices(self, *rows):
+        from portman_v10.application.contracts import MarketPriceInput
+        self.store.save_market_prices(tuple(
+            MarketPriceInput(instrument.instrument_id, day, ExactValue(price), "EUR", "kurs-api:test", "2026-06-01T00:00:00+00:00", "complete")
+            for instrument, day, price in rows))
+
+    def _gains(self, start, end):
+        self._report("rep-empty", start.isoformat(), ())  # belegt leerer Ausgangsbestand
+        bridge = build_performance_bridge(self.store, start, end, (self.depot.account_id,))
+        amounts = {category.category: category.amount for category in bridge.categories}
+        self.assertEqual(bridge.difference, R(0))
+        return amounts["capital_gains"], amounts["realized_capital_gains"], amounts["neutral_transfers"], bridge
+
+    def test_opening_counts_only_shares_not_booked_before(self):
+        self._event("buy", "BUY", date(2026, 1, 15), "-300", "3")
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        self._prices((self.fund, date(2026, 3, 2), "110"))
+        self._report("rep", "2026-03-31", ((self.fund, "5", "600", "120"),))
+        # Eröffnung nennt 5 Stück, 3 sind gebucht: Zufluss 300 + 2 × 110, Endwert 600.
+        self.assertEqual(self._gains(date(2025, 12, 31), date(2026, 3, 31))[:3], (R(80), R(0), R(520)))
+
+    def test_opening_uses_first_price_within_seven_days(self):
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        self._prices((self.fund, date(2026, 3, 9), "100"))
+        self._report("rep", "2026-03-31", ((self.fund, "5", "550", "110"),))
+        self.assertEqual(self._gains(date(2025, 12, 31), date(2026, 3, 31))[:3], (R(50), R(0), R(500)))
+
+    def test_opening_without_price_within_seven_days_stays_unknown(self):
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        self._prices((self.fund, date(2026, 3, 10), "100"))
+        self._report("rep", "2026-03-31", ((self.fund, "5", "550", "110"),))
+        bridge = build_performance_bridge(self.store, date(2025, 12, 31), date(2026, 3, 31), (self.depot.account_id,))
+        categories = {category.category: category for category in bridge.categories}
+        self.assertIsNone(categories["capital_gains"].amount)
+        self.assertIn("value_unknown", {note.code for note in bridge.notes})
+
+    def test_delivery_of_cash_only_purchase_is_counted_once(self):
+        self._event("start", "BUY", date(2026, 1, 15), "-100", "1")
+        self._event("plan", "CASH_BOOKING", date(2026, 2, 10), "-500", None, attribute=self.fund)
+        self._event("deliver", "DELIVERY_INBOUND", date(2026, 3, 2), None, "5")
+        self._event("sell", "SELL", date(2026, 3, 20), "720", "-6")
+        self._prices((self.fund, date(2026, 1, 15), "100"), (self.fund, date(2026, 3, 2), "100"))
+        self._report("rep", "2026-03-31", ())
+        # Verkauf 720 − Einstand 100 + 500; die Lieferung selbst ist kein zweiter Zufluss.
+        self.assertEqual(self._gains(date(2025, 12, 31), date(2026, 3, 31))[:3], (R(0), R(120), R(-120)))
+
+    def test_merger_hands_the_basis_to_the_successor(self):
+        self._event("buy", "BUY", date(2026, 1, 15), "-1000", "10")
+        self.store.save_event(PersistedEventInput(EventInput("merge", "capital_merger", date(2026, 2, 2)), tuple(
+            PositionInput(f"merge-{instrument.instrument_id}", self.depot.account_id, date(2026, 2, 2),
+                          instrument_id=instrument.instrument_id, quantity=ExactValue(quantity))
+            for instrument, quantity in ((self.fund, "-10"), (self.stock, "4")))))
+        self._event("sell", "SELL", date(2026, 3, 2), "300", "-1", instrument=self.stock)
+        self._report("rep", "2026-03-31", ((self.stock, "3", "930", "310"),))
+        held, realized, _neutral, bridge = self._gains(date(2025, 12, 31), date(2026, 3, 31))
+        self.assertEqual((held, realized), (R(180), R(50)), "Einstand 1000 auf 4 Stück: verkauft 300 − 250, gehalten 930 − 750")
+        self.assertEqual(bridge.completeness, "complete")
+        self.assertEqual({item.instrument_id for category in bridge.categories if category.category.endswith("capital_gains")
+                          for item in category.positions}, {self.stock.instrument_id}, "beim alten Fonds bleibt kein Scheinverlust")
 
     def test_opening_in_period_is_neutral_inflow_not_performance(self):
         self._golden()
@@ -273,6 +354,41 @@ class PerformanceBridgeTest(unittest.TestCase):
         self.assertEqual(capital[date(2026, 2, 1)].buys, R(500))
         march = capital[date(2026, 3, 1)]
         self.assertEqual(march.transfers_in, R(0))
+
+    def _returns(self, day, *prices):
+        from portman_v10.infrastructure.performance_bridge import build_period_returns
+        self._prices(*((self.fund, price_day, price) for price_day, price in prices))
+        return build_period_returns(self.store, day)
+
+    def test_invested_capital_counts_only_new_shares_of_an_opening(self):
+        # Nutzerentscheidung 29.12.2026: 3 der 5 eröffneten Stücke sind schon als Kauf gezählt.
+        self._event("buy", "BUY", date(2026, 1, 15), "-300", "3")
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        returns = self._returns(date(2026, 3, 31), (date(2026, 1, 31), "100"), (date(2026, 3, 2), "110"))
+        march = returns.capital[-1]
+        self.assertEqual((march.transfers_in, march.transfers_out, march.invested), (R(220), R(0), R(520)))
+
+    def test_opening_of_fully_booked_shares_is_no_movement(self):
+        self._event("buy", "BUY", date(2026, 1, 15), "-300", "3")
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "3")
+        march = self._returns(date(2026, 3, 31), (date(2026, 1, 31), "100"), (date(2026, 3, 2), "110")).capital[-1]
+        self.assertEqual((march.transfers_in, march.transfers_out, march.invested), (R(0), R(0), R(300)))
+
+    def test_opening_delivers_cash_purchase_older_than_the_last_booked_purchase(self):
+        self._event("buy-b", "BUY", date(2026, 1, 5), "-100", "1", instrument=self.stock)  # Bestand ab Januar
+        self._event("plan", "CASH_BOOKING", date(2026, 1, 10), "-200", None, attribute=self.fund)
+        self._event("buy", "BUY", date(2026, 2, 10), "-300", "3")
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        march = self._returns(date(2026, 3, 31), (date(2026, 1, 31), "100"), (date(2026, 2, 28), "100"), (date(2026, 3, 2), "110")).capital[-1]
+        self.assertEqual((march.transfers_in, march.invested), (R(0), R(600)))
+
+    def test_opening_after_a_delivery_is_not_paid_by_the_delivered_cash_purchase(self):
+        self._event("start", "BUY", date(2026, 1, 5), "-100", "1")
+        self._event("plan", "CASH_BOOKING", date(2026, 1, 10), "-200", None, attribute=self.fund)
+        self._event("deliver", "DELIVERY_INBOUND", date(2026, 1, 20), None, "2")
+        self._event("open", "opening_balance", date(2026, 3, 2), None, "5")
+        march = self._returns(date(2026, 3, 31), (date(2026, 1, 20), "100"), (date(2026, 2, 28), "100"), (date(2026, 3, 2), "110")).capital[-1]
+        self.assertEqual((march.transfers_in, march.invested), (R(220), R(520)))
 
     def test_transfer_between_own_depots_leaves_one_and_reaches_the_other(self):
         # Das empfangende Depot hat vorher einen Barkauf ohne Stücke: Der Übertrag bleibt trotzdem sein eigener Zufluss.

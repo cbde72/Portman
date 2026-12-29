@@ -190,6 +190,42 @@ class PeriodFifo:
         for lot in self._lots:
             lot[0] = lot[0] * factor
 
+    def deliver(self, quantity: RationalAmount, value: RationalAmount | None) -> None:
+        """Stücke zu Käufen ohne Stückzahl: Deren Beträge (und ``value`` für den Rest) sind die Basis der gelieferten Stücke."""
+        paid = [lot for lot in self._lots if lot[0] is None]
+        self._lots = [lot for lot in self._lots if lot[0] is not None]
+        values = [value, *(lot[1] for lot in paid)]
+        self._lots.append([quantity, None if any(item is None for item in values) else sum(values, ZERO)])
+
+    def move_out(self, quantity: RationalAmount) -> tuple[RationalAmount, bool]:
+        """Fusion/Umtausch: gibt ``quantity`` Stücke samt Basis ab (kein Verkauf). Ergebnis: Basis und ob sie belegt ist.
+
+        Reichen die belegten Stücke nicht aus oder fehlt eine Stückzahl, gehen alle Lots mit ihren bekannten Beträgen über."""
+        quantities = [lot[0] for lot in self._lots]
+        if any(item is None for item in quantities) or not quantity < sum(quantities, ZERO):
+            basis = sum((lot[1] for lot in self._lots if lot[1] is not None), ZERO)
+            proven = (self._known and bool(self._lots) and all(lot[1] is not None for lot in self._lots)
+                      and (any(item is None for item in quantities) or sum(quantities, ZERO) == quantity))
+            self._lots = []
+            return basis, proven
+        basis, proven, remaining = ZERO, self._known, quantity
+        while ZERO < remaining:
+            lot = self._lots[0]
+            take = _min(lot[0], remaining)
+            if lot[1] is None:
+                proven = False
+            else:
+                part = lot[1] * take / lot[0]
+                basis, lot[1] = basis + part, lot[1] - part
+            lot[0], remaining = lot[0] - take, remaining - take
+            if lot[0] == ZERO:
+                self._lots.pop(0)
+        return basis, proven
+
+    def move_in(self, quantity: RationalAmount, basis: RationalAmount, proven: bool) -> None:
+        self._lots.append([quantity, basis])
+        self._known = self._known and proven
+
     def mark_unknown(self) -> None:
         self._known = False
 

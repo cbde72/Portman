@@ -109,7 +109,16 @@ Code: `domain/performance.py` (Einordnung, Perioden-FIFO), `infrastructure/perfo
 
 **Neutral:** jeweils die Differenz zwischen Geldwirkung im Umfang und den zugeordneten Kategorien. Beispiel nur Depot: Kauf = Einlage inklusive Gebühren, Verkauf = Entnahme, Dividende = Ertrag mit Entnahme.
 
-**Kurserfolg je Wertpapier:** gesamt = Endwert − Anfangswert − (Käufe − Verkäufe ± Ein-/Auslieferungen); realisiert aus Perioden-FIFO; unrealisiert = gesamt − realisiert. Fehlt die Aufteilung (z. B. Verkauf nach Kauf ohne Stückzahl), bleiben beide unbekannt, der Gesamtbetrag erscheint im ausgewiesenen Rest (`difference`, Hinweis `realized_split_unknown`).
+**Kurserfolg je Wertpapier:** gesamt = Endwert − Anfangswert − (Käufe − Verkäufe ± Ein-/Auslieferungen); realisiert aus Perioden-FIFO; unrealisiert = gesamt − realisiert. Fehlt die Aufteilung (z. B. Verkauf nach Kauf ohne Stückzahl), ist der Gesamtbetrag trotzdem belegt: Er steht als unvollständig beim unrealisierten Kurserfolg (Hinweis `realized_split_unknown`), bei vollständig abgegebenen Wertpapieren beim realisierten. Unbekannt bleibt er nur, wenn ein Wert oder Betrag fehlt; dann bleibt ein ausgewiesener Rest (`difference`).
+
+**Ein- und Auslieferungen in der Brücke (V10-451, 29.12.2026):**
+
+- Eine Eröffnung nennt den ganzen Bestand. Als Zufluss zählen nur die Stücke, die im Depot noch nicht gebucht waren.
+- Ohne Kurs der letzten 7 Tage gilt der früheste Kurs bis 7 Tage danach, wie in der Monatsrendite.
+- Stücke zu Käufen, die nur als Geldbuchung vorliegen, sind kein zweiter Zufluss; ihr Einstand ist der gezahlte Betrag.
+- Fusion und Umtausch von genau einem in genau ein anderes Wertpapier geben den Einstand weiter und erzeugen keinen Kurserfolg.
+
+Die Monatsrechnung (investiertes Kapital, TTWROR, IZF) zählt eine Eröffnung ebenso nur mit den noch nicht gebuchten Stücken (V10-454, 29.12.2026). Stücke zu Käufen, die nur als Geldbuchung vorliegen, sind dort kein zweiter Kapitalzufluss, auch wenn nach dem Barkauf schon weitere Käufe mit Stückzahl gebucht wurden. Damit ist Depotwert − investiertes Kapital gleich dem Kurserfolg der Brücke über alle Depots seit Beginn, solange alle Bewegungen bewertet sind.
 
 **Währungsgewinne Cash:** je Fremdwährungskonto Endwert − Anfangswert − Bewegungen, alles in Berichtswährung.
 
