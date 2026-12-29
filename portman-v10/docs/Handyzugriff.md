@@ -2,7 +2,7 @@
 
 Stand: 24. Dezember 2026. **Vorschlag, der empfohlene Weg ist noch nicht eingebaut.**
 
-Seit dem Umzug auf den Portman-Server gibt es außerdem einen Weg **ohne VPN und ohne App**: [Internetzugriff über einen Cloudflare-Tunnel](Internetzugriff.md). Das Folgende beschreibt Portman auf dem PC.
+Seit dem Umzug auf den Portman-Server gibt es außerdem einen Weg **ohne VPN und ohne App**: [Internetzugriff über einen Cloudflare-Tunnel](Internetzugriff.md). Mit Tailscale auf dem Server: [Tailscale](Tailscale.md). Das Folgende beschreibt Portman auf dem PC.
 
 ## Kurzfassung
 

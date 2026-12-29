@@ -4,9 +4,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import unittest
 from pathlib import Path
@@ -21,7 +23,7 @@ FALL=$1; W=$PWD; export FALL W
 mkdir -p stub daten/profil programm/uv/bin programm/venv/bin sbin lib quelle/portman-v10/scripts/lxc
 git init -q -b main quelle
 g() { git -C quelle -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false "$@"; }
-for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh aufraeumen.sh chatgpt.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
+for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh aufraeumen.sh chatgpt.sh tailscale.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
 echo alt > quelle/stand; g add -A; g commit -qm alt
 git -c core.autocrlf=false clone -q "$W/quelle" programm/repo
 echo neu > quelle/stand; g add -A; g commit -qm neu
@@ -87,6 +89,9 @@ A="$*"; ziel=${!#}; code=200; eigene="Origin: https://192.0.2.5"
 case $ziel in http://*:8766/*) eigene="Origin: https://start.example.com"
   if [[ $A = *:8766:192.0.2.5* ]]; then printf 000; exit 7; fi
   [[ $A = *Cf-Access-Jwt-Assertion:* ]] || code=403 ;;
+  http://192.0.2.5:8767/*) printf 000; exit 7 ;;
+  http://127.0.0.1:8767/*) eigene="Origin: https://start.netz.ts.net"
+  [[ $A = *"Tailscale-User-Login: ich@example.com"* ]] || code=403 ;;
 esac
 if [ $code = 200 ] && [[ $A != *-K* ]]; then code=401; fi
 if [ $code = 200 ] && [[ $A = *Origin:* ]] && [[ $A != *"$eigene -"* ]]; then code=403; fi
@@ -121,6 +126,39 @@ echo programm > tunnel.zip
 SUMME=$(sha256sum tunnel.zip | cut -d' ' -f1); [ "$FALL" != falsch ] || SUMME=${SUMME//[0-9]/0}
 tr -d '\r' < "SKRIPT" | sed "s#^SUMME=[0-9a-f]*#SUMME=$SUMME#; s#=/opt/portman-chatgpt#=$W/opt/pc#; s#=/etc/#=$W/etc/#; s#/usr/local/sbin#$W/sbin#g" > lauf.sh
 PATH="$W/stub:$PATH" bash lauf.sh "$@"
+"""
+# tailscale.sh mit umgelenkten Pfaden; Paketquelle, Tailscale und Dienst werden nachgestellt. FALL ohne: kein Konto gemeldet.
+TAILSCALE_PROBE = r"""
+set -eu
+W=$PWD; export W FALL=$1; shift
+mkdir -p stub etc/default sbin keyrings sources skripte
+echo 'VERSION_CODENAME=trixie' > etc/os-release
+cat > stub/apt-get <<'X'
+#!/bin/bash
+[ "$1" = install ] || exit 0
+printf 'PORT="41641"\nFLAGS=""\n' > "$W/etc/default/tailscaled"; cp "$W/programm" "$W/stub/tailscale"
+X
+cat > programm <<'X'
+#!/bin/bash
+echo "tailscale $*" >> "$W/ablauf.log"
+case "$1 ${2:-}" in
+  "status --json") [ -f "$W/an" ] && Z=Running || Z=NeedsLogin
+    K='"7":{"LoginName":"ich@example.com"}'; [ "$FALL" != ohne ] || K=""
+    echo "{\"BackendState\":\"$Z\",\"Self\":{\"DNSName\":\"start.netz.ts.net.\",\"UserID\":7},\"User\":{$K}}" ;;
+  "up --reset") touch "$W/an" ;;
+  "serve --bg") touch "$W/frei" ;;
+  "serve reset") rm -f "$W/frei" ;;
+  "serve status") [ ! -f "$W/frei" ] || echo "|-- / proxy http://127.0.0.1:8767" ;;
+esac
+X
+printf '#!/bin/bash\necho "adresse $*" >> "$W/ablauf.log"\n' > skripte/adresse-setzen.sh
+printf '#!/bin/bash\necho "curl $*" >> "$W/ablauf.log"\n' > stub/curl
+printf '#!/bin/bash\necho "dienst $*" >> "$W/ablauf.log"\n' > stub/systemctl
+printf '#!/bin/bash\nexit 0\n' > stub/sleep
+printf '#!/bin/bash\n"%s" "$@" | tr -d "\\r"\n' "$PYTHON" > stub/python3
+chmod +x programm stub/*
+tr -d '\r' < "SKRIPT" | sed "s#=/etc/#=$W/etc/#; s#\. /etc/os-release#. $W/etc/os-release#; s#=/dev/net/tun#=$W/tun#; s#=/usr/local/sbin#=$W/sbin#; s#/usr/share/keyrings#$W/keyrings#g; s#/etc/apt/sources.list.d#$W/sources#g" > skripte/tailscale.sh
+PATH="$W/stub:$PATH" bash skripte/tailscale.sh "$@"
 """
 spec = importlib.util.spec_from_file_location("lxc_paket", LXC / "paket.py")
 paket = importlib.util.module_from_spec(spec)
@@ -246,6 +284,72 @@ class SetupScriptTests(unittest.TestCase):
             result, closed = run("--oeffentlich", "aus")
             self.assertEqual((result.returncode, closed), (0, home), result.stderr)
             self.assertFalse((root / "root" / "portman-oeffentlich.txt").exists())
+
+    @unittest.skipUnless(which("bash"), "bash fehlt")
+    def test_tailscale_address_accepts_only_the_own_account(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "probe.sh").write_text(ADDRESS_PROBE.replace("SKRIPT", (LXC / "adresse-setzen.sh").as_posix()), encoding="utf-8", newline="\n")
+
+            def run(*arguments):
+                result = subprocess.run(["bash", "probe.sh", "ja", *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                return result, (root / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+            home = run()[1]
+            self.assertNotIn("8767", home)
+            result, own = run("--tailscale", "start.netz.ts.net", "ich@example.com")
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertTrue(own.startswith(home))
+            block = own[len(home):]
+            self.assertTrue(block.startswith('http://:8767 {\n\tbind 127.0.0.1\n'), block)
+            self.assertIn('@fremdes_konto not header Tailscale-User-Login "ich@example.com"\n', block)
+            self.assertLess(block.index("respond @fremdes_konto"), block.index("basicauth"))
+            self.assertLess(block.index("basicauth"), block.index("reverse_proxy"))
+            rule = re.search(r'header_up Origin "(.*?)" "', block)[1]
+            self.assertTrue(re.fullmatch(rule, "https://start.netz.ts.net"))
+            for origin in ("https://start.netz.ts.net.fremd.example", "https://andere.netz.ts.net", "http://start.netz.ts.net"):
+                self.assertIsNone(re.search(rule, origin), origin)
+            self.assertEqual(run()[1], own, "spätere Läufe behalten den Zugang")
+            for wrong in (["start.example.com", "ich@example.com"], ["start.netz.ts.net", "*"], ["start.netz.ts.net", '*@x" {'], ["start.netz.ts.net"]):
+                result, unchanged = run("--tailscale", *wrong)
+                self.assertEqual((result.returncode, unchanged), (2, own), wrong)
+            both = run("--oeffentlich", "start.example.com")[1]
+            self.assertIn("8766", both)
+            self.assertIn("8767", both)
+            self.assertNotIn("8767", run("--tailscale", "aus")[1])
+            self.assertEqual(run("--oeffentlich", "aus")[1], home)
+
+    @unittest.skipUnless(which("bash"), "bash fehlt")
+    def test_tailscale_setup_locks_first_and_shares_afterwards(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "probe.sh").write_text(TAILSCALE_PROBE.replace("SKRIPT", (LXC / "tailscale.sh").as_posix()), encoding="utf-8", newline="\n")
+
+            def run(fall, *arguments):
+                (root / "ablauf.log").write_text("", encoding="utf-8")
+                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100,
+                                        env={**os.environ, "PYTHON": Path(sys.executable).as_posix()})
+                return result, (root / "ablauf.log").read_text(encoding="utf-8")
+            self.assertEqual(run("gut", "Zwei Worte")[0].returncode, 2)
+            self.assertEqual(run("gut", "--status")[0].returncode, 1)
+            result, log = run("ohne")
+            self.assertEqual((result.returncode, "adresse" in log, "serve" in log), (1, False, False), "ohne bekanntes Konto keine Freigabe")
+            (root / "an").unlink()
+            result, log = run("gut", "Start")
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertIn("tailscale up --reset --accept-dns=false --hostname=start\n", log)
+            lock, share = "adresse --tailscale start.netz.ts.net ich@example.com\n", "tailscale serve --bg --https=443 http://127.0.0.1:8767\n"
+            self.assertLess(log.index(lock), log.index(share))
+            self.assertNotIn("funnel", log)
+            self.assertEqual((root / "etc" / "default" / "tailscaled").read_text(encoding="utf-8"), 'PORT="41641"\nFLAGS="--tun=userspace-networking"\n')
+            self.assertTrue((root / "sbin" / "portman-tailscale").exists() and (root / "sbin" / "portman-adresse").exists())
+            self.assertIn("https://start.netz.ts.net/neu/", run("gut", "--status")[0].stdout)
+            result, log = run("gut")
+            self.assertEqual((result.returncode, "tailscale up" in log), (0, False), "schon angemeldet")
+            result, log = run("gut", "--aus")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("tailscale serve reset\n", log)
+            self.assertIn("adresse --tailscale aus\n", log)
+            self.assertEqual(run("gut", "--status")[0].returncode, 1)
 
     @unittest.skipUnless(which("bash"), "bash fehlt")
     def test_chatgpt_tunnel_checks_download_and_keeps_the_key_private(self):

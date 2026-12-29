@@ -9,7 +9,7 @@ Stand: 27. Dezember 2026. Der Weg über einen **Cloudflare-Tunnel** ist in `port
 - Die Adresse hat ein öffentlich anerkanntes Zertifikat; die Warnung in Safari entfällt darüber.
 - Der Zugang im Heimnetz bleibt unverändert.
 
-**Das nimmt man in Kauf:** Cloudflare entschlüsselt die Verbindung und könnte die Finanzdaten technisch mitlesen. Wer das nicht möchte, nimmt ein VPN ([Handyzugriff](Handyzugriff.md)).
+**Das nimmt man in Kauf:** Cloudflare entschlüsselt die Verbindung und könnte die Finanzdaten technisch mitlesen. Wer das nicht möchte, nimmt [Tailscale](Tailscale.md); das braucht auch keine eigene Domain. Eine Adresse von DuckDNS reicht für den Tunnel nicht, weil man deren Nameserver nicht umstellen kann.
 
 ## 1. Domain kaufen
 

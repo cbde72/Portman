@@ -120,6 +120,7 @@ Eine Freigabe bindet man in der VM direkt nach `/var/lib/portman/belege` ein.
 | Nach geänderter IP-Adresse | `pct exec <Nr> -- portman-adresse` |
 | Neues Kennwort | `pct exec <Nr> -- portman-adresse --neues-kennwort` |
 | Adresse für den [Zugriff aus dem Internet](Internetzugriff.md) erlauben, mit `aus` wieder sperren | `pct exec <Nr> -- portman-adresse --oeffentlich start.example.com` |
+| Zugriff unterwegs über [Tailscale](Tailscale.md) einrichten, mit `--aus` wieder sperren | `pct exec <Nr> -- portman-tailscale` |
 | Protokoll ansehen | `pct exec <Nr> -- journalctl -u portman -n 50` |
 | Installation nach einem Abbruch fortsetzen | `pct exec <Nr> -- bash /root/portman-setup/installieren.sh` |
 

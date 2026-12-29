@@ -4,12 +4,18 @@
 #   portman-adresse --neues-kennwort       neues, zufälliges Kennwort
 #   portman-adresse --oeffentlich NAME     zusätzlich NAME über einen Cloudflare-Tunnel erlauben (docs/Internetzugriff.md)
 #   portman-adresse --oeffentlich aus      diesen Zugang wieder sperren
+#   portman-adresse --tailscale NAME KONTO  zusätzlich NAME über Tailscale erlauben, nur für dieses Konto; ruft portman-tailscale auf
+#   portman-adresse --tailscale aus         diesen Zugang wieder sperren
 set -euo pipefail
 ZUGANG=/root/portman-zugang.txt
 MERKER=/root/portman-oeffentlich.txt
 CADDYFILE=/etc/caddy/Caddyfile
 TUNNELPORT=8766
+TAILMERKER=/root/portman-tailscale.txt
+TAILPORT=8767
 OEFFENTLICH=$(cat "$MERKER" 2>/dev/null || true)
+TAILNAME=""; TAILKONTO=""
+if [ -r "$TAILMERKER" ]; then read -r TAILNAME TAILKONTO < "$TAILMERKER" || true; fi
 NEUES_KENNWORT=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -18,6 +24,14 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "FEHLER: Nach --oeffentlich fehlt die Adresse, zum Beispiel start.example.com, oder „aus“." >&2; exit 2; }
       OEFFENTLICH=${2,,}; [ "$OEFFENTLICH" != aus ] || OEFFENTLICH=""
       shift ;;
+    --tailscale)
+      if [ "${2:-}" = aus ]; then TAILNAME=""; TAILKONTO=""; shift
+      else
+        [ $# -ge 3 ] || { echo "FEHLER: Nach --tailscale fehlen Name und Konto oder „aus“." >&2; exit 2; }
+        TAILNAME=${2,,}; TAILKONTO=$3; shift 2
+        [[ $TAILNAME =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+ts\.net$ ]] || { echo "FEHLER: Der Tailscale-Name endet auf .ts.net." >&2; exit 2; }
+        [[ $TAILKONTO =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ ]] || { echo "FEHLER: Das Tailscale-Konto ist keine Anmeldeadresse." >&2; exit 2; }
+      fi ;;
     *) echo "FEHLER: Unbekannte Angabe: $1" >&2; exit 2 ;;
   esac
   shift
@@ -81,14 +95,43 @@ http://$OEFFENTLICH:$TUNNELPORT {
 }
 CADDY
 fi
+# Zugang über Tailscale: nur für „tailscale serve“ im selben Container erreichbar. Tailscale nennt das angemeldete Konto und
+# entfernt mitgeschickte Angaben dieses Namens. Andere Konten, geteilte Geräte und ein öffentlicher Zugang (Funnel) scheitern hier.
+if [ -n "$TAILNAME" ]; then
+  FREI="${TAILNAME//./[.]}"
+  cat >> "$ARBEIT/Caddyfile" <<CADDY
+http://:$TAILPORT {
+	bind 127.0.0.1
+	encode gzip
+	@fremdes_konto not header Tailscale-User-Login "$TAILKONTO"
+	route {
+		respond @fremdes_konto "Zugriff nur mit dem eigenen Tailscale-Konto." 403
+		basicauth {
+			portman $HASH
+		}
+		reverse_proxy 127.0.0.1:8765 {
+			header_up Host 127.0.0.1:8765
+			header_up Origin "^https://$FREI\$" "http://127.0.0.1:8765"
+			header_up Referer "^https://$FREI/" "http://127.0.0.1:8765/"
+			header_up -Authorization
+			header_up -Tailscale-User-Login
+			header_up -Tailscale-User-Name
+			header_up -Tailscale-User-Profile-Pic
+		}
+	}
+}
+CADDY
+fi
 # Erst prüfen, dann einsetzen: Bei einem Fehler gelten die bisherigen Einstellungen weiter.
 caddy validate --config "$ARBEIT/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || { echo "FEHLER: Caddy-Einstellungen ungültig. Es wurde nichts geändert." >&2; exit 1; }
 {
   printf 'Adresse: https://%s/neu/\n' "$IP"
   [ -z "$OEFFENTLICH" ] || printf 'Internet: https://%s/neu/\n' "$OEFFENTLICH"
+  [ -z "$TAILNAME" ] || printf 'Tailscale: https://%s/neu/\n' "$TAILNAME"
   printf 'Benutzer: portman\nKennwort: %s\n' "$KENNWORT"
 } > "$ZUGANG"
 if [ -n "$OEFFENTLICH" ]; then printf '%s\n' "$OEFFENTLICH" > "$MERKER"; else rm -f "$MERKER"; fi
+if [ -n "$TAILNAME" ]; then printf '%s %s\n' "$TAILNAME" "$TAILKONTO" > "$TAILMERKER"; else rm -f "$TAILMERKER"; fi
 cat "$ARBEIT/Caddyfile" > "$CADDYFILE"
 chown root:caddy "$CADDYFILE"
 chmod 640 "$CADDYFILE"
@@ -127,6 +170,15 @@ if [ -n "$OEFFENTLICH" ]; then
   pruefe "ohne Kennwort gesperrt" 401 "$(antwort -s "${TUNNEL[@]}" "${CLOUDFLARE[@]}" "$INTERN/neu/")"
   pruefe_formulare "$INTERN" "https://$OEFFENTLICH" "${TUNNEL[@]}" "${CLOUDFLARE[@]}"
   pruefe "aus dem Heimnetz nicht direkt erreichbar" 000 "$(antwort -s --connect-timeout 3 --resolve "$OEFFENTLICH:$TUNNELPORT:$IP" "$INTERN/neu/")"
+fi
+if [ -n "$TAILNAME" ]; then
+  echo "Tailscale (Weg von Tailscale zu Portman):"
+  INTERN="http://127.0.0.1:$TAILPORT"
+  pruefe "ohne Tailscale-Konto gesperrt" 403 "$(antwort -K "$ARBEIT/curl" "$INTERN/neu/")"
+  pruefe "fremdes Tailscale-Konto gesperrt" 403 "$(antwort -K "$ARBEIT/curl" -H "Tailscale-User-Login: fremd@example.invalid" "$INTERN/neu/")"
+  pruefe "ohne Kennwort gesperrt" 401 "$(antwort -s -H "Tailscale-User-Login: $TAILKONTO" "$INTERN/neu/")"
+  pruefe_formulare "$INTERN" "https://$TAILNAME" -H "Tailscale-User-Login: $TAILKONTO"
+  pruefe "aus dem Heimnetz nicht direkt erreichbar" 000 "$(antwort -s --connect-timeout 3 "http://$IP:$TAILPORT/neu/")"
 fi
 [ "$FEHLER" = 0 ] || exit 1
 echo "Portman ist im Heimnetz erreichbar: https://$IP/neu/"
