@@ -2,7 +2,7 @@
 
 Quellen: die Wertpapierliste aus Portman-Anfragen (``depot_securities``) und ISINs, nach deren Kursen Portman vergeblich
 gefragt hat. Aufgenommen wird nur, was Yahoo zur ISIN selbst findet; eine Suche nach dem Namen könnte das falsche Papier
-treffen. Die Grunddatei ``yahoo_initial_prices.json`` bleibt unangetastet, neue Papiere stehen in ``yahoo_added_prices.json``.
+treffen. ``add_one`` nimmt ein einzelnes Papier sofort auf (Watchlist in Portman). Die Grunddatei ``yahoo_initial_prices.json`` bleibt unangetastet, neue Papiere stehen in ``yahoo_added_prices.json``.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import os
 import time
 import urllib.parse
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,62 @@ def _write(path: Path, document: Any) -> None:
     temporary.replace(path)
 
 
+@contextmanager
+def _exclusive():
+    """Dienst und Server laufen als getrennte Prozesse und schreiben dieselben Dateien."""
+    lock = DATA_DIR / "yahoo_added.lock"
+    for _attempt in range(200):
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - lock.stat().st_mtime > 60:     # Rest eines abgebrochenen Laufs
+                    lock.unlink()
+            except OSError:
+                pass
+            time.sleep(0.05)
+    else:
+        raise OSError("Die Liste der neuen Wertpapiere ist gesperrt.")
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _save(isin: str, name: str, entry: dict[str, Any] | None, today: date) -> None:
+    """Ergänzt den aktuellen Dateistand; ein inzwischen aufgenommenes Papier bleibt, wie es ist."""
+    with _exclusive():
+        state = _read(DATA_DIR / STATE_NAME, {})
+        if entry is None:
+            state[isin] = {"checked_on": today.isoformat(), "result": "not_found", "name": name or None}
+        else:
+            securities = _read(DATA_DIR / FILE_NAME, {"securities": []})["securities"]
+            if all(item.get("isin") != isin for item in securities):
+                _write(DATA_DIR / FILE_NAME, {"provider": "Yahoo Finance", "securities": [*securities, entry]})
+            state[isin] = {"checked_on": today.isoformat(), "result": "added", "name": entry["name"], "symbol": entry["symbol"]}
+        _write(DATA_DIR / STATE_NAME, state)
+
+
+def _known() -> set[str]:
+    known = {item.get("isin") for source in (_read(CATALOG, {}), _read(DATA_DIR / FILE_NAME, {})) for item in source.get("securities", [])}
+    if not known:
+        raise RuntimeError("Wertpapierliste fehlt; ohne sie würde alles als neu gelten.")
+    return known
+
+
+def add_one(isin: str, today: date | None = None, find_entry=None) -> str:
+    """Sucht ein Papier sofort: ``known``, ``added``, ``excluded`` oder ``not_found``. Störungen bei Yahoo werden geworfen."""
+    today = today or date.today()
+    if isin in _known():
+        return "known"
+    if isin in set(config_section("auto_add_exclude", [])):
+        return "excluded"
+    entry = (find_entry or find)(isin, "", "", today)
+    _save(isin, "", entry, today)
+    return "added" if entry else "not_found"
+
+
 def candidates(isin: str, ticker: str) -> list[dict[str, Any]]:
     """Treffer der Yahoo-Suche nach der ISIN; ein Symbol mit dem Ticker aus Portman steht vorn."""
     query = urllib.parse.urlencode({"q": isin, "quotesCount": 10, "newsCount": 0})
@@ -75,11 +132,8 @@ def find(isin: str, name: str, ticker: str, today: date, search=candidates, fetc
 
 def run(today: date | None = None, find_entry=find) -> dict[str, int]:
     today = today or date.today()
-    document = _read(DATA_DIR / FILE_NAME, {"securities": []})
     state = _read(DATA_DIR / STATE_NAME, {})
-    known = {item.get("isin") for source in (_read(CATALOG, {}), document) for item in source.get("securities", [])}
-    if not known:
-        raise RuntimeError("Wertpapierliste fehlt; ohne sie würde alles als neu gelten.")
+    known = _known()
     excluded = set(config_section("auto_add_exclude", []))
     wanted = {isin: {"name": "", "ticker": ""} for isin in depot_securities.requested(DATA_DIR)}
     wanted.update({row["isin"]: {"name": row.get("name") or "", "ticker": row.get("ticker") or ""}
@@ -97,16 +151,12 @@ def run(today: date | None = None, find_entry=find) -> dict[str, int]:
             if "429" in str(error):
                 break
             continue
+        _save(isin, wanted[isin]["name"], entry, today)
         if entry is None:
-            state[isin] = {"checked_on": today.isoformat(), "result": "not_found", "name": wanted[isin]["name"] or None}
             print(f"Neues Wertpapier {isin}: Yahoo kennt zu dieser ISIN keine Kurse.", flush=True)
         else:
-            document["securities"].append(entry)
-            state[isin] = {"checked_on": today.isoformat(), "result": "added", "name": entry["name"], "symbol": entry["symbol"]}
-            _write(DATA_DIR / FILE_NAME, {"provider": "Yahoo Finance", "securities": document["securities"]})
             added += 1
             print(f"Neues Wertpapier {isin}: {entry['symbol']} mit {len(entry['quotes'])} Kursen aufgenommen.", flush=True)
-        _write(DATA_DIR / STATE_NAME, state)
         time.sleep(PAUSE_SECONDS)
     print(f"Neue Wertpapiere-Zyklus: {added} aufgenommen, {failed} fehlgeschlagen, {max(0, len(due) - MAX_PER_RUN)} später.", flush=True)
     return {"added": added, "failed": failed, "due": len(due)}

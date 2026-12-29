@@ -5,17 +5,16 @@
 Das aktive Projekt ist dieses Repository (`Portman`). Änderungen, Starts und
 Tests hier ausführen. Antworten auf Deutsch.
 
-Aktive Entwicklung findet in **`portman-v10/`** statt; V09 ist Altstand und wird
-nur noch auf ausdrücklichen Auftrag geändert. Jedes Unterprojekt hat eine
+Aktive Entwicklung findet in **`portman-v10/`** statt. V09 wurde am
+29. Dezember 2026 entfernt; der letzte Stand liegt in der Historie (Commit `50c4570`). Jedes Unterprojekt hat eine
 eigene `.venv`, eigene Tests und gegebenenfalls eine eigene `AGENTS.md`, die für
 Arbeiten in diesem Verzeichnis zusätzlich gilt und Vorrang hat.
 
-## Repo-Struktur (fünf eigenständige Unterprojekte)
+## Repo-Struktur (vier eigenständige Unterprojekte)
 
 | Verzeichnis | Inhalt |
 |---|---|
-| `portman-v10/` | Nachfolger: Fachkern (domain/application/infrastructure), SQLite-Speicher, Flask-Weboberfläche |
-| `portman-v09/` | Bisherige PySide6-Desktopanwendung (Altstand) |
+| `portman-v10/` | Portman: Fachkern (domain/application/infrastructure), SQLite-Speicher, Flask-Weboberfläche |
 | `portman-parsers/` | Versionierter Parser-Kern für Bank- und Depotbelege |
 | `portman-pdf-lab/` | GUI + CLI zum Prüfen und Trainieren der Parser |
 | `portman-dataserver/` | Lokaler Kurs-, Dividenden- und Factsheet-Server (Docker) |
@@ -33,12 +32,6 @@ Arbeiten in diesem Verzeichnis zusätzlich gilt und Vorrang hat.
     `PORTMAN_V10_WEB_DATA`).
   - Nutzt `portman-parsers` als installiertes Paket (Pin in
     `requirements-parser.txt`); keine Abhängigkeit auf V09 oder PDF Lab.
-- **`portman-v09/`** — Einstiegspunkt `portman-v09/src/Gui/PortMan_V09.py`
-  (kein `python -m`-Modul). Pakete in `portman-v09/src/`: `portman/` (GUI +
-  Fachlogik), `portfolio_v5/` (Modelle/Speicher), `Gui/`. Start per
-  `portman-v09/start_v09.bat` → legt `portman-v09/.venv` an
-  (`--system-site-packages`), `tools/prepare_environment.py` installiert
-  `requirements.txt` und prüft `fints==5.0.0` (exakt).
 - **`portman-parsers/`** — unabhängiger Parser-Kern (DTOs, Plugin-Auswahl,
   Validierung). Keine Abhängigkeit auf V09, V10, GUI, OCR oder Persistenz.
   Änderungen dort sind ein eigener Auftrag.
@@ -58,8 +51,6 @@ Jeweils aus dem Unterprojektverzeichnis mit dessen `.venv` ausführen:
 - **V10:** `unittest`, `src` und `tests` auf dem PYTHONPATH:
   `PYTHONPATH="src;tests" .venv/Scripts/python.exe -m unittest discover -s tests`
   (Gesamtsuite ca. 10–12 Minuten; gezielt `-m unittest tests.test_…`).
-- **V09:** `pytest` (`portman-v09/pytest.ini`: `pythonpath = src`,
-  `testpaths = tests`) → aus `portman-v09/` `python -m pytest tests/…`.
 - **`portman-parsers/`** und **`portman-pdf-lab/`**: `pytest` über die eigene
   `pyproject.toml` (`testpaths = ["tests"]`).
 
@@ -78,7 +69,7 @@ Setup/Teardown vieler Tests fehl).
 
 ## Lint
 
-`ruff` über die `pyproject.toml` des Unterprojekts (V09 und V10:
+`ruff` über die `pyproject.toml` des Unterprojekts (V10:
 `target-version = "py313"`, `line-length = 160`, nur Regel `F`/pyflakes).
 Aus dem Unterprojekt: `python -m ruff check src tests`.
 
@@ -95,9 +86,5 @@ Aus dem Unterprojekt: `python -m ruff check src tests`.
 
 - Code, Kommentare und UI-Texte sind Deutsch; auch Meldungen an Nutzer Deutsch.
 - SQL-Migrationen immer mit LF-Zeilenenden (V10 prüft SHA-256 der Rohbytes).
-- V09: Repository-Zugriff über `RepositoryV09` (bzw. `PortfolioRepository` in
-  `portfolio_v5`); Import-/Chart-Logik ist stark modular (`chart_*.py`,
-  `import_v09.py`), Änderungen dort über die gezielten Tests absichern;
-  `custom_charts.json` liegt neben der Datenbank (`chart_config.py`).
 - Scratch, nicht als Quellcode behandeln: `.continue/`, `pytest-*.txt`, `tmp/`,
   `p.out`, `tools/*.pdf|*.zip`, `*.tar`/`*.tar.gz`-Abbilder im Datenserver.

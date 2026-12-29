@@ -303,7 +303,7 @@ Zusätzliche Parserprüfungen (synthetische Fixtures): zwei Finanzreportzeilen m
 
 | Merkmal | Ereignis 1 | Ereignis 2 |
 |---|---|---|
-| Konto (`CashMovement.account_id`) | Girokonto (…2400) | Verrechnungskonto (…2440) |
+| Konto (`CashMovement.account_id`) | Girokonto (…XXXX) | Verrechnungskonto (…XXXX) |
 | `CashMovement.account_ref` | leer | leer |
 | `CashMovement.movement_type` | `OTHER` | `FEE_DEBIT` |
 | Valuta laut Zeile | ‹Datum› | ‹Datum› |

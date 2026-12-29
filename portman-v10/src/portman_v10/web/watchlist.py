@@ -69,8 +69,11 @@ def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
             return back(str(failure), "")
         except ApplicationError as failure:
             return back(failure.message, "")
-        return back(None, f"{item.name} gespeichert." + ("" if loaded else " Der Kursserver hat dazu noch keine Kurse. Unbekannte Wertpapiere sucht er selbst; "
-                                                         "danach erscheinen die Kurse mit dem nächsten Kursabruf."))
+        if not loaded:
+            return back(None, f"{item.name} gespeichert. Der Kursserver hat dazu keine Kurse gefunden; mit dem nächsten Kursabruf fragt Portman erneut.")
+        row = next(row for row in workflow.get_watchlist(date.today()) if row.item.isin == item.isin)
+        value = f", {plain(item.quantity)} Stück sind {euro(row.value)['text']} € wert" if row.value is not None else ""
+        return back(None, f"{item.name} gespeichert. Kurs vom {row.day:%d.%m.%Y}: {euro(row.price)['text']} €{value}.")
 
     @app.post("/neu/analyse/watchlist/entfernen")
     def neu_watchlist_remove():

@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode
 from portman_v10.application.price_development import PERIODS, START_LOOKBACK_DAYS, months_before
@@ -82,6 +82,20 @@ def known_name(service, isin: str, opener=urlopen) -> str | None:
     return name.strip()[:120] if isinstance(name, str) and name.strip() else None
 
 
+def request_security(isin: str, opener=urlopen) -> bool:
+    """Lässt den Kursserver ein unbekanntes Papier sofort suchen; True, wenn er danach Kurse dazu hat."""
+    base = os.environ.get("PORTMAN_V10_DATASERVER_URL", "").strip().rstrip("/")
+    if not base:
+        return False
+    request = Request(f"{base.removesuffix('/api/v1')}/api/v1/securities/add", data=json.dumps({"isin": isin}).encode("utf-8"),
+                      headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with opener(request, timeout=45) as response:
+            return json.loads(response.read().decode("utf-8")).get("result") in {"added", "known"}
+    except (OSError, HTTPException, ValueError, AttributeError):   # auch ein Kursserver ohne diese Funktion
+        return False
+
+
 def build_rows(service, as_of: date) -> tuple[WatchRow, ...]:
     items = load_watchlist(service.store.path.parent)
     if not items:
@@ -108,4 +122,4 @@ def build_rows(service, as_of: date) -> tuple[WatchRow, ...]:
     return tuple(result)
 
 
-__all__ = ["WATCHLIST_NAME", "build_rows", "known_name", "load_watchlist", "remove_item", "save_item"]
+__all__ = ["WATCHLIST_NAME", "build_rows", "known_name", "load_watchlist", "remove_item", "request_security", "save_item"]

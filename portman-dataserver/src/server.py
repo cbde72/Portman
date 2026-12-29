@@ -123,6 +123,7 @@ _QUOTE_FIELDS = frozenset({"date", "datetime", "open", "high", "low", "close", "
 _RATE_FIELDS = frozenset({"date", "currency", "rate"})
 _FETCH_LOCK = threading.Lock()
 _YAHOO_LIVE_LOCK = threading.Lock()
+_ADD_LOCK = threading.Lock()
 _HOURLY_RUN: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "next_at": None, "updated": 0, "errors": 0, "total": 0, "error_items": []}
 _HOURLY_RUN_LOCK = threading.Lock()
 
@@ -1022,6 +1023,7 @@ def api_openapi_spec() -> dict[str, Any]:
             "/api/v1/yahoo/refresh": {"post": {"summary": "Aktuelle Yahoo-Notierungen aller Wertpapiere abrufen", "responses": {"200": ok}}},
             "/api/v1/previous-close": {"get": {"summary": "Letzte Schlusskurse bis zu einem Stichtag abrufen", "parameters": [query("date", "Stichtag YYYY-MM-DD; Standard ist gestern"), query("isin", "Optionaler ISIN-Filter")], "responses": {"200": ok}}},
             "/api/v1/prices": {"get": {"summary": "Kurse mit Zeitraum und Intervall abfragen", "parameters": [query("isin", "ISIN", True), query("provider", "Anbieter-ID"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("interval", "daily, hourly (Twelve Data), weekly oder monthly"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
+            "/api/v1/securities/add": {"post": {"summary": "Wertpapier anhand der ISIN sofort in den Kursabruf aufnehmen (Yahoo)", "responses": {"200": ok, "400": {"description": "Ungültige ISIN"}, "502": {"description": "Yahoo nicht erreichbar"}}}},
             "/api/v1/data": {"get": {"summary": "Datensatz eines Anbieters abfragen", "parameters": [query("provider", "Anbieter-ID, ecb, divvydiary oder all", True), query("dataset", "all, quotes, intraday_quotes, actions, dividends, splits, live, sentiment, news, news_word_weights, fx oder calendar"), query("isin", "Optionaler Wertpapierfilter"), query("currency", "Währungsfilter für EZB"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/fx": {"get": {"summary": "EZB-Wechselkurse abrufen", "parameters": [query("currency", "ISO-Währungscode"), query("from", "Startdatum YYYY-MM-DD"), query("to", "Enddatum YYYY-MM-DD"), query("limit", "Maximal 5000 Zeilen"), query("offset", "Ergebnisoffset")], "responses": {"200": ok}}},
             "/api/v1/dividends/outlook": {"get": {"summary": "DivvyDiary je ISIN: Forward-Dividende, Zahlweise, Termine (forecast=False bestätigt)", "parameters": [query("isin", "ISIN, mehrfach oder kommagetrennt; leer = alle")], "responses": {"200": ok}}},
@@ -1084,6 +1086,10 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 self._json(code, answer)
                 return
 
+            if urlparse(self.path).path == "/api/v1/securities/add":
+                self._add_security()
+                return
+
             if urlparse(self.path).path == "/api/v1/yahoo/refresh":
                 if not _YAHOO_LIVE_LOCK.acquire(blocking=False):
                     self._json(409, {"error": "Ein manueller Yahoo-Abruf läuft bereits."})
@@ -1137,6 +1143,32 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
             except OSError as error:
                 LOG.warning("Wertpapierliste konnte nicht gespeichert werden: %s", type(error).__name__)
             self._combined_holdings(params, rows)
+
+        def _add_security(self) -> None:
+            """Nimmt ein Wertpapier sofort in den Kursabruf auf, statt auf den nächsten Lauf zu warten."""
+            try:
+                isin = str(self._json_body().get("isin") or "").strip().upper()
+            except (ValueError, UnicodeDecodeError):
+                isin = ""
+            if not depot_securities.valid_isin(isin):
+                self._json(400, {"error": "Gültige ISIN erforderlich."})
+                return
+            result = "known"
+            if isin not in store.get()["yahoo"]:
+                if not _ADD_LOCK.acquire(timeout=20):
+                    self._json(409, {"error": "Es wird gerade ein anderes Wertpapier gesucht."})
+                    return
+                try:
+                    result = yahoo_added.add_one(isin)
+                except Exception as error:  # noqa: BLE001 - jede Anfrage erhält eine Antwort
+                    LOG.warning("Wertpapier konnte nicht aufgenommen werden: %s", type(error).__name__)
+                    self._remember_unknown(isin)
+                    self._json(502, {"error": "Yahoo-Suche fehlgeschlagen; der nächste Lauf versucht es erneut."})
+                    return
+                finally:
+                    _ADD_LOCK.release()
+            item = store.get()["yahoo"].get(isin) or {}
+            self._json(200, {"isin": isin, "result": result, "name": item.get("name"), "symbol": item.get("symbol"), "currency": item.get("currency")})
 
         def _remember_unknown(self, isin: str) -> None:
             """Unbekanntes Wertpapier für die automatische Aufnahme vormerken; die Antwort hängt nicht davon ab."""

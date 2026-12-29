@@ -2933,17 +2933,25 @@ class ImportWorkflow(OnlineServiceMixin):
         from dataclasses import replace
 
         from portman_v10.domain.identifiers import isin_checksum_valid
-        from portman_v10.infrastructure.watchlist import known_name, load_watchlist, save_item
+        from portman_v10.infrastructure.watchlist import known_name, request_security, save_item
 
         folder = self.store.path.parent
-        new = all(known.isin != item.isin for known in load_watchlist(folder))
         if not item.name and isin_checksum_valid(item.isin):
             item = replace(item, name=known_name(self, item.isin) or item.isin)
         item = save_item(folder, item)
         self._setting_saved("Watchlist")
-        if new:
+
+        def priced() -> bool:
+            return any(row.item.isin == item.isin and row.price is not None for row in self.get_watchlist(date.today()))
+
+        self.refresh_watchlist_prices(item.isin)
+        loaded = priced()
+        if not loaded and request_security(item.isin):     # der Kursserver kannte das Papier noch nicht
             self.refresh_watchlist_prices(item.isin)
-        return item, any(row.item.isin == item.isin and row.price is not None for row in self.get_watchlist(date.today()))
+            loaded = priced()
+            if item.name == item.isin:
+                item = save_item(folder, replace(item, name=known_name(self, item.isin) or item.isin))
+        return item, loaded
 
     def refresh_watchlist_prices(self, isin=None) -> int:
         """Holt fehlende Tage der Watchlist (oder nur eines Wertpapiers) vom Kursserver in den Kurscache.

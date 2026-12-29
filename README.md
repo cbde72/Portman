@@ -1,13 +1,12 @@
 # Portman
 
-Depot- und Vermögensverwaltung. Das Repository besteht aus fünf eigenständigen Unterprojekten:
+Depot- und Vermögensverwaltung. Das Repository besteht aus vier eigenständigen Unterprojekten:
 
 | Verzeichnis | Inhalt |
 |---|---|
-| `portman-v09/` | Portman V09, bisherige PySide6-Desktopanwendung (Altstand); Start `start_v09.bat` |
 | `portman-parsers/` | Versionierter Parser-Kern für Bank- und Depotbelege |
 | `portman-pdf-lab/` | GUI und CLI zum Prüfen und Trainieren der Parser |
-| `portman-v10/` | Nachfolger: Fachkern, SQLite-Speicher und Web-Oberfläche |
+| `portman-v10/` | Portman: Fachkern, SQLite-Speicher und Web-Oberfläche |
 | `portman-dataserver/` | Lokaler Kurs-, Dividenden- und Factsheet-Server (Docker) |
 
 Jedes Unterprojekt hat eigene Dokumentation und Tests in seinem Verzeichnis; `docs/` im Stamm

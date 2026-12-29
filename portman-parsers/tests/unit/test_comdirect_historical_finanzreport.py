@@ -344,7 +344,7 @@ Alter Saldo 01.12.2009 +0,00
 02.12.2009
 02.12.2009
 Übertrag/Überweisung
-VISA-Lastschrift ****1234
+VISA-Lastschrift ****2222
 +1,00
 03.12.2009
 03.12.2009
@@ -384,7 +384,7 @@ Neuer Saldo 31.12.2009 +57,00
     assert {event.cash_movements[0].account_id for event in result.events[:3]} == {accounts["Girokonto"].account_id}
     assert {event.cash_movements[0].account_id for event in result.events[3:4]} == {accounts["Tagesgeldkonto"].account_id}
     assert {event.cash_movements[0].account_id for event in result.events[4:]} == {accounts["Tagesgeld PLUS"].account_id}
-    assert "VISA-Lastschrift ****1234" in result.events[0].purpose
+    assert "VISA-Lastschrift ****2222" in result.events[0].purpose
     assert "Monatliche Gutschrift fuer Ihr Girokonto" in result.events[1].purpose
     assert not [issue for issue in result.issues if issue.code == "ACCOUNT_SECTION_UNRECOGNIZED"]
     assert {balance.amount.value for balance in result.account_balances if balance.balance_type.value == "closing"} == {
@@ -408,14 +408,14 @@ Umsätze EUR
 Buchungstag Valuta Soll / Haben
 Alter Saldo 02.11.2009 +100,00
 Lastschrift Einzug 03.11.2009 03.11.2009 -10,00
-VISA-KARTE NR. 4263540103535000
+VISA-KARTE NR. 4111111111111111
 Lastschrift Einzug 04.11.2009 04.11.2009 -20,00
-VISA-KARTE NR. 4263540103535000
+VISA-KARTE NR. 4111111111111111
 """,
         """comdirect
 Umsätze (Fortsetzung) Buchungstag Valuta Soll / Haben
 Lastschrift Einzug 05.11.2009 05.11.2009 -30,00
-VISA-KARTE NR. 4263540103535000
+VISA-KARTE NR. 4111111111111111
 Übertrag/Überweisung 27.11.2009 27.11.2009 +1,00
 Monatliche Gutschrift fuer Ihr
 Girokonto
@@ -444,7 +444,7 @@ def test_finanzreport_visa_card_section_and_foreign_currency_are_structured():
 Ihre Kontonummer: 7755913
 Bankleitzahl: 200 411 33
 Finanzreport Nr. 9 per 04.10.2016
-Visa-Karte **** 3756
+Visa-Karte **** 1111
 Buchungstag
 Valuta
 Alter Saldo 01.09.2016 0,00
@@ -465,7 +465,7 @@ Neuer Saldo 30.09.2016 -207,38
 """
     result = _parse(text)
     card = next(account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD)
-    assert card.account_number.value == "**** 3756"
+    assert card.account_number.value == "**** 1111"
     assert card.iban.value.value == "UNKNOWN"
     card_events = [event for event in result.events if event.cash_movements[0].account_id == card.account_id]
     assert [event.cash_movements[0].amount for event in card_events] == [
@@ -499,7 +499,7 @@ def test_visa_card_rate_without_direction_is_not_guessed():
 Ihre Kontonummer: 7755913
 Bankleitzahl: 200 411 33
 Finanzreport Nr. 9 per 04.10.2016
-Visa-Karte **** 3756
+Visa-Karte **** 1111
 Buchungstag
 Valuta
 Alter Saldo 01.09.2016 0,00
@@ -523,7 +523,7 @@ def test_unknown_credit_card_section_is_reported_instead_of_silently_dropped():
 Ihre Kontonummer: 7755913
 Bankleitzahl: 200 411 33
 Finanzreport Nr. 9 per 04.10.2016
-Kreditkartenkonto **** 3756
+Kreditkartenkonto **** 1111
 Buchungstag Valuta
 Alter Saldo 01.09.2016 0,00
 Neuer Saldo 30.09.2016 -1,00
@@ -570,16 +570,16 @@ def test_zwei_visa_abschnitte_mit_uebersicht_sind_je_ein_konto_und_limit_bleibt_
 Ihre Kontonummer: 7755913
 Bankleitzahl: 200 411 33
 Finanzreport Nr. 20 per 01.06.2019
-Visa-Karte **** 1234 Visa Tageslimit EUR 500
+Visa-Karte **** 2222 Visa Tageslimit EUR 500
 -10,00
-Visa-Karte **** 5678 Visa Tageslimit EUR 600
+Visa-Karte **** 3333 Visa Tageslimit EUR 600
 -20,00
-Visa-Karte **** 1234
+Visa-Karte **** 2222
 Buchungstag Valuta
 Alter Saldo 01.05.2019 0,00
 15.05.2019 15.05.2019 Kartenzahlung -10,00
 Neuer Saldo 31.05.2019 -10,00
-Visa-Karte **** 5678
+Visa-Karte **** 3333
 Buchungstag Valuta
 Alter Saldo 01.05.2019 0,00
 15.05.2019 15.05.2019 Kartenzahlung -20,00
@@ -588,8 +588,8 @@ Neuer Saldo 31.05.2019 -20,00
     result = _parse(text)
     cards = [account for account in result.accounts if account.account_type.value == AccountType.CREDIT_CARD]
     assert len(cards) == 2
-    assert {account.account_number.value for account in cards} == {"**** 1234", "**** 5678"}
-    assert {section.card_last_four.value for section in result.account_sections if section.account_id in {a.account_id for a in cards}} == {"1234", "5678"}
+    assert {account.account_number.value for account in cards} == {"**** 2222", "**** 3333"}
+    assert {section.card_last_four.value for section in result.account_sections if section.account_id in {a.account_id for a in cards}} == {"2222", "3333"}
     assert len([event for event in result.events if event.cash_movements[0].account_id in {a.account_id for a in cards}]) == 2
     assert not any(issue.code == "ACCOUNT_SECTION_UNRECOGNIZED" for issue in result.issues)
 
@@ -833,26 +833,26 @@ Buchungstag
 Valuta
 Soll / Haben
 Alter Saldo
-+4.277,72
++1.000,00
 Lastschrift Einzug
 04.12.2007
 04.12.2007
--24,42
+-20,00
 PLUS KLEINE PREISE
 Übertrag/Überweisung
 05.12.2007
 05.12.2007
-+1.019,45
++500,00
 Gutschrift Beispiel
 Kontoabschluss
 31.12.2007
 31.12.2007
-+3,19
++2,00
 Abschluss Zinsen Kto 123456700EUR
 Habenzinsen
-Abschlussrechnung 3,19 EUR
+Abschlussrechnung 2,00 EUR
 Neuer Saldo
-+5.275,94
++1.482,00
 Tagesgeld PLUS
 Umsätze
 EUR
@@ -860,16 +860,16 @@ Buchungstag
 Valuta
 Soll / Haben
 Alter Saldo
-+5.001,00
++2.000,00
 Kontoabschluss
 31.12.2007
 31.12.2007
-+136,88
++50,00
 Abschluss Zinsen Kto 123456705EUR
 Habenzinsen
-Abschlussrechnung 136,88 EUR
+Abschlussrechnung 50,00 EUR
 Neuer Saldo
-+5.137,88
++2.050,00
 Tagesgeldkonto
 Umsätze
 EUR
@@ -886,7 +886,7 @@ Neuer Saldo
     assert [account.account_name.value for account in result.accounts] == ["Girokonto", "Tagesgeld PLUS", "Tagesgeldkonto"]
     assert [account.account_number.value for account in result.accounts] == ["1234567"] * 3
     assert all(account.iban.value.value == "UNKNOWN" for account in result.accounts)
-    assert [event.cash_movements[0].amount for event in result.events] == [Decimal("-24.42"), Decimal("1019.45"), Decimal("3.19"), Decimal("136.88")]
+    assert [event.cash_movements[0].amount for event in result.events] == [Decimal("-20.00"), Decimal("500.00"), Decimal("2.00"), Decimal("50.00")]
     assert len(result.account_balances) == 6
     assert not result.issues
 

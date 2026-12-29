@@ -1,7 +1,7 @@
 # Portman V10 – Arbeitsregeln
 
 ## Ziel und Umfang
-- Eigenständiges, schlankes Paket `portman-v10/`. V09 unverändert lassen.
+- Eigenständiges, schlankes Paket `portman-v10/`.
 - Zuerst Importkontrolle: Beträge, Mengen, Gebühren, Steuern, Suche und Rücknahme.
 - Keine Charts, Kurse, Renditebibliotheken oder Fundamentaldaten ohne Auftrag.
 - Bauplan und Schnittstellen im Paket unter `docs/` pflegen; keine doppelten Spezifikationen.
@@ -9,7 +9,7 @@
 
 ## Arbeitsbereich und Isolation
 - Änderungen ausschließlich im V10-Paket; vorhandene fremde Änderungen erhalten.
-- V09 weder importieren noch ändern. Lesen außerhalb V10 nur für konkret beauftragte Schnittstellenprüfung.
+- Lesen außerhalb V10 nur für konkret beauftragte Schnittstellenprüfung.
 - portman-parsers als Paket verwenden; Änderungen dort sind ein eigener Auftrag.
 - Diese Regeln sind keine technische Sandbox. Eine Zugriffssperre muss die Ausführungsumgebung erzwingen; niemals eine ungeprüfte Isolation behaupten.
 - Bei paralleler Schreibarbeit separate Branches und Worktrees; nie zwei Agenten gleichzeitig an denselben Dateien.

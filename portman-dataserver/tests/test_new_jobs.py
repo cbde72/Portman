@@ -78,6 +78,19 @@ class NewSecurityTests(FolderCase):
         self.assertEqual(yahoo_added.run(TODAY, lambda *a: (_ for _ in ()).throw(OSError("aus")))["failed"], 1)
         self.assertEqual(yahoo_added.run(TODAY, self.entry)["added"], 1)
 
+    def test_single_security_is_added_immediately_and_kept_by_a_running_cycle(self):
+        self.assertEqual(yahoo_added.add_one(SHARE, TODAY, self.entry), "known")
+        self.assertEqual(yahoo_added.add_one(THIRD, TODAY, self.entry), "not_found")
+        depot_securities.remember_request(self.folder, "US5949181045", TODAY)
+
+        def slow(isin, name, ticker, today):     # während der Dienst sucht, nimmt der Server ein anderes Papier auf
+            self.assertEqual(yahoo_added.add_one(OTHER, TODAY, self.entry), "added")
+            return self.entry(isin, name, ticker, today)
+        self.assertEqual(yahoo_added.run(TODAY, slow)["added"], 1)
+        self.assertEqual([row["isin"] for row in self.read(yahoo_added.FILE_NAME)["securities"]], [OTHER, "US5949181045"])
+        self.assertEqual(set(self.read(yahoo_added.STATE_NAME)), {OTHER, THIRD, "US5949181045"})
+        self.assertEqual(yahoo_added.add_one(OTHER, TODAY, self.entry), "known")
+
     def test_missing_catalog_adds_nothing(self):
         self.write("katalog.json", {})
         with self.assertRaises(RuntimeError):
@@ -219,6 +232,24 @@ class PageTests(FolderCase):
         self.assertNotIn(b"geheim-123", body)
         providers = json.loads(body)["providers"]
         self.assertEqual((providers["finnhub"]["configured"], providers["marketstack"]["configured"], providers["ecb"]["configured"]), (True, False, True))
+
+    def post(self, path, body):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("POST", path, body, {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def test_security_can_be_added_by_request(self):
+        path = "/api/v1/securities/add"
+        with patch.object(yahoo_added, "add_one", return_value="added") as add:
+            for body in ('{"isin": "US0378331006"}', "[]", "kaputt"):
+                self.assertEqual(self.post(path, body)[0], 400, body)
+            add.assert_not_called()
+            self.assertEqual((self.post(path, json.dumps({"isin": OTHER.lower()}))[1]["result"], add.call_args.args), ("added", (OTHER,)))
+        with patch.object(yahoo_added, "add_one", side_effect=OSError("Yahoo aus")), self.assertLogs("portman", "WARNING"):
+            self.assertEqual(self.post(path, json.dumps({"isin": OTHER}))[0], 502)
+        self.assertIn(OTHER, depot_securities.requested(self.folder), "für den nächsten Lauf vorgemerkt")
 
     def test_failing_comparison_never_breaks_the_status(self):
         with patch.object(server.price_check, "check", side_effect=ValueError("kaputt")), self.assertLogs("portman", "ERROR"):

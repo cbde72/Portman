@@ -109,3 +109,6 @@ test_reports/pdf_lab_audit_v3/
 *.orig
 *.rej
 *.tmp
+
+# V09 ist seit 29.12.2026 nicht mehr im Repository; der lokale Ordner enthält echte Daten.
+/portman-v09/

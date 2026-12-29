@@ -1,6 +1,7 @@
 """V10-461: Watchlist mit Kursen aus dem lokalen Kurscache und Schalter in der Analyse."""
 import re
 import unittest
+from io import BytesIO
 from datetime import date, timedelta
 from decimal import Decimal
 from html import unescape
@@ -17,7 +18,7 @@ from portman_v10.infrastructure.backup import SETTINGS_FILES
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.market_cache import MarketDataCache
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-from portman_v10.infrastructure.watchlist import WATCHLIST_NAME, load_watchlist, save_item
+from portman_v10.infrastructure.watchlist import WATCHLIST_NAME, load_watchlist, save_item, request_security
 from portman_v10.web.server import create_app
 
 ISIN, OTHER = "US0378331005", "DE000BASF111"
@@ -93,9 +94,9 @@ class WatchlistTests(unittest.TestCase):
         self.assertIn("Noch kein Wertpapier", self.get("/neu/analyse?tab=watchlist"))
         html = self.post("/neu/analyse/watchlist", isin="us03 7833 1005", name="Beispiel", wunschkurs="120,50")
         self.assertIn("Beispiel gespeichert.", html)
-        self.assertNotIn("noch keine Kurse", html)
+        self.assertNotIn("keine Kurse gefunden", html)
         self.assertIn("erreicht", html)
-        self.assertIn("noch keine Kurse", self.post("/neu/analyse/watchlist", isin=OTHER))
+        self.assertIn("keine Kurse gefunden", self.post("/neu/analyse/watchlist", isin=OTHER))
         self.assertEqual({item.name for item in load_watchlist(self.folder)}, {"Beispiel", OTHER})
         self.assertIn("ungültig", self.post("/neu/analyse/watchlist", isin="US0378331006"))
         self.assertIn("Von der Watchlist entfernt.", self.post("/neu/analyse/watchlist/entfernen", isin=ISIN))
@@ -180,6 +181,37 @@ class WatchlistTests(unittest.TestCase):
         self.workflow.fetch_api_prices(TODAY, price_api=api)
         self.assertEqual(self.workflow.get_watchlist(TODAY)[0].price, R(110))
         self.assertEqual(self.workflow.refresh_watchlist_prices(), 0, "aktuelle Kurse werden nicht erneut geholt")
+
+    def test_unknown_security_is_requested_immediately(self):
+        """Der Kursserver kennt das Papier erst nach der Sofortanfrage; Kurs und Kurswert stehen danach gleich da."""
+        known, asked = set(), []
+
+        def answer(cache, endpoint, params):
+            if params.get("isin") == OTHER:
+                if OTHER not in known:
+                    raise ValueError("HTTP 404")
+                params = {**params, "isin": ISIN}
+            return pages(cache, endpoint, params)
+
+        def request(isin):
+            asked.append(isin)
+            known.add(isin)
+            return True
+        with patch.object(MarketDataCache, "_pages", answer), patch("portman_v10.infrastructure.watchlist.request_security", request), \
+                patch("portman_v10.infrastructure.watchlist.known_name", lambda _service, _isin: "Gefunden" if known else None):
+            html = self.post("/neu/analyse/watchlist", isin=OTHER, stueck="2,5")
+            self.post("/neu/analyse/watchlist", isin=OTHER, stueck="3")
+        self.assertIn("Gefunden gespeichert. Kurs vom", html)
+        self.assertIn("2,5 Stück sind 275,00 € wert", html)
+        self.assertEqual(asked, [OTHER], "bekannte Papiere werden nicht erneut gesucht")
+
+    def test_security_request_survives_an_old_or_missing_server(self):
+        self.assertFalse(request_security(ISIN))
+        with patch.dict("os.environ", {"PORTMAN_V10_DATASERVER_URL": "http://127.0.0.1:9/api/v1"}):
+            self.assertFalse(request_security(ISIN, lambda *_args, **_more: (_ for _ in ()).throw(OSError("404"))))
+            seen = []
+            self.assertTrue(request_security(ISIN, lambda request, timeout: seen.append(request) or BytesIO(b'{"result":"added"}')))
+        self.assertEqual((seen[0].full_url, seen[0].method, seen[0].data), ("http://127.0.0.1:9/api/v1/securities/add", "POST", b'{"isin": "' + ISIN.encode() + b'"}'))
 
     def test_full_cache_refresh_includes_watchlist(self):
         save_item(self.folder, WatchItem(ISIN, "Beispiel", TODAY))
