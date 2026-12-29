@@ -6,7 +6,8 @@ Das aktive Projekt ist dieses Repository (`Portman`). Änderungen, Starts und
 Tests hier ausführen. Antworten auf Deutsch.
 
 Aktive Entwicklung findet in **`portman-v10/`** statt. V09 wurde am
-29. Dezember 2026 entfernt; der letzte Stand liegt in der Historie (Commit `50c4570`). Jedes Unterprojekt hat eine
+29. Dezember 2026 entfernt; der letzte Stand liegt nur noch in der
+lokalen Git-Sicherung (Commit `50c4570`, nicht auf GitHub). Jedes Unterprojekt hat eine
 eigene `.venv`, eigene Tests und gegebenenfalls eine eigene `AGENTS.md`, die für
 Arbeiten in diesem Verzeichnis zusätzlich gilt und Vorrang hat.
 

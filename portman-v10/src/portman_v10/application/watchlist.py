@@ -3,7 +3,7 @@
 Gedachte Stückzahlen (V10-463) wirken nur in ``plan_weighting``: Gewichtung, als wären die Papiere zusätzlich gekauft."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -20,6 +20,7 @@ PLAN_DEPOT = "watch"          # Schlüssel der gedachten Käufe in der Gewichtun
 KINDS = ("stock", "ETF", "fund", "etc", "bond", "certificate", "crypto")
 UNKNOWN = "unbekannt"         # wie in der Gewichtung: ohne Anlageklasse bzw. Kurswährung
 ZERO = RationalAmount(0)
+PAYOUT_GAP = RationalAmount(1, 1000)       # darunter ist der Abstand nur Rundung der Kursquelle
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,13 @@ class WatchRow:
     volatility: PriceVolatility
     value: RationalAmount | None = None        # gedachte Stückzahl × Kurs
     currency: str | None = None                # Kurswährung
+    price_only: dict[int, PriceDevelopment] = field(default_factory=dict)  # je Zeitraum nur der Kurs, ohne Ausschüttungen
+
+    @property
+    def distributing(self) -> bool:
+        """Ausschüttungen im betrachteten Zeitraum: Der bereinigte Wert liegt dann über der reinen Kursentwicklung."""
+        return any(self.price_only[months].ratio is not None and full.ratio is not None and PAYOUT_GAP < full.ratio - self.price_only[months].ratio
+                   for months, full in self.developments.items() if months in self.price_only)
 
 
 def _last(rows: list[tuple[date, Decimal]], until: date, days: int) -> tuple[date, RationalAmount] | None:
@@ -73,12 +81,19 @@ def _last(rows: list[tuple[date, Decimal]], until: date, days: int) -> tuple[dat
 def watch_row(item: WatchItem, as_of: date, closes: list[tuple[date, Decimal]], adjusted: list[tuple[date, Decimal]],
               currency: str | None = None) -> WatchRow:
     """``closes``: Schlusskurse, ``adjusted``: um Splits und Ausschüttungen bereinigt; beide in EUR und aufsteigend."""
-    quote, end = _last(closes, as_of, END_LOOKBACK_DAYS), _last(adjusted, as_of, END_LOOKBACK_DAYS)
+    quote = _last(closes, as_of, END_LOOKBACK_DAYS)
     price = quote[1] if quote else None
-    return WatchRow(item, price, quote[0] if quote else None,
-                    {months: price_development(as_of, months, _last(adjusted, months_before(as_of, months), START_LOOKBACK_DAYS), end) for months in PERIODS},
+
+    # Zum jüngsten Schlusskurs fehlt der bereinigte Kurs oft noch: Beide Werte gelten für dieselben Tage.
+    closed, corrected = {day for day, _value in closes}, {day for day, _value in adjusted}
+
+    def developments(rows, days) -> dict[int, PriceDevelopment]:
+        rows = [row for row in rows if row[0] in days]
+        last = _last(rows, as_of, END_LOOKBACK_DAYS)
+        return {months: price_development(as_of, months, _last(rows, months_before(as_of, months), START_LOOKBACK_DAYS), last) for months in PERIODS}
+    return WatchRow(item, price, quote[0] if quote else None, developments(adjusted, closed),
                     price_volatility(as_of, adjusted),
-                    price * item.quantity if price is not None and item.quantity is not None else None, currency)
+                    price * item.quantity if price is not None and item.quantity is not None else None, currency, developments(closes, corrected))
 
 
 @dataclass(frozen=True, slots=True)

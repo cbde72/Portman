@@ -49,7 +49,9 @@ def register_watchlist(app, workflow, *, euro, percent, number, class_labels):
                          "day": f"{row.day:%d.%m.%Y}" if row.day else None,
                          "quantity": plain(row.item.quantity), "kind": row.item.kind or "", "positions": row.item.positions,
                          "value": euro(row.value), "value_sort": row.value.display(6) if row.value else "",
-                         "developments": [{**(share(row.developments[months].ratio) or {}), "reason": row.developments[months].reason} for months in PERIODS],
+                         "distributing": row.distributing,
+                         "developments": [{**(share(row.developments[months].ratio) or {}), "reason": row.developments[months].reason,
+                                           "price": share(row.price_only[months].ratio)} for months in PERIODS],
                          "volatility": share(row.volatility.ratio, False), "volatility_reason": row.volatility.reason})
         return {"rows": rows, "kinds": [(key, labels.get(key, key)) for key in KINDS], "periods": [PERIOD_LABELS[months] for months in PERIODS], "missing": any(row["price"] is None for row in rows)}
 
