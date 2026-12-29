@@ -346,7 +346,7 @@ class OpenLot:
     advance: RationalAmount = ZERO          # belegte Vorabpauschalen der Haltedauer, vor Teilfreistellung (§ 19 InvStG)
     legacy_gain: RationalAmount = ZERO      # Fondsanteil von vor 2018: Gewinn bis 31.12.2017, ohne Teilfreistellung (§ 56 InvStG)
     legacy_open: bool = False               # dieser Gewinn ist unbekannt; gerechnet ist er dann mit 0
-    protected: str = ""                     # vor 2009 gekauft: "stock" = ganz steuerfrei, "fund" = steuerfrei bis Ende 2017
+    protected: str = ""                     # vor 2009 gekauft: "stock" = ganz steuerfrei, "fund" = steuerfrei bis Ende 2017; "undated" = Aktie ohne Kaufdatum
     tax_free: RationalAmount = ZERO         # steuerfreier Teil des Gewinns daraus
 
 
@@ -393,6 +393,9 @@ def taxable_gain(gain, advance, legacy_gain, exemption, tax_free=ZERO) -> Ration
 def old_purchase_note(lots) -> str | None:
     """Hinweis zu Käufen vor 2009 in den betrachteten Kaufposten."""
     kinds = {lot.protected for lot in lots}
+    if "undated" in kinds:
+        return ("Bei mindestens einem Kaufposten fehlt das Kaufdatum; er ist voll besteuert gerechnet. Vor 2009 gekaufte Aktien sind steuerfrei."
+                + (" Die übrigen Käufe vor 2009 sind ohne Steuer gerechnet." if "stock" in kinds else ""))
     if "stock" in kinds:
         return "Vor 2009 gekaufte Aktien sind steuerfrei und hier ohne Steuer gerechnet."
     if "fund" in kinds:
@@ -422,7 +425,9 @@ def _valued(quantity, lot: OpenLot, price, exemption) -> OpenLot:
 
 
 def _with_protection(lot: OpenLot, asset_class) -> OpenLot:
-    if lot.acquired_on is None or lot.acquired_on >= OLD_PURCHASE_END:
+    if lot.acquired_on is None:
+        return replace(lot, protected="undated") if asset_class == "stock" else lot
+    if lot.acquired_on >= OLD_PURCHASE_END:
         return lot
     if asset_class == "stock":
         return replace(lot, protected="stock")

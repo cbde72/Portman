@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import test_advance_tax
 import test_tax_only_notices
 import test_tax_store
-from portman_v10.application.contracts import (Account, ExemptionOrderInput, Instrument, LossOffsetPotRecord, LossPotActivity,
+from portman_v10.application.contracts import (Account, ExemptionOrderInput, Instrument, LossOffsetPotRecord, LossPotActivity, LossPotOpening,
                                                TaxSubject)
 from portman_v10.application.loss_pot_reconciliation import review_loss_pot_history, review_loss_pots
 from portman_v10.application.portfolio_health import OpenLot, lot_position, simulate_sale
@@ -15,6 +15,7 @@ from portman_v10.application.rebalancing_simulation import PlannedTrade, Rebalan
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.loss_pot_activity import list_loss_pot_activity
+from portman_v10.infrastructure.tax_notices import distinct_notices
 from portman_v10.infrastructure.sqlite_store import ComponentInput, EventInput, PersistedEventInput, PositionInput
 
 
@@ -72,6 +73,24 @@ class TaxYearTests(unittest.TestCase):
         self.assertEqual([item.basis.text for item in list_loss_pot_activity(self.store, 2025)], ["100"])
         self.assertEqual(sorted(item.basis.text for item in list_loss_pot_activity(self.store, 2026)), ["-100", "80"])
 
+    def test_later_reversal_keeps_exemption_gaps_and_coverage_consistent(self):
+        self._reversal(date(2026, 1, 20))
+        self.store.save_exemption_order(ExemptionOrderInput(self.subject.tax_subject_id, 2026, date(2026, 1, 1), None, ExactValue("1000"), None))
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,"
+                               "source_evidence_ids_json) VALUES('alt-fsa','alt','other',NULL,NULL,'exemption_order_used','[]')")
+            connection.execute("INSERT INTO event_components(component_id,event_id,component_type,amount_decimal,currency,component_subtype,"
+                               "source_evidence_ids_json) VALUES('neu-fsa','neu','other','80','EUR','exemption_order_used','[]')")
+        summary = self.store.get_tax_summary(self.subject.tax_subject_id, 2026)
+        self.assertEqual((summary.used.text, summary.available.text, summary.completeness), ("80", "920", "complete"))
+        self.helper._bank_state("s1", "tax-doc-2", "2026-03-15", "970", "900", ("0", "5"))
+        connection = self.store.connect()
+        self.addCleanup(connection.close)
+        gap = next(item for item in self.store._tax_state_gaps(connection, 2026, ("giro-a", "depot-a")) if item.key == "income")
+        self.assertEqual(gap.unlinked, R(-20))
+        connection.execute("DELETE FROM event_components WHERE event_id='alt'")
+        self.assertEqual(self.store._income_coverage(connection, 2025, ("giro-a",))[0], 1)
+
     def test_two_linked_bookings_reverse_an_original_only_once(self):
         self._reversal(date(2026, 1, 20))
         self._event("storno2", "CASH_BOOKING", date(2026, 1, 21), "-1")
@@ -93,6 +112,30 @@ class TaxYearTests(unittest.TestCase):
         self.helper._bank_state("s1", "tax-doc-1", "2026-03-15", "970", "900")
         self.helper._bank_state("s2", "tax-doc-2", "2026-03-15", "1000", "970")
         self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).free.text, "900")
+
+    def test_second_copy_or_state_without_exemption_does_not_break_the_chain(self):
+        for name, extra in (("copy", ("1000", "970")), ("other", None)):
+            with self.subTest(name):
+                self.setUp()
+                self.helper._bank_state("s1", "tax-doc-1", "2026-03-15", "970", "900")
+                self.helper._bank_state("s2", "tax-doc-2", "2026-03-15", "1000", "970")
+                self.helper._bank_state("s3", "tax-doc-3", "2026-03-15", *(extra or ("1", "2")))
+                if extra is None:
+                    with self.store.transaction() as connection:
+                        connection.execute("UPDATE tax_year_states SET values_json=? WHERE state_id='s3'",
+                                           (json.dumps({"capital_gains_tax_before": "0", "capital_gains_tax_after": "5"}),))
+                self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).bank_available.text, "900")
+
+    def test_exemption_from_loss_statements_follows_the_chain(self):
+        self.helper._bank_state("s1", "tax-doc-1", "2026-01-15", "1000", "1000")
+        with self.store.transaction() as connection:
+            for index, (before, after) in enumerate((("970", "900"), ("1000", "970"))):
+                connection.execute(
+                    "INSERT INTO loss_offset_statements(record_id,import_id,statement_id,bank,source,tax_year,as_of,depot_account_id,currency,"
+                    "pots_json,taxes_json,evidence_ids_json,created_at) VALUES(?,'state-import',?,'b','LOSS_OFFSET',2026,'2026-03-15','depot-a','EUR',"
+                    "?,'[]','[]',?)", (f"r{index}", f"r{index}", json.dumps([{"pot": "EXEMPTION_REMAINING", "before": before, "after": after}]),
+                                       f"2026-04-0{index + 1}"))
+        self.assertEqual(self.store.get_tax_summary(self.subject.tax_subject_id, 2026).bank_available.text, "900")
 
     def test_state_without_exemption_line_does_not_hide_the_known_one(self):
         self.helper._bank_state("s1", "tax-doc-1", "2026-03-15", "970", "900")
@@ -118,6 +161,26 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual((len(overview.advance_taxes), values(overview)["advance_detail", "assessment_basis"]), (1, "98.13"))
         self.assertEqual([item.basis.text for item in list_loss_pot_activity(store, 2026)], ["98.13"])
 
+    def test_notice_booked_again_after_a_reversal_counts_again(self):
+        def notice(document, amount):
+            return {"notice_kind": "ADVANCE_TAX", "instrument_id": "i", "depot_account_id": "d", "accrual_date": "2026-01-02", "document_id": document,
+                    "components_json": json.dumps([{"category": "tax_detail", "kind": "assessment_basis", "currency": "EUR", "amount": amount},
+                                                   {"category": "tax_detail", "kind": "partial_exemption_rate", "currency": None, "amount": "0.3"}])}
+        first, reversal, again, copy = notice("a", "98.13"), notice("b", "-98.13"), notice("c", "98.13"), notice("d", "98.13")
+        for rows, expected in (((first, again), "a"), ((first, reversal), "ab"), ((first, reversal, again), "abc"),
+                               ((first, reversal, again, copy), "abc"), ((first, reversal, notice("e", "-98.13")), "ab")):
+            self.assertEqual("".join(row["document_id"] for row in distinct_notices(rows)), expected)
+
+    def test_notice_without_depot_concerns_only_depots_that_held_the_fund(self):
+        store = self._advances(test_advance_tax.comdirect_advance("140,18", "98,13"))
+        depot = next(item for item in store.list_accounts().items if item.kind == "position").account_id
+        with store.transaction() as connection:
+            fund = connection.execute("SELECT instrument_id FROM instrument_tax_notices").fetchone()[0]
+            connection.execute("UPDATE instrument_tax_notices SET depot_account_id=NULL")
+        store.save_event(PersistedEventInput(EventInput("kauf", "BUY", date(2025, 1, 5)), (
+            PositionInput("kauf-p", depot, date(2025, 1, 5), instrument_id=fund, quantity=ExactValue("1")),)))
+        self.assertEqual([item.account_ids for item in list_loss_pot_activity(store, 2026)], [(depot,)])
+
     def test_corrected_advance_notice_still_counts(self):
         store = self._advances(test_advance_tax.comdirect_advance("140,18", "98,13"), test_advance_tax.comdirect_advance("10,00", "7,00"))
         self.assertEqual(values(store.get_tax_year_overview(2026))["advance_detail", "assessment_basis"], "105.13")
@@ -141,6 +204,11 @@ class OldPurchaseTests(unittest.TestCase):
         result = simulate_plan(RebalancingPlan((PlannedTrade("verkauf", "d", "i", None, fee=None),), fee_fixed=20), (position,), {"i": "stock"},
                                {"s": TaxState("s", "Bank", R(0), R(0), R(0), R(0))}, {"d": "s"}).trades[0]
         self.assertEqual((result.gain, result.tax_free, result.taxable), (R(1480), R(990), R(490)))
+
+    def test_stock_without_purchase_date_is_taxed_with_a_hint(self):
+        position = lot_position("d", "i", R(10), R(200), (OpenLot(None, R(10), R(1000)),), "stock", None, None)
+        self.assertEqual(simulate_sale(position, R(10)).taxable, R(1000))
+        self.assertIn("Kaufdatum", position.old_note)
 
     def test_loss_from_old_stock_does_not_reach_the_pot(self):
         position = lot_position("d", "i", R(10), R(50), (OpenLot(OLD, R(10), R(1000)),), "stock", None, None)
@@ -184,6 +252,38 @@ class AvailablePotTests(unittest.TestCase):
             row = self._stock(review_loss_pots(2025, (self.account,), (Instrument("st", "Aktie", "stock"),), (self.subject,), (), states,
                                                date(2025, 12, 15), activity=activity))
             self.assertEqual((row.current, row.available), (R(300) if len(activity) == 1 else R(180), R(expected)))
+
+    def _review(self, states, activity, accounts=None, subjects=None):
+        return review_loss_pots(2025, accounts or (self.account,), (Instrument("st", "Aktie", "stock"),), subjects or (self.subject,), (),
+                                states, date(2025, 12, 15), activity=activity)
+
+    def _both(self, day, document, **pots):
+        state = self._state(day, None, "0", document)
+        state.pots = tuple(LossOffsetPotRecord(pot, ExactValue(before) if before else None, ExactValue(after)) for pot, (before, after) in pots.items())
+        return state
+
+    def test_ambiguous_last_day_keeps_the_earlier_bank_state(self):
+        start, first, second = self._sale(date(2025, 1, 5), "0"), self._sale(date(2025, 9, 1), "50"), self._sale(date(2025, 9, 1), "20")
+        states = (self._state(start.day, "0", "0", start.document_ids[0]), self._state(date(2025, 6, 30), None, "500", "d1"),
+                  self._state(first.day, "500", "450", first.document_ids[0]))
+        other = LossPotActivity(second.day, "SELL", ("a",), ("st",), ("ohne-stand",), second.basis)
+        self.assertEqual(self._stock(self._review(states, (start, first, other))).available, R(430))
+
+    def test_stock_gain_reduces_the_general_pot_only_beyond_the_stock_pot(self):
+        start, gain = self._sale(date(2025, 1, 5), "0"), self._sale(date(2025, 9, 30), "200")
+        zero = ("0", "0")
+        states = (self._both(start.day, start.document_ids[0], STOCK_LOSSES=zero, OTHER_LOSSES=zero),
+                  self._both(date(2025, 6, 30), "d1", STOCK_LOSSES=(None, "500"), OTHER_LOSSES=(None, "1000")),
+                  self._both(gain.day, gain.document_ids[0], STOCK_LOSSES=("500", "300")))
+        self.assertEqual({row.pot: row.available for row in self._review(states, (start, gain))}, {"STOCK_LOSSES": R(300), "OTHER_LOSSES": R(1000)})
+
+    def test_manual_opening_wins_over_carried_bank_state(self):
+        opening = LossPotOpening("Bank", "o", "STOCK_LOSSES", 2025, date(2025, 1, 1), ExactValue("0"), None, 1)
+        states = {2024: (self._state(date(2024, 6, 30), None, "500", "d2"),)}
+        row = self._stock(review_loss_pot_history(
+            2025, 2024, (self.account,), (Instrument("st", "Aktie", "stock"),), (self.subject,), (), (), date(2025, 12, 15),
+            lambda year: states.get(year, ()), lambda _year: (), manual_openings=(opening,)))
+        self.assertEqual((row.opening_source, row.available), ("manuell", R(0)))
 
     def test_bank_state_carries_into_the_next_year(self):
         first = self._sale(date(2024, 3, 1), "-300")

@@ -246,9 +246,13 @@ def review_loss_pots(
                                       opening_candidate_date=candidate[0] if candidate else None,
                                       opening_candidate_document_id=candidate[1] if candidate else None, manual_opening=manual))
         stock, general = rows[-2:]
-        stock_anchor = _bank_anchor(stock, stock_start, carried_available.get((*scope, "STOCK_LOSSES")), previous_day)
+        stock_prior = carried_available.get((*scope, "STOCK_LOSSES"))
         general_anchor = _bank_anchor(general, general_start, carried_available.get((*scope, "OTHER_LOSSES")), previous_day)
-        rows[-2:] = [replace(row, available=_available(row, last_day, entries, stock_anchor, general_anchor, stock_start)) for row in (stock, general)]
+        # Der Aktiengewinn mindert den allgemeinen Topf nur, soweit ihn der Aktientopf ab demselben Startpunkt nicht deckt.
+        stock_then = _bank_anchor(stock, stock_start, stock_prior, previous_day, general_anchor[0]) if general_anchor else stock_start
+        rows[-2:] = [
+            replace(stock, available=_available(stock, last_day, entries, _bank_anchor(stock, stock_start, stock_prior, previous_day), general_anchor)),
+            replace(general, available=_available(general, last_day, entries, stock_then, general_anchor))]
     return tuple(rows)
 
 
@@ -636,24 +640,34 @@ def _timing_adjustment(pot, original, comparison, later, entries):
     return None
 
 
-def _bank_anchor(row, start, prior, previous_day):
-    """Startpunkt der Fortschreibung ab dem letzten Bankstand. Ist er nicht vergleichbar, bleibt Portmans eigene Rechnung."""
-    if row.comparisons:
-        latest = row.comparisons[-1]
-        if latest.reason != "Abfolge am Referenztag nicht eindeutig" and (latest.difference is not None or row.current is None):
-            return latest.day + timedelta(days=1), RationalAmount.from_decimal(latest.amount.text)
+def _bank_anchor(row, start, prior, previous_day, until=None):
+    """Startpunkt der Fortschreibung: der letzte eindeutige Bankstand des Jahres, sonst eine eingetragene Öffnung, sonst der
+    Übertrag des Vorjahres, sonst Portmans eigener Anfang. ``until`` begrenzt auf Bankstände mit Startpunkt bis zu diesem Tag.
+
+    Ein Bankstand gilt für das Tagesende; Vorgänge desselben Tages sind darin enthalten."""
+    last_of_day = {}
+    for point in row.comparisons:
+        last_of_day[point.day] = point
+    points = [point for _day, point in sorted(last_of_day.items(), reverse=True)
+              if point.reason != "Abfolge am Referenztag nicht eindeutig" and (until is None or point.day + timedelta(days=1) <= until)]
+    # „Bankfolge belegt“: An dem Tag gab es einen weiteren Vorgang ohne Bankstand; nur ohne anderen Halt verwenden.
+    chosen = next((point for point in points if point.difference is not None
+                   or row.current is None and point.evidence_status != "Bankfolge belegt"), None)
+    if chosen is None and row.current is None and points:
+        chosen = points[0]
+    if chosen is not None:
+        return chosen.day + timedelta(days=1), RationalAmount.from_decimal(chosen.amount.text)
+    if prior is None or row.opening_source == "manuell":
         return start
-    return (previous_day, prior) if prior is not None else start
+    return previous_day, prior
 
 
-def _available(row, day, entries, stock_anchor, general_anchor, stock_start):
+def _available(row, day, entries, stock_anchor, general_anchor):
     """Stand, mit dem die Bank den nächsten Verkauf verrechnet."""
     anchor = stock_anchor if row.pot == "STOCK_LOSSES" else general_anchor
     if anchor is not None and anchor[0] > day:
         return anchor[1]
     value = _balance(row.pot, day, entries, stock_anchor, general_anchor)[0]
-    if value is None and row.pot == "OTHER_LOSSES":
-        value = _balance(row.pot, day, entries, stock_start, general_anchor)[0]
     return value if value is not None else row.current
 
 
