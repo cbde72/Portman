@@ -5,23 +5,48 @@ Gegenbuchung ist eine gewöhnliche manuelle Geldbuchung mit fester Kennung je Za
 geschützt. Alle gewählten Zahlungen werden in einer Transaktion gebucht oder gar nicht."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from uuid import uuid4
 
-from portman_v10.application.card_settlement import (CardCredit, CardPayment, CardSettlement, CardSettlementPlan, CardStatement, card_numbers, match_payments,
+from portman_v10.application.card_settlement import (CREDIT_DAYS, CardCredit, CardPayment, CardSettlement, CardSettlementPlan, CardStatement, card_numbers, is_card_payment_text, match_payments,
                                                      statement_fits)
 from portman_v10.application.contracts import ApplicationError, CashFlowClassificationInput, ErrorCode, ManualCashBookingInput
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX, delete_booking, insert_booking
 
 BOOKING_PREFIX = "karte-"
+CARD_HANDLERS = frozenset({("miles-and-more.kreditkarte", "umsatzabrechnung")})
 ZERO = Decimal(0)
 
 
 def _booking_id(payment_event_id: str) -> str:
     return BOOKING_PREFIX + sha256(payment_event_id.encode("utf-8")).hexdigest()[:32]
+
+
+def settlement_credit_targets(connection, item) -> list[dict]:
+    """V10-447: Vom Kartenausgleich gebuchte Gutschriften, die diese Zeile der Kartenabrechnung belegt.
+
+    Der Ausgleich bucht am Zahltag des Girokontos, die Abrechnung nennt den Umsatztag der Karte bis CREDIT_DAYS später."""
+    movements = [value for value in item.movements if value.movement_type == "cash"]
+    if (item.kind != "CASH_BOOKING" or (item.plugin_id, item.handler_id) not in CARD_HANDLERS or len(movements) != 1
+            or not is_card_payment_text(item.purpose, item.original_text, item.counterparty)):
+        return []
+    value = movements[0]
+    if not value.account_id or not value.currency or value.amount is None or value.date is None or value.amount.text.startswith("-"):
+        return []
+    prefix = EVENT_PREFIX + BOOKING_PREFIX
+    return [dict(row) for row in connection.execute(
+        "SELECT e.event_id,(SELECT count(*) FROM event_documents d WHERE d.event_id=e.event_id AND d.document_id<>?) documents FROM events e "
+        "JOIN positions p ON p.event_id=e.event_id WHERE substr(e.event_id,1,?)=? AND p.account_id=? AND p.currency=? "
+        "AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL AND p.effective_date BETWEEN ? AND ? ORDER BY e.event_id",
+        (item.document_id, len(prefix), prefix, value.account_id, value.currency, value.amount.text,
+         (value.date - timedelta(days=CREDIT_DAYS)).isoformat(), value.date.isoformat()))]
+
+
+def _text(row) -> str:
+    return " ".join((row["purpose"] or row["counterparty"] or "").split()).casefold()
 
 
 def _revision(connection) -> int:
@@ -57,8 +82,7 @@ def _statements(connection, account) -> list[CardStatement]:
     for row in connection.execute(
             "SELECT DISTINCT d.document_id,p.position_id,p.effective_date,p.amount_decimal FROM positions p JOIN events e ON e.event_id=p.event_id "
             "JOIN event_documents d ON d.event_id=e.event_id WHERE p.account_id=? AND p.currency=? AND e.kind='CASH_BOOKING' "
-            "AND p.amount_decimal IS NOT NULL AND p.effective_date IS NOT NULL AND substr(e.event_id,1,?)<>?",
-            (account.account_id, account.currency, len(EVENT_PREFIX), EVENT_PREFIX)):
+            "AND p.amount_decimal IS NOT NULL AND p.effective_date IS NOT NULL", (account.account_id, account.currency)):
         entry = totals.setdefault(row["document_id"], [row["effective_date"], ZERO])
         entry[0], entry[1] = max(entry[0], row["effective_date"]), entry[1] + Decimal(row["amount_decimal"])
     for row in connection.execute(
@@ -76,7 +100,7 @@ def _plan(store, connection, account_id: str) -> CardSettlementPlan:
         raise ApplicationError(ErrorCode.NOT_FOUND, "Kreditkartenkonto nicht gefunden")
     numbers = card_numbers(account)
     cards = connection.execute(
-        f"SELECT e.event_id,e.kind,p.effective_date,p.amount_decimal,{_SINGLE} single,{_decided('e.event_id')} decided FROM positions p "
+        f"SELECT e.event_id,e.kind,e.purpose,e.original_text,e.counterparty,p.effective_date,p.amount_decimal,{_SINGLE} single,{_decided('e.event_id')} decided FROM positions p "
         "JOIN events e ON e.event_id=p.event_id WHERE p.account_id=? AND p.currency=? AND p.amount_decimal IS NOT NULL AND p.effective_date IS NOT NULL",
         (account_id, account.currency)).fetchall()
     stand = connection.execute("SELECT value_decimal,completeness FROM balance_index WHERE account_id=? AND asset_key=? ORDER BY as_of DESC LIMIT 1",
@@ -104,7 +128,12 @@ def _plan(store, connection, account_id: str) -> CardSettlementPlan:
             earlier += 1
         else:
             payments.append(payment)
-    credits = [CardCredit(key, date.fromisoformat(item["effective_date"]), Decimal(item["amount_decimal"])) for key, item in bookings.items()
+    # Derselbe Text wie bei einem Einkauf auf dieser Karte: Erstattung dieses Händlers.
+    merchants = {_text(item) for item in bookings.values() if item["amount_decimal"].startswith("-")} - {""}
+    credits = [CardCredit(key, date.fromisoformat(item["effective_date"]), Decimal(item["amount_decimal"]),
+                          True if key.startswith(EVENT_PREFIX) else False if _text(item) in merchants
+                          else is_card_payment_text(item["purpose"], item["original_text"], item["counterparty"]) or None)
+               for key, item in bookings.items()
                if item["single"] and not item["decided"] and not item["amount_decimal"].startswith("-")]
     proposals, unmatched = match_payments(payments, credits, [item for item in open_statements if item.balance < 0])
     used = {item.document_id for item in proposals if item.kind == "book"}
@@ -171,7 +200,7 @@ def settle_card(store, account_id: str, payment_event_ids: tuple[str, ...], expe
 
 
 def unsettle_card(store, account_id: str, payment_event_id: str, expected_data_revision: int) -> None:
-    """Löst eine Zuordnung; eine von settle_card gebuchte Gutschrift wird wieder entfernt."""
+    """Löst eine Zuordnung; eine von settle_card gebuchte Gutschrift wird wieder entfernt, außer eine Abrechnung belegt sie."""
     with store.transaction() as connection:
         _checked_revision(connection, expected_data_revision)
         plan = _plan(store, connection, account_id)
@@ -187,7 +216,14 @@ def unsettle_card(store, account_id: str, payment_event_id: str, expected_data_r
             connection.execute("DELETE FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual'", (event_id,))
             connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
             store._record_manual_change(connection, revision, "cash_flow_classification", event_id, "delete", before, None)
-        if item.kind == "book":
+        printed = connection.execute("SELECT c.import_id,c.document_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
+                                     "WHERE c.event_id=? AND i.status='committed' LIMIT 1", (item.credit_event_id,)).fetchone()
+        if printed and item.credit_event_id.startswith(EVENT_PREFIX + BOOKING_PREFIX):
+            # V10-447: Ab jetzt trägt allein die Abrechnung diese Gutschrift; mit ihrer Rücknahme entfällt sie.
+            connection.execute("UPDATE import_contributions SET source_kind='import',import_id=?,document_id=? WHERE event_id=? "
+                               "AND source_kind='manual' AND field_name='event' AND action='create'",
+                               (printed["import_id"], printed["document_id"], item.credit_event_id))
+        if item.kind == "book" and not printed:
             delete_booking(store, connection, item.credit_event_id[len(EVENT_PREFIX):], revision)
             store._refresh_balance_index_assets(connection, {(account_id, f"CURRENCY:{plan.currency}", plan.currency, None)}, revision)
 

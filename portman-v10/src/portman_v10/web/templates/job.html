@@ -239,7 +239,7 @@
       <button type="submit" {% if stale_preview or summary.unresolved or summary.pending or summary.events == 0 %}disabled{% endif %}>Übernehmen</button>
       {% if summary.auto_accept and not (stale_preview or summary.unresolved or summary.pending) %}<p id="auto-accept-hint"><small>{{ summary.auto_accept }} vollständige Kandidat{% if summary.auto_accept != 1 %}en werden{% else %} wird{% endif %} beim Übernehmen automatisch angenommen.</small></p>{% endif %}
       {% if summary.unresolved %}<p class="warning">Vor der Übernahme müssen alle unvollständigen Kandidaten, offenen Zuordnungen und Konflikte geklärt sein.</p>{% endif %}
-      {% if summary.pending %}<p id="undecided-hint" class="check-point">Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung: Bei jedem rot markierten Kandidaten „Kandidat prüfen / annehmen“ oder „Ignorieren“ wählen, dann übernehmen.{% if open_candidates %} <a href="#open-candidates">Zu den offenen Kandidaten</a>{% endif %}</p>{% endif %}
+      {% if summary.pending %}<p id="undecided-hint" class="check-point">Noch {{ summary.pending }} Kandidat{% if summary.pending != 1 %}en{% endif %} ohne Entscheidung: Bei jedem rot markierten Kandidaten eine der angebotenen Aktionen wählen, dann übernehmen.{% if open_candidates %} <a href="#open-candidates">Zu den offenen Kandidaten</a>{% endif %}</p>{% endif %}
     </form>
     </div>
   {% endif %}

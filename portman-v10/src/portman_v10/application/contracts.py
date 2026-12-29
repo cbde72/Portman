@@ -1264,6 +1264,7 @@ class RollbackPreview:
     affected_contributions: tuple[RollbackContribution, ...] = ()
     retained_reasons: tuple[str, ...] = ()
     cost_basis_changes: tuple[str, ...] = ()  # 4.69 T2: Wirkung auf vom Zweitbeleg ergänzte Tranchenwerte, je Tranche ein Text
+    warnings: tuple[str, ...] = ()  # V10-447: Folgen außerhalb der Auswahl, z. B. Belege mit übersprungener gleicher Zeile
 
 
 @dataclass(frozen=True, slots=True)

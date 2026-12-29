@@ -785,6 +785,8 @@ SHARED_WARNING_BLOCKER = ("Belegmeldungen (oben unter „Meldungen zum Beleg“)
                           "Bereits gebucht? Bestehender Buchung zuordnen. Sonst „Ignorieren“ und den Beleg nach Klärung erneut importieren.")
 IN_DOCUMENT_DUPLICATE_BLOCKER = ("Gleiche Zeile mehrfach in diesem Beleg, keine vorhandene Buchung gefunden. Jede Zeile einzeln "
                                  "prüfen: echte eigene Buchung → „Annehmen (Beleg buchen)“, doppelt gelesen → „Ignorieren“.")
+OWN_BOOKING_BLOCKER = ("Eine Buchung mit gleichem Betrag ist an einem anderen Tag oder aus einer anderen Quelle vorhanden. Dieselbe Zahlung → "
+                       "„Zuordnen“ oder „Ignorieren“, eine weitere Zahlung → „Eigene Buchung anlegen“.")
 
 
 def _balance_only(item) -> bool:
@@ -873,10 +875,10 @@ def _present_preview(workflow: ImportWorkflow, preview):
         # Belegweite Meldungen stehen einmal beim Beleg; Kein-Treffer ist bei Reportzeilen Begründung, kein eigener Prüfpunkt.
         core_state = review.get(item.candidate_id)
         # Gleiche Zeile mehrfach im selben Beleg, ohne vorhandene Buchung: der Kern erlaubt die einzelne Annahme.
-        in_document_accept = bool(finanzreport and item.conflicts and core_state is not None
+        in_document_accept = bool(item.conflicts and core_state is not None
                                   and "accept_unmatched" in core_state.allowed_actions)
-        if in_document_accept:
-            unmatched_blocker = IN_DOCUMENT_DUPLICATE_BLOCKER
+        if in_document_accept and finanzreport:
+            unmatched_blocker = OWN_BOOKING_BLOCKER if _own_booking(item) else IN_DOCUMENT_DUPLICATE_BLOCKER
         # V10-99: Ist der Kandidat laut Kern erledigt, sind Warnungen nur noch Hinweise (z. B. „Kein Treffer“ als
         # Begründung der Neuanlage), keine roten Prüfpunkte.
         core_resolved = core_state is not None and core_state.resolved and decisions.get(item.candidate_id) != "ignore"
@@ -906,6 +908,8 @@ def _present_preview(workflow: ImportWorkflow, preview):
                 # Eine Zeile statt Entscheidungshinweis plus gesondertem Sperrgrund.
                 checks.insert(0, f"Prüfen: Entscheidung fehlt – {unmatched_blocker}")
                 blocker_in_checks = True
+        elif decision_missing and in_document_accept:
+            checks.insert(0, "Prüfen: Entscheidung fehlt – „Eigene Buchung anlegen“, zuordnen oder „Ignorieren“ wählen")
         elif decision_missing and baader:
             checks.insert(0, "Prüfen: Entscheidung fehlt – Baader-Abrechnung nur als Zweitbeleg einer vorhandenen Kauf-/Verkaufsbuchung zuordnen oder ignorieren"
                           if _baader_linkable(item) else
@@ -1017,6 +1021,7 @@ def _present_preview(workflow: ImportWorkflow, preview):
             "finanzreport": finanzreport,
             "unmatched_blocker": unmatched_blocker,
             "in_document_accept": in_document_accept,
+            "own_booking": in_document_accept and _own_booking(item),
             "blocker_in_checks": blocker_in_checks,
             "related_event": next((value.related_event_id for value in item.conflicts if value.related_event_id), None),
             "instruments": _instrument_summaries(workflow, item),
@@ -1155,7 +1160,7 @@ def _unmatched_blocker(item) -> str | None:
     if item.conflicts:
         # V10-355: Eindeutig vorhandene Buchungen ignoriert der Kern automatisch; hier bleiben nur die unklaren Fälle.
         return ("Mögliche Dublette – nicht neu buchen, sondern prüfen und zuordnen oder ignorieren. Automatisch ignoriert V10 nur bei "
-                "gleichem Betrag und höchstens so vielen gleichen Zeilen im Beleg, wie Buchungen vorhanden sind.")
+                "gleichem Betrag am selben Buchungstag und höchstens so vielen gleichen Zeilen im Beleg, wie Buchungen vorhanden sind.")
     if len(item.movements) != 1 or item.movements[0].movement_type != "cash":
         return "Die Zeile enthält nicht genau eine Geldbewegung."
     if not item.movements[0].account_id:
@@ -1225,6 +1230,11 @@ def _bulk_acceptable(preview, review=None):
                  and not (review.get(item.candidate_id) is not None and review[item.candidate_id].automatic_action == "park"))
 
 
+def _own_booking(item) -> bool:
+    """V10-447: Der Kern hat eine mögliche vorhandene Buchung gefunden; „Eigene Buchung“ ist nur einzeln möglich."""
+    return bool(dict(item.references).get("own_booking_possible"))
+
+
 def _bulk_decisions(preview, review=None):
     """Alle Kandidaten, die der Kern aktuell ausdrücklich annehmen lässt; sonst offene Kandidaten ignorieren."""
     review = review or {}
@@ -1239,6 +1249,8 @@ def _bulk_decisions(preview, review=None):
             continue
         if any(value.code == "TRANSFER_ONE_SIDED" for value in item.warnings):
             continue  # V10-143: einseitiger Depoteingang nur einzeln und ausdrücklich annehmen
+        if _own_booking(item):
+            continue  # V10-447: „Eigene Buchung“ trotz möglicher vorhandener Buchung nur einzeln
         action = "accept" if "accept" in state.allowed_actions else (
             "accept_unmatched" if "accept_unmatched" in state.allowed_actions else None)
         if action and existing.get(item.candidate_id) != action:
@@ -1257,7 +1269,8 @@ def _bulk_links(preview, review=None):
         # V10-355: Was sonst automatisch ignoriert würde, darf weiter gesammelt zugeordnet werden.
         if (item.candidate_id in decided or state is None
                 or ((state.resolved or state.automatic_action) and state.automatic_action != "ignore")
-                or "link" not in state.allowed_actions):
+                or "link" not in state.allowed_actions
+                or dict(item.references).get("duplicate_needs_decision")):   # V10-447: hier fragt der Kern ausdrücklich
             continue
         targets = _link_target_ids(item)
         if len(targets) == 1:
@@ -2247,7 +2260,7 @@ def create_app(
                                                                                      related_event_id=cash_id))
                 return review_result_redirect(import_id)
             if action == "accept_unmatched":
-                if not _is_finanzreport_row(candidate):
+                if not _is_finanzreport_row(candidate) and not candidate.conflicts:
                     return render_import_error(import_id, "Prüfentscheidung nicht gespeichert: „Als neue Buchung übernehmen“ gibt es nur für referenzlose Finanzreportzeilen.", 400)
                 blocker = _unmatched_blocker(candidate)
                 if blocker and candidate.conflicts:
@@ -3198,6 +3211,7 @@ def create_app(
             "removable_instruments": tuple(instrument_name(value) or value for value in plan.removable_instrument_ids),
             "dependencies": plan.unresolved_dependencies,
             "cost_basis_changes": getattr(plan, "cost_basis_changes", ()),
+            "warnings": getattr(plan, "warnings", ()),
             "request_id": f"web-rollback-{plan.plan_id}-{plan.revision}",
         }
 

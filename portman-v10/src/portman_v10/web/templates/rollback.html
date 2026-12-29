@@ -25,6 +25,11 @@
       <ul id="rollback-cost-basis">{% for value in plan.cost_basis_changes %}<li>{{ value }}</li>{% endfor %}</ul>
     {% endif %}
 
+    {% if plan.warnings %}
+      <h2>Belege mit übersprungener Zeile</h2>
+      <ul id="rollback-warnings" class="check-point">{% for value in plan.warnings %}<li>{{ value }}</li>{% endfor %}</ul>
+    {% endif %}
+
     {% if plan.dependencies %}
       <h2>Abhängigkeiten</h2>
       {% for value in plan.dependencies %}<p class="check-point">Prüfen: {{ value }}</p>{% endfor %}

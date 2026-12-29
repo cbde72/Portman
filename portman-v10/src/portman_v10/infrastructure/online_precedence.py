@@ -56,9 +56,18 @@ def strong_match(item,row):
                 and (not item.counterparty or not row['counterparty'] or normalize(item.counterparty)==normalize(row['counterparty'])))
 
 
+def other_online_payment(connection,item,row):
+    """V10-447: Beide Bankreferenzen stammen aus dem Onlineabruf und sind verschieden – zwei echte Zahlungen."""
+    ref=online_bank_reference(dict(item.references).get('bank_reference'))
+    stored=online_bank_reference(row['bank_reference'])
+    return bool(ref and stored and ref!=stored and has_online(connection,row['event_id']))
+
+
 def classify(connection,item,items=()):
+    from .duplicate_evidence import NEEDS_DECISION, OWN_BOOKING, covering_opening, mark
     if online(item):
-        targets=[row for row in matches(connection,item) if has_pdf(connection,row['event_id'])]
+        same_day=[row for row in matches(connection,item) if not other_online_payment(connection,item,row)]
+        targets=[row for row in same_day if has_pdf(connection,row['event_id'])]
         if targets:
             if len(targets) == 1 and strong_match(item, targets[0]):
                 movement = cash(item)
@@ -69,10 +78,10 @@ def classify(connection,item,items=()):
                 if len(same_pdf_candidates) <= 1:
                     return replace(item, review_status='information', disposition='existing', conflicts=(),
                         description='Online-Umsatz übersprungen: PDF-Buchung ist bereits vorhanden und bleibt unverändert.')
-            return replace(item,disposition='conflict',conflicts=(Conflict(ErrorCode.SOURCE_CONFLICT,
+            return replace(item,disposition='conflict',references=mark(item.references,OWN_BOOKING),conflicts=(Conflict(ErrorCode.SOURCE_CONFLICT,
                 'Mögliche PDF-Buchung vorhanden. PDF ist führend; Online-Umsatz prüfen und ignorieren.',item.candidate_id),),
                 missing_fields=('PDF-/Online-Zuordnung ist nicht eindeutig',),missing_codes=('SOURCE_CONFLICT',),review_status='needs_review')
-        online_targets = [row for row in matches(connection, item) if has_online(connection, row["event_id"])]
+        online_targets = [row for row in same_day if has_online(connection, row["event_id"])]
         if online_targets:
             reference = online_bank_reference(dict(item.references).get("bank_reference"))
             external_id = dict(item.references).get("online_external_id")
@@ -90,7 +99,7 @@ def classify(connection,item,items=()):
                 return replace(item, review_status="information", disposition="existing", conflicts=(),
                                description="Online-Umsatz übersprungen: identische Bankbuchung bereits vorhanden.")
             # Derselbe Betrag am selben Tag kann bei zwei tatsächlichen Zahlungen vorkommen.
-            return replace(item, disposition="conflict", review_status="needs_review",
+            return replace(item, disposition="conflict", review_status="needs_review", references=mark(item.references, OWN_BOOKING),
                            conflicts=tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE,
                                "Ähnliche Online-Buchung vorhanden; Bankreferenz oder Buchungsidentität unklar.",
                                item.candidate_id, row["event_id"]) for row in online_targets))
@@ -109,8 +118,12 @@ def classify(connection,item,items=()):
                     missing_codes=('SOURCE_CONFLICT',),conflicts=(Conflict(ErrorCode.SOURCE_CONFLICT,'Mögliche PDF-Buchung in derselben Vorschau; Online-Umsatz nicht zusätzlich buchen.',item.candidate_id),))
     elif item.kind=='CASH_BOOKING' and (item.plugin_id,item.handler_id) in STATEMENT_CASH_HANDLERS and pdf(connection,item.document_id):
         targets=[row for row in matches(connection,item) if row['kind']=='CASH_BOOKING' and has_online(connection,row['event_id']) and not has_pdf(connection,row['event_id'])]
+        opening=covering_opening(item,items)
+        # Stimmt der Alte Saldo desselben Tages schon mit der Online-Buchung überein, kann die Zeile eine weitere Zahlung sein.
+        ask=bool(targets) and opening is not None and opening==cash(item).date
         if targets:
-            return replace(item,disposition='complement' if len(targets)==1 else 'conflict',
+            return replace(item,references=mark(item.references,OWN_BOOKING,*((NEEDS_DECISION,) if ask else ())),
+                disposition='complement' if len(targets)==1 and not ask else 'conflict',
                 conflicts=tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE,
                     'Passende vorläufige Online-Buchung gefunden. PDF als führende Quelle zuordnen; keine zweite Geldbewegung.',item.candidate_id,row['event_id']) for row in targets))
     return None

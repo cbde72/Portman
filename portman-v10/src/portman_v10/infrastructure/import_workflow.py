@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 import unicodedata
 from uuid import uuid4
 
-from portman_v10.application.contracts import (
+from portman_v10.application.contracts import (AssignCashFlowCategory,
     AccountIdentifier, AccountInput, ApplicationError, CommitImport, Conflict, ConflictDecision, DocumentUpload, DocumentUploadResult,
     CandidateReviewState, ErrorCode, ONLINE_REPORT_HANDLERS, REPORT_SNAPSHOT_HANDLERS, STATEMENT_CASH_HANDLERS, TRANSACTION_DOCUMENT_KINDS, BAADER_TRADE_KINDS, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, LinkTarget,
     DocumentAssignmentPage, DocumentAssignmentSuggestion, OverwriteReport, PreviousImport,
@@ -30,6 +30,8 @@ from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
+from portman_v10.infrastructure.duplicate_evidence import (NEEDS_DECISION, OWN_BOOKING, contained, covering_opening, follows_printed_opening, from_other_source,
+                                                            is_manual_booking, mark, without_sibling_matches)
 from portman_v10.infrastructure.sqlite_store import IN_DOCUMENT_DUPLICATE_MESSAGE, SQLiteStore
 from portman_v10.infrastructure.result_store import ResultStore, code_version
 from portman_v10.infrastructure.result_dependencies import Dependency, ResultDependencies, dependency
@@ -598,7 +600,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 if ordinary_accept:
                     allowed.append("accept")
                 if target_valid and date_ready and (self.store._can_accept_unmatched_finanzreport(item)
-                                                    or self.store._can_accept_in_document_duplicate(item)):
+                                                    or self.store._can_accept_in_document_duplicate(item)
+                                                    or automatic_action not in {"link", "ignore"} and self.store._can_accept_own_booking(item)):
                     allowed.append("accept_unmatched")
                 elif target_valid and date_ready and self.store._can_accept_unreferenced_comdirect_income(item):
                     allowed.append("accept")
@@ -685,7 +688,7 @@ class ImportWorkflow(OnlineServiceMixin):
                 "accept" in allowed and not secondary_document
                 and not any(value.code == "TRANSFER_ONE_SIDED" for value in item.warnings),
                 # Gleiche Zeilen im selben Beleg nur einzeln annehmen, nie per Sammelaktion.
-                "accept_unmatched" in allowed and not self.store._can_accept_in_document_duplicate(item),
+                "accept_unmatched" in allowed and self.store._can_accept_unmatched_finanzreport(item),
             ))
         if commit_blocker_code == "STALE_REVISION":
             states = [replace(
@@ -1580,13 +1583,15 @@ class ImportWorkflow(OnlineServiceMixin):
             contents[document_id] = (document.metadata.name, document.content)
         for import_id in open_previews:
             self.discard_import(import_id, self.get_import_preview(import_id).revision)
-        cleared = self.store.manual_classification_event_ids(committed) if committed else ()
-        for event_id in cleared:
-            try:
+        classified, categorized = self.store.manual_classification_event_ids(committed) if committed else ((), ())
+        cleared = tuple(sorted({*classified, *categorized}))
+        for event_id in classified:
+            # Ein verknüpftes Paar wird gemeinsam gelöst; der zweite Vorgang ist dann schon frei.
+            if event_id in self.store.manual_classification_event_ids(committed)[0]:
                 self.clear_cash_flow_classification(ClearCashFlowClassificationInput(event_id, self._data_revision()))
-            except ApplicationError as error:
-                if error.code != ErrorCode.NOT_FOUND:
-                    raise
+        for event_id in categorized:
+            # V10-447: Eine Kategorie von Hand hält den Vorgang ebenso fest wie eine Einordnung.
+            self.assign_cash_flow_category(AssignCashFlowCategory(event_id, None, self._data_revision()))
         removed_events = ()
         if committed:
             plan = self.preview_rollback(RollbackSelection(committed))
@@ -3600,23 +3605,53 @@ class ImportWorkflow(OnlineServiceMixin):
                 result.append(replace(item, disposition="complement" if len(report_targets) == 1 else "conflict",
                                       conflicts=(*item.conflicts, *conflicts)))
                 continue
+            from portman_v10.infrastructure.card_settlement import settlement_credit_targets
+            settled = settlement_credit_targets(reader, item)
+            if settled:
+                # V10-447: Portman hat diese Gutschrift beim Kartenausgleich schon gebucht; die Abrechnung ist ihr Beleg.
+                clear = (len(settled) == 1 and not settled[0]["documents"]
+                         and sum(1 for value in items if settled[0]["event_id"] in {
+                             row["event_id"] for row in settlement_credit_targets(reader, value)}) == 1)
+                result.append(replace(item, disposition="complement" if clear else "conflict",
+                                      references=item.references if clear else mark(item.references, OWN_BOOKING, NEEDS_DECISION),
+                                      conflicts=(*item.conflicts, *(Conflict(
+                                          ErrorCode.POSSIBLE_DUPLICATE if clear else ErrorCode.SOURCE_CONFLICT,
+                                          "Gutschrift ist durch den Kartenausgleich schon gebucht; als Zweitbeleg zuordnen",
+                                          item.candidate_id, row["event_id"]) for row in settled))))
+                continue
             if (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS) and len(item.movements) == 1:
                 movement = item.movements[0]
+                opening = covering_opening(item, items)
                 if (movement.movement_type == "cash" and movement.account_id and movement.currency and movement.amount
                         and movement.date and movement.status == "ACTUAL"):
                     connection = self.store.connect()
                     try:
                         rows = connection.execute(
-                            "SELECT DISTINCT e.event_id,e.kind,e.bank_reference,e.counterparty,e.purpose FROM positions p JOIN events e ON e.event_id=p.event_id "
+                            "SELECT DISTINCT e.event_id,e.kind,e.bank_reference,e.counterparty,e.purpose,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id "
                             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
                             "AND e.booking_date=? ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
                         ).fetchall()
+                        # V10-447: Im übereinstimmenden Alten Saldo schon enthalten → diese Zeile ist eine weitere Zahlung.
+                        rows = tuple(row for row in rows if not contained(opening, item, row["effective_date"]))
+                        manual = tuple(row for row in rows if row["kind"] == "CASH_BOOKING"
+                                       and self._duplicate_metadata_diff(item, None, row["counterparty"], row["purpose"])
+                                       and is_manual_booking(connection, row["event_id"]))
+                        cut_day = opening == movement.date or follows_printed_opening(connection, item, [row["event_id"] for row in rows])
                     finally:
                         connection.close()
                     if rows:
                         comparable = tuple(row for row in rows if row["kind"] != "CASH_BOOKING"
                                            or not self._duplicate_metadata_diff(item, row["bank_reference"], row["counterparty"], row["purpose"]))
+                        if manual and not comparable:
+                            # V10-447: Von Hand erfasst heißt eigener Text; ein anderer Text im Beleg belegt keine zweite Zahlung.
+                            result.append(replace(
+                                item, disposition="conflict", references=mark(item.references, OWN_BOOKING, NEEDS_DECISION),
+                                conflicts=(*item.conflicts, *(Conflict(
+                                    ErrorCode.SOURCE_CONFLICT,
+                                    "Von Hand erfasste Buchung mit gleichem Betrag am selben Tag, aber anderem Text: zuordnen, wenn es dieselbe Zahlung ist, sonst eigene Buchung",
+                                    item.candidate_id, row["event_id"]) for row in manual))))
+                            continue
                         eligible = tuple(row for row in comparable if row["kind"] in {"CASH_BOOKING", "BUY", "SELL", "REDEMPTION", "DIVIDEND"})
                         ineligible = tuple(row for row in comparable if row["kind"] not in {"CASH_BOOKING", "BUY", "SELL", "REDEMPTION", "DIVIDEND"})
                         if eligible:
@@ -3634,7 +3669,9 @@ class ImportWorkflow(OnlineServiceMixin):
                         else:
                             conflicts = ()
                         if conflicts:
-                            result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                            result.append(replace(item, disposition="conflict", references=mark(
+                                item.references, OWN_BOOKING, *((NEEDS_DECISION,) if cut_day else ())),
+                                                  conflicts=(*item.conflicts, *conflicts)))
                             continue
                     connection = self.store.connect()
                     try:
@@ -3670,7 +3707,7 @@ class ImportWorkflow(OnlineServiceMixin):
                     connection = self.store.connect()
                     try:
                         nearby = connection.execute(
-                            "SELECT DISTINCT e.event_id,e.kind,e.bank_reference,e.reference_context,e.counterparty,e.purpose "
+                            "SELECT DISTINCT e.event_id,e.kind,e.bank_reference,e.reference_context,e.counterparty,e.purpose,e.booking_date,p.effective_date "
                             "FROM positions p JOIN events e ON e.event_id=p.event_id "
                             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
                             "AND e.booking_date BETWEEN ? AND ? AND e.booking_date<>? ORDER BY e.event_id",
@@ -3678,6 +3715,17 @@ class ImportWorkflow(OnlineServiceMixin):
                              (movement.date - timedelta(days=3)).isoformat(), (movement.date + timedelta(days=3)).isoformat(),
                              movement.date.isoformat()),
                         ).fetchall()
+                        nearby = tuple(row for row in nearby if not contained(opening, item, row["effective_date"]))
+                        # V10-447: Onlineabruf, Auszug und Handbuchung nennen Text und Tag oft verschieden; zwischen den Quellen
+                        # wird deshalb gefragt, außer der Treffer gehört zu einer anderen Zeile desselben Tages.
+                        other_source = {row["event_id"] for row in nearby if row["kind"] == "CASH_BOOKING"
+                                        and from_other_source(connection, item, row["event_id"])}
+                        # Treffer gleicher oder gemischter Quelle zuerst: Sie gehören den Schwesterzeilen; sonst verbrauchte deren
+                        # Zeile den Treffer dieser Zahlung, und sie würde still ein zweites Mal gebucht.
+                        # Buchungen mit eigener Quelle zuerst: Zu ihnen gehören die gleichen Zeilen des Belegs am ehesten.
+                        kept = {row["event_id"] for row in without_sibling_matches(sorted(
+                            (row for row in nearby if row["kind"] == "CASH_BOOKING"), key=lambda row: row["event_id"] in other_source), item, items)}
+                        nearby = tuple(row for row in nearby if row["event_id"] not in other_source or row["event_id"] in kept)
                     finally:
                         connection.close()
                     if nearby and reference and reference_status == "RECOGNIZED":
@@ -3686,14 +3734,15 @@ class ImportWorkflow(OnlineServiceMixin):
                         # Abrechnungen und Ertragsbelege tragen eine andere Referenzart und werden oft ein
                         # bis drei Tage neben der Reportzeile gebucht; sie bleiben Prüffall (sonst Doppelbuchung).
                         nearby = tuple(row for row in nearby
-                                       if not (row["kind"] == "CASH_BOOKING" and row["reference_context"] and row["bank_reference"]
+                                       if not (row["kind"] == "CASH_BOOKING" and row["event_id"] not in other_source
+                                               and row["reference_context"] and row["bank_reference"]
                                                and row["bank_reference"] != reference.strip()))
                     # Wie beim gleichen Buchungstag: eine reine Geldbuchung mit abweichendem Verwendungszweck oder
                     # abweichender Gegenpartei ist eine eigene Buchung (z. B. mehrere gleich hohe Sparraten an
                     # Nachbartagen). Fehlender Text ist unbekannt, kein Unterschied; Abrechnungen bleiben Prüffall.
                     # Referenzen prüft allein der Filter oben (nur sicher erkannte mit Kontokontext), daher hier None.
                     nearby = tuple(row for row in nearby
-                                   if row["kind"] != "CASH_BOOKING"
+                                   if row["kind"] != "CASH_BOOKING" or row["event_id"] in other_source
                                    or not self._duplicate_metadata_diff(item, None, row["counterparty"], row["purpose"]))
                     if nearby:
                         # V10-124: Sparplanraten gleicher Höhe für ein anderes Wertpapier sind keine Treffer.
@@ -3706,10 +3755,11 @@ class ImportWorkflow(OnlineServiceMixin):
                     if nearby:
                         conflicts = tuple(Conflict(
                             ErrorCode.SOURCE_CONFLICT,
-                            "Möglicher Treffer mit gleichem Konto, gleicher Währung und gleichem Betrag, aber abweichendem Datum; bitte fachlich prüfen. Keine automatische Zuordnung oder Neuanlage.",
+                            "Möglicher Treffer mit gleichem Konto, gleicher Währung und gleichem Betrag, aber abweichendem Datum: ignorieren, wenn es dieselbe Zahlung ist, sonst eigene Buchung.",
                             item.candidate_id, row["event_id"],
                         ) for row in nearby)
-                        result.append(replace(item, disposition="conflict", conflicts=(*item.conflicts, *conflicts)))
+                        result.append(replace(item, disposition="conflict", references=mark(item.references, OWN_BOOKING, NEEDS_DECISION),
+                                              conflicts=(*item.conflicts, *conflicts)))
                         continue
                     no_match_warnings = (*item.warnings, PreviewIssue(
                         "FINANZREPORT_NO_MATCH", "WARNING", "Kein Treffer: keine gleiche oder mögliche bestehende Geldbewegung gefunden; bei vollständigen Pflichtangaben legt V10 beim Commit eine neue Buchung an.",

@@ -60,7 +60,7 @@
             {% for target in row.targets %}<span class="sub">Vorhanden: {{ target }}</span>{% endfor %}</td>
           <td>{{ row.accounts or "–" }}</td>
           <td class="num">{% for amount in row.amounts %}<span>{{ amount }}</span>{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</td>
-          <td class="num">{% if "einzeln" in row.actions %}<button class="btn" name="einzeln" value="{{ row.value }}">Buchen</button> {% endif %}<a href="{{ row.url }}">Details</a></td>
+          <td class="num">{% if "einzeln" in row.actions %}<button class="btn" name="einzeln" value="{{ row.value }}">{{ "Eigene Buchung" if row.decision == "accept_unmatched" and row.candidate.conflicts else "Buchen" }}</button> {% endif %}<a href="{{ row.url }}">Details</a></td>
         </tr>{% endfor %}</tbody>
       </table></div>
     </form>

@@ -9,12 +9,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+import re
 from typing import Literal
+import unicodedata
 
 CARD_CONTEXTS = frozenset({"miles & more"})   # Abrechnungen dieser Karten nennen den Einzug nicht
 MIN_CARD_DIGITS = 12                          # letzte vier Ziffern wären im Buchungstext nicht eindeutig
 CREDIT_DAYS = 5                               # Überweisung → Gutschrift auf der Karte
 DEBIT_DAYS = 31                               # letzter Umsatz der Abrechnung → Einzug
+
+
+PAYMENT_TEXT = re.compile(r"^\W*(?:ihre\s+)?(?:überweisung|ueberweisung|einzahlung|zahlung|lastschrift|einzug|ausgleich)", re.IGNORECASE)
+
+
+def is_card_payment_text(*texts: str | None) -> bool:
+    """Umsatztext der Karte nennt eine Zahlung des Inhabers (V10-447); sonst ist die Gutschrift eine Erstattung."""
+    return any(PAYMENT_TEXT.match(unicodedata.normalize("NFKC", text)) for text in texts if text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +43,7 @@ class CardCredit:
     event_id: str
     day: date
     amount: Decimal
+    recognized: bool | None = True            # Zahlung an die Karte; False = Erstattung eines Händlers, None = unklar
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,8 +107,12 @@ def statement_fits(payment: CardPayment, statement: CardStatement) -> bool:
 
 
 def match_payments(payments, credits, statements) -> tuple[tuple[CardSettlement, ...], tuple[CardPayment, ...]]:
-    """(Vorschläge, offene Zahlungen). Eine passende Gutschrift geht vor: sonst stünde die Zahlung zweimal auf der Karte."""
-    linked, touched = _unique_pairs(payments, credits, _credit_fits)
+    """(Vorschläge, offene Zahlungen). Eine passende Gutschrift geht vor: sonst stünde die Zahlung zweimal auf der Karte.
+
+    V10-447: Eine gleich hohe Erstattung eines Händlers ist keine Zahlung an die Karte. Passt eine Gutschrift mit unklarem
+    Text, bleibt die Zahlung offen; Portman bucht dann keine zweite Gutschrift."""
+    linked, touched = _unique_pairs(payments, [item for item in credits if item.recognized], _credit_fits)
+    touched |= {payment.event_id for payment in payments for item in credits if item.recognized is None and _credit_fits(payment, item)}
     booked, _found = _unique_pairs([item for item in payments if item.event_id not in touched], statements, statement_fits)
     proposals = [CardSettlement(payment, "link", credit.day, credit_event_id=credit.event_id) for payment, credit in linked]
     proposals += [CardSettlement(payment, "book", statement.day, document_id=statement.document_id) for payment, statement in booked]
@@ -107,4 +122,4 @@ def match_payments(payments, credits, statements) -> tuple[tuple[CardSettlement,
 
 
 __all__ = ["CARD_CONTEXTS", "MIN_CARD_DIGITS", "CardCredit", "CardPayment", "CardSettlement", "CardSettlementPlan", "CardStatement",
-           "card_numbers", "match_payments", "statement_fits"]
+           "card_numbers", "is_card_payment_text", "match_payments", "statement_fits"]

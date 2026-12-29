@@ -1,4 +1,5 @@
 from io import BytesIO
+from contextlib import closing
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -646,6 +647,60 @@ class ImportWorkflowTests(unittest.TestCase):
         )
         self.store.replace_import_preview_items(job.import_id, preview.revision, encode_preview(replace(preview, items=(reversal,))))
         return job, self.workflow.get_import_preview(job.import_id).items[0]
+
+    def test_partial_reversals_with_reference_end_when_the_credit_is_used_up(self):
+        """V10-447: Teilstorno über 4 und 6 auf eine Gutschrift von 10; danach ist nichts mehr stornierbar."""
+        from portman_v10.application.contracts import PreviewEvidence
+
+        self._ready_preview(name="partial-seed.pdf")
+        self._reversal_fixture_event("teil-original", "DIVIDEND", date(2022, 6, 13), "10")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE events SET bank_reference='ORIGINAL-1',reference_context=? WHERE event_id='teil-original'", (self.cash.account_id,))
+        for number, amount in ((1, "-4"), (2, "-6"), (3, "-1")):
+            debit = f"teil-{number}"
+            self._reversal_fixture_event(debit, "CASH_BOOKING", date(2022, 6, 14), amount, attributed=False)
+            with self.store.transaction() as connection:
+                connection.execute("UPDATE events SET bank_reference=?,reference_context=? WHERE event_id=?", (f"STORNO-{number}", self.cash.account_id, debit))
+            job, item = self._reversal_without_reference(f"partial-{number}.pdf", (("reversal_original_reference", "ORIGINAL-1"),))
+            item = replace(item, source_evidence=(PreviewEvidence("ref", 1, "reversal_original_reference", "ORIGINAL-1", "page 1"),),
+                           references=tuple((key, f"STORNO-{number}" if key == "bank_reference" else value) for key, value in item.references))
+            targets = self.store.dividend_reversal_targets(item)
+            self.assertEqual([value.cash_event_id for value in targets], [debit] if number < 3 else [], number)
+            if targets:
+                with self.store.transaction() as connection:
+                    connection.execute("INSERT INTO dividend_reversal_links(link_id,import_id,candidate_id,document_id,original_event_id,cash_event_id,"
+                                       "source_evidence_ids_json,created_at) VALUES(?,?,?,?,'teil-original',?,'[]','2022-06-15')",
+                                       (debit, job.import_id, item.candidate_id, item.document_id, debit))
+
+    def test_partial_reversal_offers_the_debit_of_its_own_amount(self):
+        """V10-447: Teilstorno 4 von 10; eine fremde Belastung über 10 daneben verdrängt die richtige nicht."""
+        from portman_v10.application.contracts import PreviewEvidence
+
+        self._ready_preview(name="partial-choice-seed.pdf")
+        self._reversal_fixture_event("wahl-original", "DIVIDEND", date(2022, 6, 13), "10")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE events SET bank_reference='ORIGINAL-2',reference_context=? WHERE event_id='wahl-original'", (self.cash.account_id,))
+        for debit, amount in (("wahl-4", "-4"), ("wahl-fremd", "-10")):
+            self._reversal_fixture_event(debit, "CASH_BOOKING", date(2022, 6, 14), amount, attributed=False)
+
+        def receipt(name, amount):
+            job, item = self._reversal_without_reference(name, (("reversal_original_reference", "ORIGINAL-2"),))
+            return job, replace(item, movements=(replace(item.movements[0], amount=ExactValue(amount)),),
+                                source_evidence=(PreviewEvidence("ref", 1, "reversal_original_reference", "ORIGINAL-2", "page 1"),),
+                                references=tuple(value for value in item.references if not value[0].startswith("bank_reference")))
+
+        def offered(item):
+            return [value.cash_event_id for value in self.store.dividend_reversal_targets(item)]
+        job, item = receipt("partial-choice-1.pdf", "-4")
+        self.assertEqual(offered(item), ["wahl-4"])
+        with self.store.transaction() as connection:
+            connection.execute("INSERT INTO dividend_reversal_links(link_id,import_id,candidate_id,document_id,original_event_id,cash_event_id,"
+                               "source_evidence_ids_json,created_at) VALUES('wahl',?,?,?,'wahl-original','wahl-4','[]','2022-06-15')",
+                               (job.import_id, item.candidate_id, item.document_id))
+        _job, rest = receipt("partial-choice-2.pdf", "-6")
+        self.assertEqual(offered(rest), [], "10 passt nicht mehr in den offenen Rest von 6")
+        self._reversal_fixture_event("wahl-6", "CASH_BOOKING", date(2022, 6, 14), "-6", attributed=False)
+        self.assertEqual(offered(rest), ["wahl-6"])
 
     def test_dividend_reversal_without_original_reference_matches_by_instrument_amount_and_date(self):
         """V10-122: Storno ohne Ursprungsreferenz: Gutschrift und Belastung über genau den Stornobetrag; Neuabrechnung bleibt außen vor."""
@@ -4936,14 +4991,14 @@ Depotgesamtwert 20,00 EUR"""
         self.assertIn("FINANZREPORT_NO_MATCH", {value.code for value in classified.warnings})
 
     def test_finanzreport_nearby_date_keeps_source_conflict_for_settlement_with_other_reference(self):
-        # Kaufabrechnung zwei Tage vor der Reportzeile, eigene Referenz: keine Neuanlage, automatisch ignoriert (V10-355).
+        # Kaufabrechnung zwei Tage vor der Reportzeile, eigene Referenz: keine automatische Neuanlage, sondern Rückfrage (V10-447).
         self._insert_duplicate_test_booking("nearby-buy", kind="BUY", reference="ORDER-REF", reference_context=self.cash.account_id,
                                             booking_date="2026-06-29")
         candidate = self._duplicate_test_candidate("nearby-report-row", reference="REPORT-REF", reference_status="RECOGNIZED")
         classified, = self.workflow._classify_candidates((candidate,))
         self.assertEqual([value.related_event_id for value in classified.conflicts
                           if value.code == ErrorCode.SOURCE_CONFLICT], ["nearby-buy"])
-        self.assertEqual(self.store.preview_auto_action(classified), ("ignore", None))
+        self.assertEqual(self.store.preview_auto_action(classified), (None, None))
 
     def test_finanzreport_nearby_date_keeps_source_conflict_when_a_reference_is_missing(self):
         # Unbekannt ist nicht verschieden: ohne sichere Referenz auf einer Seite bleibt der Konflikt.
@@ -5267,6 +5322,9 @@ Depotgesamtwert 20,00 EUR"""
                           states[by_amount["10"].candidate_id].automatic_target_id), ("create", None))
         committed = self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "booking-date-review-parity"))
         self.assertEqual(committed.linked_event_ids, ("booking-date-exact",))
+        with closing(self.store.connect()) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM positions WHERE event_id='booking-date-exact'").fetchone()[0], 1,
+                             "V10-447: abweichende Wertstellung zählt den Betrag nicht ein zweites Mal")
         self.assertEqual(len(committed.created_event_ids), 1)
 
     def test_nearby_cash_booking_with_other_purpose_is_separate_booking(self):
@@ -5350,7 +5408,7 @@ Depotgesamtwert 20,00 EUR"""
         self.assertEqual(len(report.created_event_ids), 2, "zwei angenommene Zeilen = zwei eigene Buchungen")
         self.assertEqual(report.linked_event_ids, ())
 
-    def test_equal_statement_rows_with_existing_booking_are_not_offered_for_acceptance(self):
+    def test_equal_statement_rows_exceeding_the_existing_booking_are_accepted_one_by_one_only(self):
         with self.store.transaction() as connection:
             connection.execute("INSERT INTO events(event_id,kind,booking_date,purpose,completeness,revision) "
                                "VALUES('existing-transfer','CASH_BOOKING','2026-07-01','Gutschrift Max Muster','complete',1)")
@@ -5359,8 +5417,9 @@ Depotgesamtwert 20,00 EUR"""
                                (self.cash.account_id,))
         job, _preview = self._three_equal_statement_rows("three-equal-rows-existing.pdf")
         for state in self.workflow.get_import_review_state(job.import_id).items:
-            self.assertNotIn("accept_unmatched", state.allowed_actions,
-                             "Bei möglicher vorhandener Buchung bleibt es bei Zuordnen oder Ignorieren")
+            self.assertIsNone(state.automatic_action, "Drei Zeilen, eine Buchung: Portman entscheidet nicht")
+            self.assertIn("accept_unmatched", state.allowed_actions, "V10-447: zwei der drei Zahlungen fehlen noch")
+            self.assertFalse(state.bulk_unmatched, "nie als Sammelaktion")
 
     @patch("portman_v10.infrastructure.document_storage.os.link",
            side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
@@ -5392,9 +5451,9 @@ Depotgesamtwert 20,00 EUR"""
 
         review = self.workflow.get_import_review_state(report_job.import_id)
         state, = review.items
-        self.assertEqual(state.automatic_action, "ignore", "V10-355: vorhandene Buchung, nie automatisch zuordnen")
-        self.assertNotIn("link", state.allowed_actions)
-        self.assertTrue(review.commit_ready)
+        self.assertIsNone(state.automatic_action, "V10-447: an einem anderen Buchungstag fragt Portman")
+        self.assertEqual(set(state.allowed_actions), {"ignore", "accept_unmatched"})
+        self.assertFalse(review.commit_ready)
 
         self.workflow.resolve_import_item(report_job.import_id,
             ConflictDecision(item.candidate_id, "link", target_id=target_id, candidate_revision=item.revision), report_preview.revision)

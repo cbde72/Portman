@@ -111,6 +111,8 @@ _BLOCKING = (
      "Der Buchung ist ein Beleg zugeordnet; bitte die Zuordnung zuerst entfernen"),
     ("SELECT 1 FROM dividend_reversal_links WHERE cash_event_id=? OR original_event_id=? LIMIT 1", 2,
      "Die Buchung ist mit einem Dividendenstorno verknüpft"),
+    ("SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND i.status='committed' LIMIT 1", 1,
+     "Ein übernommener Beleg oder Onlineabruf bestätigt die Buchung; bitte zuerst diesen Import zurücknehmen"),
 )
 
 

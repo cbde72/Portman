@@ -21,6 +21,8 @@ from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.connection_reuse import BUSY_TIMEOUT_SECONDS, ConnectionReuse
+from portman_v10.infrastructure.duplicate_evidence import NEEDS_DECISION, OWN_BOOKING
+from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX as MANUAL_CASH_PREFIX
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
@@ -1811,10 +1813,12 @@ class SQLiteStore:
                     continue
                 if item.conflicts and not (action == "link" and all(value.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT} for value in item.conflicts)) \
                         and not (action == "accept_unmatched" and (self._can_accept_unmatched_finanzreport(item)
-                                                                   or self._can_accept_in_document_duplicate(item))):
+                                                                   or self._can_accept_in_document_duplicate(item)
+                                                                   or self._own_booking_open(connection, item, all_items))):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Widersprüchliche Kandidaten können nicht übernommen werden")
                 unmatched_finanzreport = ((action in {"accept", "accept_unmatched"} and self._can_accept_unmatched_finanzreport(item))
-                                          or (action == "accept_unmatched" and self._can_accept_in_document_duplicate(item)))
+                                          or (action == "accept_unmatched" and (self._can_accept_in_document_duplicate(item)
+                                                                                or self._own_booking_open(connection, item, all_items))))
                 unreferenced_comdirect_income = action == "accept" and self._can_accept_unreferenced_comdirect_income(item)
                 baader_candidate = (item.plugin_id, item.handler_id, item.kind) in BAADER_TRADE_KINDS
                 if unmatched_finanzreport:
@@ -3357,8 +3361,11 @@ class SQLiteStore:
         """Nutzerauftrag 17. November 2026: Gleiche Zeilen im selben Kontoauszug (z. B. drei gleiche Gutschriften am selben
         Tag) dürfen einzeln und ausdrücklich als eigene Buchung angenommen werden – nur ohne vorhandenen Treffer in der
         Datenbank (Kein-Treffer-Prüfung), nie automatisch und nie per Sammelaktion."""
+        # V10-447: Online-Umsätze ohne Bankreferenz sind vollständig gelesen; die fehlende Referenz steht dort nicht als Lücke.
+        online = bool(item.plugin_id and item.plugin_id.startswith("online.") and item.review_status == "complete_candidate"
+                      and not item.missing_codes and not item.missing_fields)
         if (item.kind != "CASH_BOOKING" or (item.plugin_id, item.handler_id) not in STATEMENT_CASH_HANDLERS
-                or item.review_status != "needs_review" or set(item.missing_codes) != {"BANK_REFERENCE_MISSING"}):
+                or not online and (item.review_status != "needs_review" or set(item.missing_codes) != {"BANK_REFERENCE_MISSING"})):
             return False
         references = dict(item.references)
         if references.get("bank_reference_status") == "RECOGNIZED" or (references.get("bank_reference") or "").strip():
@@ -3371,6 +3378,29 @@ class SQLiteStore:
                        for warning in item.warnings)):
             return False
         if len(item.movements) != 1:
+            return False
+        movement = item.movements[0]
+        return (movement.movement_type == "cash" and movement.amount is not None and movement.amount.text != "0"
+                and bool(movement.currency) and bool(movement.account_id) and movement.date is not None
+                and movement.status == "ACTUAL")
+
+    def _own_booking_open(self, connection, item, siblings) -> bool:
+        """„Eigene Buchung“ nur, wenn der Kern die Zeile nicht selbst zuordnet oder ignoriert."""
+        return (self._can_accept_own_booking(item)
+                and self._preview_auto_action_with(connection, item, siblings)[0] not in {"link", "ignore"})
+
+    @staticmethod
+    def _can_accept_own_booking(item) -> bool:
+        """V10-447: „Eigene Buchung“ trotz möglicher vorhandener Buchung – nur einzeln und ausdrücklich.
+
+        Die Einordnung kennzeichnet die Fälle (anderer Tag, andere Quelle, mehr gleiche Zeilen als Buchungen). Gleiche
+        Belegzeile oder gleiche sichere Bankreferenz bleibt gesperrt."""
+        if (OWN_BOOKING not in item.references or item.kind != "CASH_BOOKING"
+                or (item.plugin_id, item.handler_id) not in STATEMENT_CASH_HANDLERS
+                or item.review_status not in {"needs_review", "complete_candidate"} or not item.conflicts
+                or set(item.missing_codes) - {"BANK_REFERENCE_MISSING", "SOURCE_CONFLICT"}
+                or any(value.code not in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT} for value in item.conflicts)
+                or any(value.severity == "ERROR" for value in item.warnings) or len(item.movements) != 1):
             return False
         movement = item.movements[0]
         return (movement.movement_type == "cash" and movement.amount is not None and movement.amount.text != "0"
@@ -3484,8 +3514,8 @@ class SQLiteStore:
     def _can_auto_ignore_duplicate(connection, item, siblings=()) -> bool:
         """V10-355 (Nutzerauftrag 24. Dezember 2026): Kontozeile mit gleicher oder mehrdeutiger vorhandener Buchung ignorieren.
 
-        Nur wenn wirklich eine Buchung mit gleichem Konto, gleicher Währung und gleichem Betrag besteht (Dublettenhinweis
-        mit höchstens drei Tagen Abstand). Enthält derselbe Beleg mehr solche Zeilen, als Buchungen vorhanden sind, ist
+        Nur wenn wirklich eine Buchung mit gleichem Konto, gleicher Währung und gleichem Betrag am selben Buchungstag
+        besteht; an einem anderen Tag fragt Portman (V10-447: gleiche Zahlungen über den Monatswechsel gingen verloren). Enthält derselbe Beleg mehr solche Zeilen, als Buchungen vorhanden sind, ist
         mindestens eine Zeile eine eigene Zahlung: dann entscheidet weiter der Nutzer.
         """
         def cash_key(value):
@@ -3500,29 +3530,26 @@ class SQLiteStore:
         key = cash_key(item)
         if (key is None or (item.plugin_id, item.handler_id) not in STATEMENT_CASH_HANDLERS
                 or item.review_status != "needs_review" or not item.conflicts
-                or dict(item.references).get("duplicate_rows_exceed_bookings")):
+                or dict(item.references).get("duplicate_rows_exceed_bookings") or NEEDS_DECISION in item.references):
             return False
         day = item.movements[0].date
         booked = {row["event_id"]: date.fromisoformat(row["booking_date"]) for row in connection.execute(
             "SELECT DISTINCT e.event_id,e.booking_date FROM positions p JOIN events e ON e.event_id=p.event_id "
             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL AND p.instrument_id IS NULL "
-            "AND e.booking_date BETWEEN ? AND ?",
-            (*key, (day - timedelta(days=3)).isoformat(), (day + timedelta(days=3)).isoformat()))}
+            "AND e.booking_date=?", (*key, day.isoformat()))}
         named = {value.related_event_id for value in item.conflicts if value.related_event_id}
         if named:
             targets = {event_id: booked[event_id] for event_id in named if event_id in booked}
         elif any(value.message != IN_DOCUMENT_DUPLICATE_MESSAGE for value in item.conflicts):
-            # Hinweis ohne genanntes Ziel (z. B. führende PDF-Buchung): nur derselbe Buchungstag zählt.
-            targets = {event_id: booked_day for event_id, booked_day in booked.items() if booked_day == day}
+            targets = booked  # Hinweis ohne genanntes Ziel, z. B. führende PDF-Buchung
         else:
             targets = {}  # nur gleiche Zeilen im Beleg, keine vorhandene Buchung
         if not targets:
             return False
         documents = set((item.document_id or "").split("|"))
-        days = {day, *targets.values()}
         rows = {value.candidate_id for value in siblings
                 if documents & set((value.document_id or "").split("|")) and value.movements
-                and value.movements[0].date in days and (other := cash_key(value)) is not None and other[:2] == key[:2]
+                and value.movements[0].date == day and (other := cash_key(value)) is not None and other[:2] == key[:2]
                 and compare_decimal_text(other[2], key[2]) == 0} | {item.candidate_id}
         return len(rows) <= len(targets)
 
@@ -3789,18 +3816,25 @@ class SQLiteStore:
             (movement.account_id, movement.currency, instrument_ids[0]),
         ).fetchall()
         originals = []
-        reversed_originals = {row[0] for row in connection.execute("SELECT original_event_id FROM dividend_reversal_links")}
+        # V10-447: Jede Gutschrift ist nur bis zu ihrem Betrag stornierbar; ein Teilstorno lässt den Rest offen.
+        reversed_amounts: dict[str, Decimal] = {}
+        for row in connection.execute("SELECT r.original_event_id,p.amount_decimal FROM dividend_reversal_links r "
+                                      "JOIN positions p ON p.event_id=r.cash_event_id WHERE p.currency=? AND p.amount_decimal IS NOT NULL",
+                                      (movement.currency,)):
+            reversed_amounts[row[0]] = reversed_amounts.get(row[0], Decimal(0)) - Decimal(row[1])
         storno_depots = SQLiteStore._document_depot_ids(connection, references)
         for row in original_rows:
             if (row["cash_count"] != 1 or row["amount_decimal"] is None
                     or compare_decimal_text(row["amount_decimal"], "0") <= 0):
                 continue
+            reversed_amount = reversed_amounts.get(row["event_id"], Decimal(0))
+            if reversed_amount and (not by_reference or reversed_amount >= Decimal(row["amount_decimal"])):
+                continue
             if by_reference and (row["bank_reference"] != original_reference
                                  or row["reference_context"] != movement.account_id):
                 continue
             if not by_reference:
-                if (row["event_id"] in reversed_originals
-                        or compare_decimal_text(row["amount_decimal"], movement.amount.text.lstrip("-")) != 0):
+                if compare_decimal_text(row["amount_decimal"], movement.amount.text.lstrip("-")) != 0:
                     continue
                 if storno_depots and not connection.execute(
                         "SELECT 1 FROM event_instrument_attributions WHERE event_id=? AND instrument_id=? "
@@ -3829,7 +3863,16 @@ class SQLiteStore:
 
         results = []
         for original in originals:
-            for debit, _effective_date, day_difference in reversal_debits:
+            # V10-447: Eine Belastung genau in Höhe des Stornobelegs geht vor (Teilstorno), dann eine in Höhe der Gutschrift.
+            # Sonst belegt die Ursprungsreferenz auch eine abweichende Belastung (z. B. mit Steuerkorrektur). Nach einem
+            # Teilstorno kommt nur noch infrage, was in den offenen Rest passt.
+            reversed_amount = reversed_amounts.get(original["event_id"], Decimal(0))
+            open_amount = Decimal(original["amount_decimal"]) - reversed_amount
+            possible = [value for value in reversal_debits if not reversed_amount or -Decimal(value[0]["amount_decimal"]) <= open_amount]
+            exact = next((found for wanted in (movement.amount.text.lstrip("-"), original["amount_decimal"])
+                          if (found := [value for value in possible
+                                        if compare_decimal_text(value[0]["amount_decimal"].lstrip("-"), wanted) == 0])), possible)
+            for debit, _effective_date, day_difference in exact:
                 results.append(DividendReversalTarget(
                     original["event_id"], date.fromisoformat(original["booking_date"]),
                     ExactValue(original["amount_decimal"]), original["currency"], original["account_id"],
@@ -4090,6 +4133,8 @@ class SQLiteStore:
         report_candidate = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
         if not report_candidate:
             return SQLiteStore._auto_finanzreport_target_for_transaction(connection, item)
+        if NEEDS_DECISION in item.references:
+            return None
         reference = dict(item.references).get("bank_reference")
         reference_status = dict(item.references).get("bank_reference_status")
         if reference_status == "RECOGNIZED" and reference:
@@ -4202,6 +4247,7 @@ class SQLiteStore:
                 if not import_ids:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Die Rücknahmeauswahl enthält keine aktiven Importe")
                 details = self._rollback_impact(connection, import_ids)
+                warnings = self._skipped_receipt_warnings(connection, import_ids, details["remove_position_ids"])
             finally:
                 connection.close()
             with self.transaction() as connection:
@@ -4217,7 +4263,7 @@ class SQLiteStore:
                                    details["contributions"], details["document_links"], details["instruments"],
                                    details["balance_impacts"], details["removable_instruments"],
                                    tuple(RollbackContribution(**value) for value in details["contribution_details"]),
-                                   details["retained_reasons"], details["cost_basis_changes"])
+                                   details["retained_reasons"], details["cost_basis_changes"], warnings)
         except ApplicationError:
             raise
         except sqlite3.Error as error:
@@ -4251,7 +4297,7 @@ class SQLiteStore:
             connection.close()
 
     def overwrite_dependencies(self, import_ids):
-        """Rücknahmehindernisse dieser Importe, abgesehen von manuellen Zahlungsstrom-Einordnungen (die löst Überschreiben)."""
+        """Rücknahmehindernisse dieser Importe, abgesehen von manuellen Einordnungen und Kategorien (die löst Überschreiben)."""
         # Probe auf einem Snapshot im Arbeitsspeicher: die echte Datenbank wird nur gelesen und braucht keine
         # Schreibsperre (Nutzerbefund 12. November 2026: „database is locked“ während eines laufenden Imports).
         source = self.connect()
@@ -4263,6 +4309,7 @@ class SQLiteStore:
                 marks = ",".join("?" for _ in events)
                 connection.execute(f"DELETE FROM cash_flow_classifications WHERE source_kind='manual' AND "
                                    f"(event_id IN ({marks}) OR linked_event_id IN ({marks}))", (*events, *events))
+                connection.execute(f"DELETE FROM event_category_assignments WHERE source_kind='manual' AND event_id IN ({marks})", events)
             impact = self._rollback_impact(connection, tuple(import_ids))
             # Eine selbst angelegte Buchung, die ein anderer Import ergänzt, bliebe nach der Rücknahme stehen und
             # verhinderte das Löschen; Überschreiben bricht dann vorab ab, statt halb auszuführen.
@@ -4273,15 +4320,16 @@ class SQLiteStore:
             connection.close()
 
     def manual_classification_event_ids(self, import_ids):
+        """Von diesen Importen angelegte Vorgänge mit Einordnung bzw. mit Kategorie von Hand."""
         connection = self.connect()
         try:
             events = self._import_created_event_ids(connection, import_ids)
             if not events:
-                return ()
+                return (), ()
             marks = ",".join("?" for _ in events)
-            return tuple(row[0] for row in connection.execute(
-                f"SELECT DISTINCT event_id FROM cash_flow_classifications WHERE source_kind='manual' AND event_id IN ({marks}) ORDER BY event_id",
-                events))
+            return tuple(tuple(row[0] for row in connection.execute(
+                f"SELECT DISTINCT event_id FROM {table} WHERE source_kind='manual' AND event_id IN ({marks}) ORDER BY event_id", events))
+                for table in ("cash_flow_classifications", "event_category_assignments"))
         finally:
             connection.close()
 
@@ -4294,6 +4342,57 @@ class SQLiteStore:
         return tuple(row[0] for row in connection.execute(
             f"SELECT DISTINCT event_id FROM import_contributions WHERE import_id IN ({marks}) AND event_id IS NOT NULL ORDER BY event_id",
             import_ids))
+
+    @staticmethod
+    def _has_manual_decision(connection, event_id) -> bool:
+        """Von Hand eingeordnet, verknüpft oder mit Kategorie versehen: Vorgang und Betrag bleiben bei der Rücknahme."""
+        return connection.execute(
+            "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' UNION ALL "
+            "SELECT 1 FROM event_category_assignments WHERE event_id=? AND source_kind='manual' LIMIT 1",
+            (event_id, event_id)).fetchone() is not None
+
+    @staticmethod
+    def _skipped_receipt_warnings(connection, import_ids, position_ids) -> tuple[str, ...]:
+        """V10-447: Andere übernommene Belege, deren Zeile wegen der jetzt entfallenden Buchung übersprungen wurde."""
+        if not position_ids:
+            return ()
+        marks = ",".join("?" for _ in position_ids)
+        rows = connection.execute(
+            "SELECT p.event_id,p.account_id,p.currency,p.amount_decimal,e.booking_date FROM positions p JOIN events e ON e.event_id=p.event_id "
+            f"WHERE p.position_id IN ({marks}) AND p.instrument_id IS NULL AND p.amount_decimal IS NOT NULL", tuple(position_ids)).fetchall()
+        lost = {(row["account_id"], row["currency"], canonical_decimal(row["amount_decimal"]), row["booking_date"]) for row in rows}
+        lost_events = {row["event_id"] for row in rows}   # am Nachbartag von Hand ignoriert: der Hinweis nennt die Buchung
+        if not lost:
+            return ()
+        accounts = {key[0] for key in lost}
+        days = {key[3] for key in lost}
+        needles = tuple({f'"{key[2]}' for key in lost} | lost_events)   # Betrag oder genannte Buchung muss im Text stehen
+        selected = set(import_ids)
+        found: dict[str, int] = {}
+        for row in connection.execute("SELECT p.import_id,p.normalized_preview_json text FROM import_previews p "
+                                      "JOIN imports i ON i.import_id=p.import_id WHERE i.status='committed'"):
+            text = row["text"]
+            if (row["import_id"] in selected or not any(value in text for value in accounts)
+                    or not any(value in text for value in needles)
+                    or not (any(value in text for value in days) or any(value in text for value in lost_events))):
+                continue
+            # Nur die Kontozeilen ansehen, nicht die ganze Vorschau aufbauen.
+            for item in json.loads(text)["items"]:
+                movements = item.get("movements") or ()
+                if item.get("kind") != "CASH_BOOKING" or len(movements) != 1 or movements[0].get("account_id") not in accounts:
+                    continue
+                movement = movements[0]
+                if movement.get("movement_type") != "cash" or not movement.get("amount") or not movement.get("date"):
+                    continue
+                key = (movement["account_id"], movement.get("currency"), canonical_decimal(movement["amount"]["text"]), movement["date"])
+                if key not in lost and not any(value.get("related_event_id") in lost_events for value in item.get("conflicts") or ()):
+                    continue
+                if connection.execute("SELECT 1 FROM event_documents WHERE document_id=? AND page_or_entry=? LIMIT 1",
+                                      (item["document_id"], item["candidate_id"])).fetchone() is None:
+                    name = item.get("document_name") or "Beleg ohne Namen"
+                    found[name] = found.get(name, 0) + 1
+        return tuple(f"{name}: {count} {'Zeile wurde' if count == 1 else 'Zeilen wurden'} dort als schon vorhanden übersprungen. Nach dieser "
+                     "Rücknahme fehlt die Buchung ganz; diesen Beleg danach erneut einlesen." for name, count in sorted(found.items()))
 
     @staticmethod
     def _rollback_impact(connection, import_ids):
@@ -4315,9 +4414,7 @@ class SQLiteStore:
                 remaining = connection.execute(
                     f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                     (event_id, *import_ids)).fetchone()
-                manual_classification = connection.execute(
-                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
-                ).fetchone()
+                manual_classification = SQLiteStore._has_manual_decision(connection, event_id)
                 if not remaining:
                     remaining = manual_classification
                 if remaining:
@@ -4352,10 +4449,6 @@ class SQLiteStore:
                 manual = connection.execute(
                     f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                     (event_id, *import_ids)).fetchone()
-                if not manual:
-                    manual = connection.execute(
-                        "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
-                    ).fetchone()
                 if opening:
                     dependencies.append(f"Vorgang {event_id}: manueller Eröffnungsbestand bleibt erhalten und blockiert die Löschung")
                 if correction:
@@ -4380,18 +4473,21 @@ class SQLiteStore:
                 f"SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND c.field_name=? AND (c.source_kind='manual' OR (c.import_id NOT IN ({marks}) AND i.status='committed')) LIMIT 1",
                 (contribution["event_id"], contribution["field_name"], *import_ids)).fetchone()
             if not remaining_position_source:
-                manual_classification = connection.execute(
-                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1",
-                    (contribution["event_id"],),
-                ).fetchone()
+                manual_classification = SQLiteStore._has_manual_decision(connection, contribution["event_id"])
                 selected_event_creation = connection.execute(
                     f"SELECT 1 FROM import_contributions WHERE event_id=? AND target_type='event' AND field_name='event' AND action='create' AND import_id IN ({marks}) LIMIT 1",
                     (contribution["event_id"], *import_ids),
                 ).fetchone()
-                # Eine manuelle Klassifikation schützt beim Rollback des ursprünglichen
-                # Imports dessen Buchung. Beim Rollback eines bloßen Ergänzungsbelegs
-                # bleibt sie am Vorgang, hält aber dessen ergänzte Position nicht fest.
-                if manual_classification and selected_event_creation:
+                # Eine manuelle Klassifikation schützt beim Rollback des ursprünglichen Imports dessen Buchung. Beim Rollback
+                # eines bloßen Ergänzungsbelegs hält sie dessen ergänzte Position nicht fest, wohl aber eine schon vorher
+                # vorhandene, die der Beleg nur bestätigt hat (V10-447: sonst bliebe ein Vorgang ohne Betrag).
+                if manual_classification and (selected_event_creation or contribution["action"] == "link"):
+                    continue
+                # V10-447: Kein Import hat Vorgang oder Position angelegt (z. B. von Hand gebucht); der Beleg hat sie nur bestätigt.
+                if contribution["action"] == "link" and connection.execute(
+                        "SELECT 1 FROM import_contributions WHERE event_id=? AND target_type='event' AND source_kind='import' "
+                        "AND ((field_name='event' AND action='create') OR (field_name=? AND action<>'link')) LIMIT 1",
+                        (contribution["event_id"], contribution["field_name"])).fetchone() is None:
                     continue
                 allocation = connection.execute("SELECT event_id FROM lot_allocations WHERE position_id=? LIMIT 1", (position_id,)).fetchone()
                 action_allocation = connection.execute("SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)).fetchone()
@@ -4449,9 +4545,7 @@ class SQLiteStore:
                 "SELECT 1 FROM import_contributions WHERE event_id=? AND source_kind='manual' AND (field_name='event' OR field_name LIKE 'position:%') LIMIT 1",
                 (event_id,)).fetchone()
             if not manual_position_support:
-                manual_position_support = connection.execute(
-                    "SELECT 1 FROM cash_flow_classifications WHERE event_id=? AND source_kind='manual' LIMIT 1", (event_id,)
-                ).fetchone()
+                manual_position_support = SQLiteStore._has_manual_decision(connection, event_id)
             if not other_position_support and not manual_position_support:
                 remove_position_ids.update(row[0] for row in connection.execute("SELECT position_id FROM positions WHERE event_id=?", (event_id,)))
 
@@ -8072,6 +8166,20 @@ class SQLiteStore:
         from .online_precedence import guard_online_link, pair as online_pdf_pair, has_pdf, capture, promote
         guard_online_link(connection,item,event_id)
         item = self._align_income_to_booked_cash(connection, item, event)
+        from portman_v10.infrastructure.card_settlement import settlement_credit_targets
+        if any(row["event_id"] == event_id for row in settlement_credit_targets(connection, item)):
+            # V10-447: Gutschrift aus dem Kartenausgleich; ihre Buchung am Zahltag bleibt, die Abrechnung nennt den Umsatztag.
+            item = replace(item, movements=tuple(replace(value, date=date.fromisoformat(event["booking_date"])) for value in item.movements))
+        elif (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS and len(item.movements) == 1
+                and item.movements[0].amount is not None and item.movements[0].date is not None
+                and event["booking_date"] == item.movements[0].date.isoformat()):
+            # V10-447: Gleicher Buchungstag, Geldposition aber zur Wertstellung gebucht: dieselbe Bewegung, nicht noch einmal buchen.
+            value = item.movements[0]
+            days = [row[0] for row in connection.execute(
+                "SELECT effective_date FROM positions WHERE event_id=? AND account_id=? AND currency=? AND amount_decimal=? COLLATE PORTMAN_DECIMAL",
+                (event_id, value.account_id, value.currency, value.amount.text))]
+            if len(days) == 1 and days[0]:
+                item = replace(item, movements=(replace(value, date=date.fromisoformat(days[0])),))
         online_pair = online_pdf_pair(connection,item,event_id)
         online_before = capture(connection,event_id) if online_pair and not has_pdf(connection,event_id) else None
         existing_documents = {row[0] for row in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
@@ -8098,7 +8206,9 @@ class SQLiteStore:
                     or incoming[0].instrument_id != statement_purchase["instrument_id"]
                     or self._decimal(incoming[0].amount) != statement_purchase["quantity_decimal"]):
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Stückposition der Abrechnung weicht von der bereits gebuchten Stückzahl ab")
-        report_transaction_pair = online_pair or statement_purchase is not None or (
+        manual_booking = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS
+                          and event_id.startswith(MANUAL_CASH_PREFIX))
+        report_transaction_pair = online_pair or manual_booking or statement_purchase is not None or (
             (event["kind"] == "CASH_BOOKING" and (item.plugin_id, item.handler_id, item.kind) in TRANSACTION_DOCUMENT_KINDS)
             or ((item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
                 and event["kind"] == "CASH_BOOKING"
@@ -8257,6 +8367,10 @@ class SQLiteStore:
                 )
                 event_changed = True
                 continue
+            if (movement.movement_type == "cash" and event["kind"] == "CASH_BOOKING" and item.kind == "CASH_BOOKING"
+                    and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS):
+                # V10-447: Eine Kontozeile von einem anderen Tag würde den Betrag am selben Vorgang ein zweites Mal zählen.
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Die Zeile nennt einen anderen Buchungstag; Zuordnen würde den Betrag doppelt zählen")
             position_id = uuid4().hex
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date,depot_booked_on) VALUES(?,?,?,?,?,?,?,?,?)",
                                (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5],
@@ -8467,6 +8581,9 @@ class SQLiteStore:
         """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
         from .online_precedence import pair as online_pdf_pair
         if online_pdf_pair(connection,item,event_id):
+            return True
+        from portman_v10.infrastructure.card_settlement import settlement_credit_targets
+        if any(row["event_id"] == event_id for row in settlement_credit_targets(connection, item)):
             return True
         from portman_v10.infrastructure.online_reinvestments import matching_trade_document
         if stored_kind == "BUY" and matching_trade_document(connection, item, event_id) is not None:
@@ -13958,6 +14075,22 @@ class SQLiteStore:
             for instrument_id in {value.source_instrument_id, value.destination_instrument_id}:
                 if connection.execute("SELECT 1 FROM instruments WHERE instrument_id=?", (instrument_id,)).fetchone() is None:
                     raise ApplicationError(ErrorCode.NOT_FOUND, "Instrument der Kapitalmaßnahme nicht gefunden")
+
+            if value.kind == "spin_off":
+                # V10-447: Die Quelle bleibt unverändert; ohne diese Prüfung stünde ein von Hand und per Beleg erfasster
+                # Spin-off zweimal im Bestand. Von Hand liegt der Tag oft einige Tage neben dem Beleg.
+                window = timedelta(days=10)
+                twin = connection.execute(
+                    "SELECT e.booking_date,d.quantity_decimal FROM events e JOIN positions s ON s.position_id=e.event_id||':source' "
+                    "JOIN positions d ON d.position_id=e.event_id||':destination' WHERE e.kind='capital_spin_off' "
+                    "AND s.account_id=? AND s.instrument_id=? AND d.account_id=? AND d.instrument_id=? "
+                    "AND d.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND e.booking_date BETWEEN ? AND ? LIMIT 1",
+                    (value.source_account_id, value.source_instrument_id, value.destination_account_id, value.destination_instrument_id,
+                     value.destination_quantity.text, (value.effective_date - window).isoformat(),
+                     (value.effective_date + window).isoformat())).fetchone()
+                if twin:
+                    raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE,
+                                           f"Dieser Spin-off ist mit gleicher Stückzahl zum {date.fromisoformat(twin['booking_date']):%d.%m.%Y} schon gebucht")
 
             # Zielanker aus Fusion/Umtausch (Bestand des neuen Wertpapiers) sind keine Rücksetzung der Quelle.
             reset_row = connection.execute(
