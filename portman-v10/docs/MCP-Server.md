@@ -1,6 +1,6 @@
 # Portman in Claude und ChatGPT nutzen (MCP-Server)
 
-Stand: 28. Dezember 2026. Mit Claude Code/Desktop über das Protokoll geprüft, aber noch nicht in den Programmen selbst eingerichtet. Der Weg zu ChatGPT folgt der OpenAI-Anleitung und ist nicht erprobt.
+Stand: 29. Dezember 2026. Mit Claude Code/Desktop über das Protokoll geprüft, aber noch nicht in den Programmen selbst eingerichtet. Der Weg zu ChatGPT folgt der OpenAI-Anleitung und ist nicht erprobt.
 
 ## Was er kann
 
@@ -22,7 +22,7 @@ Der Assistent beantwortet damit Fragen wie „Wie ist mein Depot gewichtet?“ o
 
 - **Nur lesen:** Die Datenbank wird schreibgeschützt geöffnet. Buchen, Importieren, Löschen und Bankabruf gibt es nicht.
 - **Keine Kennungen:** IBAN, Depot-, Karten- und Kundennummern werden nicht ausgegeben; lange Ziffernfolgen in Namen und Texten werden ersetzt.
-- **Kein offener Zugang:** Das Programm lauscht an keiner Netzwerkadresse. Claude oder der OpenAI-Tunnel startet es am PC und beendet es wieder.
+- **Kein offener Zugang:** Das Programm lauscht an keiner Netzwerkadresse. Claude (am PC) oder der OpenAI-Tunnel (auf dem Server) startet es und beendet es wieder.
 
 **Das nimmt man in Kauf:** Was der Assistent abfragt (Beträge, Bestände, Kontonamen), geht an Anthropic bzw. OpenAI. Steht ein eigener Name in einem Kontonamen, geht er mit. Mit `--mit-buchungen` gehen auch Gegenparteien und Verwendungszwecke hinaus; deshalb ist das ausgeschaltet.
 
@@ -59,30 +59,37 @@ claude mcp add --scope user portman -- "ORDNER\.venv\Scripts\python.exe" "ORDNER
 
 Stehen in der Datei schon andere Einträge, nur den Teil `"portman": { … }` einfügen.
 
-## ChatGPT
+## ChatGPT mit dem Portman-Server
 
-ChatGPT startet keine Programme am PC. OpenAI bietet dafür den **Secure MCP Tunnel**: Ein Hilfsprogramm am PC baut die Verbindung nach außen auf; Domain und Portfreigabe sind nicht nötig.
+ChatGPT läuft bei OpenAI und startet keine Programme auf dem Server. OpenAI bietet dafür den **Secure MCP Tunnel**: Ein Hilfsprogramm auf dem Portman-Server baut die Verbindung nach außen auf. Domain und Portfreigabe sind nicht nötig.
 
-**Zuerst klären:** Die OpenAI-Hilfe nennt eigene MCP-Server nur für **Business, Enterprise und Edu**, und nur in ChatGPT im Web. Ob es mit Plus oder Pro geht, steht dort nicht. Nachsehen: In ChatGPT unter **Plugins → +** muss **Add custom MCP server** erscheinen. Fehlt der Punkt, geht es mit dem Konto nicht.
+**Voraussetzung:** In ChatGPT im Browser erscheint unter **Plugins → +** der Punkt **Add custom MCP server**. Die OpenAI-Hilfe nennt ihn für Business, Enterprise und Edu.
 
-1. Auf `platform.openai.com/settings/organization/tunnels` einen Tunnel anlegen und dem ChatGPT-Arbeitsbereich zuordnen. Dafür ist ein API-Schlüssel nötig; er gehört nicht in einen Chat und nicht in dieses Projekt.
-2. `tunnel-client` von der Tunnelseite oder aus `github.com/openai/tunnel-client` laden.
-3. Einrichten (`TUNNEL_ID` und `ORDNER` ersetzen), prüfen, starten:
+1. **Tunnel anlegen:** Auf `platform.openai.com/settings/organization/tunnels` einen Tunnel erstellen und dem eigenen ChatGPT-Arbeitsbereich zuordnen. Die Tunnel-ID beginnt mit `tunnel_`.
+2. **Schlüssel anlegen:** Auf `platform.openai.com/settings/organization/api-keys` einen eigenen Schlüssel nur für diesen Tunnel erstellen, Rechte **Tunnels: Read + Use**. Er gehört nur auf den Server, nicht in einen Chat und nicht in dieses Projekt.
+3. **Server einrichten**, in der Konsole des Containers als root. Das Skript fragt nach Tunnel-ID und Schlüssel; die Eingabe des Schlüssels bleibt unsichtbar:
 
 ```
-tunnel-client init --sample sample_mcp_stdio_local --profile portman --tunnel-id TUNNEL_ID --mcp-command "ORDNER/.venv/Scripts/python.exe ORDNER/scripts/mcp_server.py --daten ORDNER/data/v10.1"
-tunnel-client doctor --profile portman --explain
-tunnel-client run --profile portman
+portman-aktualisieren
+bash /opt/portman/repo/portman-v10/scripts/lxc/chatgpt.sh
 ```
 
-4. In ChatGPT **Plugins → + → Add custom MCP server → Connection: Tunnel** wählen.
+4. **In ChatGPT verbinden:** **Plugins → + → Add custom MCP server**, Name „Portman“, **Connection: Tunnel**, den Tunnel wählen, Hinweis bestätigen und **Create as a plugin**. Danach das Plugin installieren, einen neuen Chat öffnen und mit `@` Portman auswählen.
 
-Der Zugriff besteht nur, solange `tunnel-client run` läuft.
+Das Skript lädt das Tunnelprogramm in einer festen Version von OpenAI und verwendet es nur bei richtiger Prüfsumme. Der Schlüssel liegt in `/etc/portman-chatgpt.env`, lesbar nur für root. Der Dienst läuft als Benutzer `portman`; die Buchungssuche ist aus. Er hält und startet zusammen mit Portman.
+
+| Befehl | Wirkung |
+|---|---|
+| `portman-chatgpt --status` | zeigt, ob der Tunnel bereit ist |
+| `portman-chatgpt` | Tunnel-ID oder Schlüssel ändern |
+| `portman-chatgpt --aus` | trennt ChatGPT und löscht den Schlüssel vom Server |
+
+Stand der Prüfung: Der MCP-Server liest auf dem Portman-Server die Datenbank. Das Skript ist mit nachgestelltem Dienst getestet, die echte Verbindung zu OpenAI noch nicht.
 
 ## Grenzen
 
 - **Claude im Browser und am Handy** erreichen den PC so nicht. Dafür bräuchte es eine öffentliche Adresse mit eigener Anmeldung (OAuth); das ist nicht gebaut.
-- Die Daten sind die des PCs, nicht die des Portman-Servers.
+- Claude am PC liest die Daten des PCs, ChatGPT über den Tunnel die des Portman-Servers.
 - Meldung „verschiedene Stände“: Portman nach einem Update einmal neu starten; der MCP-Server ändert die Datenbank nie selbst.
 - `rendite` rechnet beim ersten Aufruf bis zu etwa 10 Sekunden, wenn Portman das Ergebnis noch nicht berechnet hat.
 - Die Antworten sind Auswertungen, keine Anlageberatung.

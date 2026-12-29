@@ -19,7 +19,7 @@ versuche() {
 # Die Befehle unter /usr/local/sbin sind Kopien: mit dem Programm erneuern.
 erneuere_befehle() {
   local paar
-  for paar in aktualisieren.sh:portman-aktualisieren daten-einspielen.sh:portman-daten adresse-setzen.sh:portman-adresse aufraeumen.sh:portman-aufraeumen; do
+  for paar in aktualisieren.sh:portman-aktualisieren daten-einspielen.sh:portman-daten adresse-setzen.sh:portman-adresse aufraeumen.sh:portman-aufraeumen chatgpt.sh:portman-chatgpt; do
     install -m 755 "$REPO/portman-v10/scripts/lxc/${paar%%:*}" "/usr/local/sbin/${paar##*:}" || echo "Hinweis: ${paar##*:} wurde nicht erneuert." >&2
   done
   install -m 644 "$REPO/portman-v10/scripts/lxc/paket.py" "$REPO/portman-v10/scripts/lxc/requirements.txt" /usr/local/lib/portman/ || echo "Hinweis: Hilfsdateien wurden nicht erneuert." >&2

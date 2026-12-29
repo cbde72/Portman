@@ -21,7 +21,7 @@ FALL=$1; W=$PWD; export FALL W
 mkdir -p stub daten/profil programm/uv/bin programm/venv/bin sbin lib quelle/portman-v10/scripts/lxc
 git init -q -b main quelle
 g() { git -C quelle -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false "$@"; }
-for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh aufraeumen.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
+for f in aktualisieren.sh daten-einspielen.sh adresse-setzen.sh aufraeumen.sh chatgpt.sh paket.py requirements.txt; do echo "$f" > "quelle/portman-v10/scripts/lxc/$f"; done
 echo alt > quelle/stand; g add -A; g commit -qm alt
 git -c core.autocrlf=false clone -q "$W/quelle" programm/repo
 echo neu > quelle/stand; g add -A; g commit -qm neu
@@ -98,6 +98,28 @@ printf '#!/bin/bash\necho 0123456789abcdef01234567\n' > stub/openssl
 printf '#!/bin/bash\nexit 0\n' | tee stub/chown stub/systemctl > stub/sleep
 chmod +x stub/*
 tr -d '\r' < "SKRIPT" | sed "s#/root/#$W/root/#g; s#/etc/caddy/#$W/caddy/#g" > lauf.sh
+PATH="$W/stub:$PATH" bash lauf.sh "$@"
+"""
+# chatgpt.sh mit umgelenkten Pfaden; Herunterladen, Dienst und Bereitschaft werden nachgestellt.
+CHATGPT_PROBE = r"""
+set -eu
+W=$PWD; export W FALL=$1; shift
+mkdir -p stub etc sbin opt
+printf '#!/bin/bash\necho x86_64\n' > stub/uname
+printf '#!/bin/bash\nexit 0\n' | tee stub/runuser stub/sleep > stub/journalctl
+printf '#!/bin/bash\necho "$*" >> "$W/dienst.log"\n' > stub/systemctl
+cat > stub/curl <<'X'
+#!/bin/bash
+case "$*" in *readyz*) [ "$FALL" != gesperrt ] ;; *) cp "$W/tunnel.zip" "$5" ;; esac
+X
+cat > stub/python3 <<'X'
+#!/bin/bash
+mkdir -p "$5"; cp "$W/tunnel.zip" "$5/tunnel-client-runtime"
+X
+chmod +x stub/*
+echo programm > tunnel.zip
+SUMME=$(sha256sum tunnel.zip | cut -d' ' -f1); [ "$FALL" != falsch ] || SUMME=${SUMME//[0-9]/0}
+tr -d '\r' < "SKRIPT" | sed "s#^SUMME=[0-9a-f]*#SUMME=$SUMME#; s#=/opt/portman-chatgpt#=$W/opt/pc#; s#=/etc/#=$W/etc/#; s#/usr/local/sbin#$W/sbin#g" > lauf.sh
 PATH="$W/stub:$PATH" bash lauf.sh "$@"
 """
 spec = importlib.util.spec_from_file_location("lxc_paket", LXC / "paket.py")
@@ -224,6 +246,41 @@ class SetupScriptTests(unittest.TestCase):
             result, closed = run("--oeffentlich", "aus")
             self.assertEqual((result.returncode, closed), (0, home), result.stderr)
             self.assertFalse((root / "root" / "portman-oeffentlich.txt").exists())
+
+    @unittest.skipUnless(which("bash"), "bash fehlt")
+    def test_chatgpt_tunnel_checks_download_and_keeps_the_key_private(self):
+        tunnel, key = "tunnel_" + "a1" * 16, "sk-" + "testwert" * 4
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "probe.sh").write_text(CHATGPT_PROBE.replace("SKRIPT", (LXC / "chatgpt.sh").as_posix()), encoding="utf-8", newline="\n")
+            access, unit = root / "etc" / "portman-chatgpt.env", root / "etc" / "systemd" / "system" / "portman-chatgpt.service"
+            unit.parent.mkdir(parents=True)
+
+            def run(fall, answers, *arguments):
+                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, input=answers.encode(), capture_output=True, timeout=100)
+                result.stdout, result.stderr = result.stdout.decode("utf-8", "replace"), result.stderr.decode("utf-8", "replace")
+                self.assertNotIn(key, result.stdout + result.stderr)
+                return result
+            for wrong in (f"kein-tunnel\n{key}\n", f"{tunnel}\nkein-schluessel\n"):
+                self.assertEqual(run("gut", wrong).returncode, 2)
+            self.assertEqual(run("falsch", f"{tunnel}\n{key}\n").returncode, 1)
+            self.assertFalse(access.exists() or unit.exists() or (root / "opt" / "pc").exists(), "Abbruch ändert nichts")
+            result = run("gut", f"{tunnel}\n{key}\n")
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            written = access.read_text(encoding="utf-8")
+            self.assertEqual(written, f"CONTROL_PLANE_TUNNEL_ID={tunnel}\nCONTROL_PLANE_API_KEY={key}\n")
+            service = unit.read_text(encoding="utf-8")
+            self.assertNotIn(key, service)
+            self.assertNotIn("--mit-buchungen", service)
+            self.assertIn("User=portman\n", service)
+            self.assertTrue((root / "sbin" / "portman-chatgpt").exists())
+            self.assertEqual(run("gut", "\n\n").returncode, 0)          # Enter behält beides
+            self.assertEqual(access.read_text(encoding="utf-8"), written)
+            blocked = run("gesperrt", "\n\n")
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("Tunnels: Read + Use", blocked.stderr)
+            self.assertEqual(run("gut", "", "--aus").returncode, 0)
+            self.assertFalse(access.exists() or unit.exists())
 
     @unittest.skipUnless(which("bash"), "bash fehlt")
     def test_shell_scripts_have_valid_syntax(self):
