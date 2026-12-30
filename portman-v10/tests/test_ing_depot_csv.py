@@ -151,7 +151,8 @@ class IngDepotCsvTests(unittest.TestCase):
         closed = [item for item in holdings.items if item.instrument_id == sap_id]
         self.assertEqual(len(closed), 1, "Buchungen zeigen noch Bestand – Abweichung zum Report bleibt sichtbar")
         self.assertEqual((closed[0].report_as_of, closed[0].report_quantity.numerator, closed[0].market_value.text,
-                          closed[0].current_quantity.to_storage_text()), (date(2026, 11, 3), 0, "0", "3/2"))
+                          closed[0].current_quantity.to_storage_text()), (date(2026, 11, 3), 0, "0", "0/1"),
+                         "V10-473: ab dem Reporttag 0 Stück")
         self.store.save_event(PersistedEventInput(
             EventInput("v10-182-sale", "SELL", date(2026, 10, 20)),
             (PositionInput("v10-182-sale-position", self.depot.account_id, date(2026, 10, 20),

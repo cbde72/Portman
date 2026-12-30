@@ -166,7 +166,7 @@ class PeriodReturnsTest(unittest.TestCase):
         builder = SimpleNamespace(categories={"earnings": {}, "fees": {}, "taxes": {}}, entries=())
         parts = {"capital_gains": R(50), "realized_capital_gains": R(20), "earnings": R(10),
                  "fees": R(3), "taxes": R(2)}
-        instrument = {"start_value": R(0), "end_value": R(1050), "parts": parts, "capital": R(500),
+        instrument = {"start_value": R(0), "end_value": R(1050), "parts": parts, "capital": R(500), "flows": [],
                       "ok": True, "known": [True, True]}
         with patch("portman_v10.infrastructure.performance_bridge._instrument_results", return_value={"i": instrument}):
             month = _month_return(builder, None, start, end)

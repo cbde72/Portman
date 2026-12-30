@@ -1,5 +1,5 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
@@ -8784,6 +8784,12 @@ class SQLiteStore:
                     for position in snapshot.positions:
                         if position.instrument_id:
                             touched.add((snapshot.depot_account_id, f"INSTRUMENT:{position.instrument_id}", None, position.instrument_id))
+                    if snapshot.complete:
+                        # V10-473: Früher ausgewiesene Papiere, die dieser vollständige Report nicht mehr nennt, enden an seinem Tag.
+                        touched.update((snapshot.depot_account_id, f"INSTRUMENT:{row[0]}", None, row[0]) for row in connection.execute(
+                            "SELECT DISTINCT p.instrument_id FROM depot_report_positions p JOIN depot_report_snapshots s "
+                            "ON s.report_id=p.report_id WHERE s.depot_account_id=? AND p.instrument_id IS NOT NULL",
+                            (snapshot.depot_account_id,)))
         self._refresh_balance_index_assets(connection, touched, revision)
 
     @staticmethod
@@ -8828,16 +8834,70 @@ class SQLiteStore:
         return [quantity for traded, booked, quantity in late_rows if traded <= report_day < booked]
 
     @staticmethod
+    def _outflows_shown_earlier(connection, account_id: str) -> dict[str, str]:
+        """V10-473: Vorgänge, die ein vollständiger Report schon vor ihrem Buchungstag berücksichtigt (Vorgang → Reporttag).
+
+        Kennzeichen: Der letzte vollständige Report vor dem Abgang nennt das Wertpapier nicht mehr, ein früherer nannte es
+        und seither kam nichts hinzu. Der Bestand stimmt dann schon; Abgang und Gegenstücke (Umtausch) zählen nicht erneut."""
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('depot_report_snapshots','depot_report_positions')")}
+        if len(tables) < 2:
+            return {}
+        reports = [row[0] for row in connection.execute(
+            "SELECT DISTINCT as_of FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 ORDER BY as_of", (account_id,))]
+        if not reports:
+            return {}
+        named: dict[str, list[str]] = {}
+        for instrument, day in connection.execute(
+                "SELECT DISTINCT p.instrument_id,s.as_of FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
+                "WHERE s.depot_account_id=? AND p.instrument_id IS NOT NULL ORDER BY s.as_of", (account_id,)):
+            named.setdefault(instrument, []).append(day)
+        movements: dict[str, list] = {}
+        for row in connection.execute(
+                "SELECT p.instrument_id,p.effective_date,p.quantity_decimal,p.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "WHERE p.account_id=? AND p.instrument_id IS NOT NULL AND p.quantity_decimal IS NOT NULL", (account_id,)):
+            movements.setdefault(row["instrument_id"], []).append(row)
+        result: dict[str, str] = {}
+        for instrument, days in named.items():
+            for row in movements.get(instrument, ()):
+                if not row["quantity_decimal"].startswith("-") or row["kind"] == "capital_spin_off":
+                    continue
+                index = bisect_left(reports, row["effective_date"])
+                if index == 0:
+                    continue
+                last = bisect_left(days, row["effective_date"])
+                if last == 0 or days[last - 1] >= reports[index - 1]:
+                    continue
+                # Erster vollständiger Report ohne das Wertpapier; Zugänge ab dem letzten Nachweis heben ihn auf.
+                ended = reports[bisect_right(reports, days[last - 1])]
+                if any(other["event_id"] != row["event_id"] and not other["quantity_decimal"].startswith("-")
+                       and days[last - 1] < other["effective_date"] <= row["effective_date"] for other in movements[instrument]):
+                    continue
+                result[row["event_id"]] = ended
+        return result
+
+    @staticmethod
     def _refresh_balance_index_assets(connection, touched, revision):
         """Baut nur berührte Konten-/Währungs- oder Konten-/Instrumentreihen aus der Buchungsquelle neu."""
         # Ältere Schemastände (Migrationen vor 0049) kennen noch keine Buchungsarten je Geldposition.
         has_cash_types = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_cash_types'").fetchone() is not None
         booked_column = SQLiteStore._depot_booked_column(connection)
+        shown_earlier: dict[str, dict] = {}
         for account_id, asset_key, currency, instrument_id in touched:
             opening_rows = connection.execute("SELECT o.effective_date,p.amount_decimal,p.quantity_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY o.effective_date", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
             rows = connection.execute("SELECT p.effective_date,p.amount_decimal,p.quantity_decimal," + booked_column + ",e.completeness,e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id LEFT JOIN opening_entries o ON o.event_id=e.event_id WHERE p.account_id=? AND o.event_id IS NULL AND ((? IS NOT NULL AND p.currency=?) OR (? IS NOT NULL AND p.instrument_id=?)) ORDER BY p.effective_date,p.position_id", (account_id, currency, currency, instrument_id, instrument_id)).fetchall()
-            resets = connection.execute("SELECT effective_date,residual_quantity FROM corporate_action_resets WHERE account_id=? AND instrument_id=? ORDER BY effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
+            resets = connection.execute(
+                "SELECT r.effective_date,r.residual_quantity,r.event_id,e.kind FROM corporate_action_resets r JOIN events e ON e.event_id=r.event_id "
+                "WHERE r.account_id=? AND r.instrument_id=? ORDER BY r.effective_date", (account_id, instrument_id)).fetchall() if instrument_id else ()
+            spin_offs = {row["event_id"] for row in resets if row["kind"] == "capital_spin_off"}
+            if spin_offs:
+                # Abspaltung: Die Quellposition nennt die beteiligten Stücke; sie bleiben im Bestand.
+                rows = [row for row in rows if row["event_id"] not in spin_offs or not (row["quantity_decimal"] or "").startswith("-")]
+            if instrument_id:
+                if account_id not in shown_earlier:
+                    shown_earlier[account_id] = SQLiteStore._outflows_shown_earlier(connection, account_id)
+                rows = [row for row in rows if row["event_id"] not in shown_earlier[account_id]]
             late_booked = SQLiteStore._late_booked_rows(rows) if instrument_id else ()
             unknown_purchase_days = {row["effective_date"] for row in connection.execute(
                 "SELECT effective_date FROM (" + _UNKNOWN_QUANTITY_PURCHASE_SQL.format(where="") + ") "
@@ -8849,7 +8909,15 @@ class SQLiteStore:
                     "WHERE s.depot_account_id=? AND p.instrument_id=? GROUP BY s.report_id,s.as_of ORDER BY s.as_of,s.report_id",
                 (account_id, instrument_id),
             ).fetchall() if instrument_id else ()
+            # V10-182/V10-473: vollständige Reports nach dem ersten Nachweis, die das Wertpapier nicht (mehr) nennen.
+            closing_reports = {row["as_of"]: row["only_exports"] for row in connection.execute(
+                "SELECT s.as_of,MIN(" + _EXPORT_REPORT_SQL.format(alias="s") + ") only_exports FROM depot_report_snapshots s "
+                "WHERE s.depot_account_id=? AND s.complete=1 AND s.as_of>? GROUP BY s.as_of",
+                (account_id, reports[0]["as_of"]))} if reports else {}
+            for row in reports:
+                closing_reports.pop(row["as_of"], None)
             dates = sorted({row["effective_date"] for row in (*opening_rows, *rows)} | {row["effective_date"] for row in resets}
+                           | set(closing_reports)
                            | {row["as_of"] for row in reports} | unknown_purchase_days)
             by_date = {}
             for row in opening_rows:
@@ -8871,7 +8939,13 @@ class SQLiteStore:
                      or SQLiteStore._bookings_match_first_report(rows, reports, opening_rows, resets, unknown_purchase_days))
             complete = True
             has_prior_report = False
+            empty_day = {"openings": [], "positions": [], "reports": []}
             for day in dates:
+                if day not in by_date:
+                    # Nur ein Report ohne dieses Wertpapier: ohne offenen Bestand ändert er nichts.
+                    if not has_prior_report or (known and complete and compare_decimal_text(running, "0") == 0):
+                        continue
+                    by_date[day] = empty_day
                 opening_rows_for_day = by_date[day]["openings"]
                 positions_for_day = by_date[day]["positions"]
                 if opening_rows_for_day:
@@ -8879,10 +8953,11 @@ class SQLiteStore:
                     running = "0"
                     complete = True
                 reset = by_date[day].get("reset")
-                if reset is not None:
+                if reset is not None and not (known and complete):
+                    # Bestand vorher unbekannt: Die Kapitalmaßnahme belegt ihn; ihre Menge enthält die Bewegungen des Tages.
+                    # Ist er bekannt, zählen die Stücke der Maßnahme wie jede andere Bewegung (V10-473).
                     known, running, complete = True, reset, True
-                    reset_event_ids = {row[0] for row in connection.execute("SELECT event_id FROM corporate_action_resets WHERE account_id=? AND instrument_id=? AND effective_date=?", (account_id,instrument_id,day))}
-                    positions_for_day = [row for row in positions_for_day if row["event_id"] not in reset_event_ids]
+                    positions_for_day = []
                 day_rows = (*opening_rows_for_day, *positions_for_day)
                 day_values = [row["amount_decimal"] if currency else row["quantity_decimal"] for row in day_rows
                               if (row["amount_decimal"] if currency else row["quantity_decimal"]) is not None]
@@ -8946,6 +9021,12 @@ class SQLiteStore:
                     else:
                         running, known, complete = "0", False, False
                         has_prior_report = False
+                elif day in closing_reports and has_prior_report:
+                    # Ein Export vom Tag eines Neukaufs kann vor der Buchung gezogen sein: dann gilt die Buchung.
+                    bought_today = before_day is not None and compare_decimal_text(before_day, "0") == 0
+                    if not (closing_reports[day] and bought_today):
+                        running = sum_decimal_text(["0", *SQLiteStore._late_booked_values(late_booked, day)])
+                        known = complete = True
                 value = running if known else None
                 status = ("complete" if complete else "incomplete") if known else "unknown"
                 connection.execute("INSERT INTO balance_index(account_id,asset_key,currency,instrument_id,as_of,value_decimal,value_rational,completeness,data_revision) VALUES (?,?,?,?,?,?,NULL,?,?)", (account_id, asset_key, currency, instrument_id, day, value, status, revision))
@@ -10727,6 +10808,23 @@ class SQLiteStore:
                     "AND r.as_of>=date(COALESCE(p.price_date,s.as_of), '-7 days'))"):
                 if len(currency) == 3 and currency.isalpha() and currency.isupper():
                     result.setdefault(currency, set()).add(date.fromisoformat(day))
+            # V10-473: Die Monatsrendite rechnet den fortgeschriebenen Belegkurs an jedem Monatsende um.
+            stored: dict[str, list[date]] = {}
+            for currency, day in connection.execute("SELECT quote_currency,as_of FROM exchange_rates WHERE base_currency='EUR'"):
+                stored.setdefault(currency, []).append(date.fromisoformat(day))
+            for currency, first, last in connection.execute(
+                    "SELECT p.price_currency,MIN(s.as_of),MAX(s.as_of) FROM depot_report_snapshots s JOIN depot_report_positions p "
+                    "ON p.report_id=s.report_id WHERE p.price_currency IS NOT NULL AND p.price_currency<>'EUR' "
+                    "GROUP BY s.depot_account_id,p.instrument_id,p.price_currency").fetchall():
+                if not (len(currency) == 3 and currency.isalpha() and currency.isupper()):
+                    continue
+                day = date.fromisoformat(first).replace(day=1)
+                while day <= date.fromisoformat(last):
+                    day = (day + timedelta(days=32)).replace(day=1)
+                    month_end = day - timedelta(days=1)
+                    if month_end < date.today() and not any(
+                            0 <= (month_end - known).days <= 7 for known in stored.get(currency, ())):
+                        result.setdefault(currency, set()).add(month_end)
             return result
         finally:
             connection.close()
@@ -10764,6 +10862,14 @@ class SQLiteStore:
             return DepotValuation(currency=currency, market_value=market, purchase_value=purchase, gain_loss=gain,
                                   return_ratio=gain / purchase if gain is not None and purchase.numerator else None)
         return DepotValuation()
+
+    @staticmethod
+    def _index_ended_by_report(connection, account_id: str, instrument_id: str, day: date) -> bool:
+        """V10-473: Hat der vollständige Report dieses Tages einen offenen Bestand beendet (Position nicht mehr genannt)?"""
+        previous = connection.execute(
+            "SELECT value_decimal FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<? ORDER BY as_of DESC LIMIT 1",
+            (account_id, f"INSTRUMENT:{instrument_id}", day.isoformat())).fetchone()
+        return previous is not None and (previous[0] is None or compare_decimal_text(previous[0], "0") != 0)
 
     @staticmethod
     def _fifo_entry_price(cost_basis, cost_currency, cost_status, quantity):
@@ -10807,6 +10913,8 @@ class SQLiteStore:
             return None, None, "unknown", None, None
         ids = tuple(row["lot_id"] for row in rows)
         marks = ",".join("?" for _ in ids)
+        from portman_v10.infrastructure.realized_gains import costs_before_spin_off, sale_consumption
+        earlier_costs = costs_before_spin_off(connection, instrument_id)
         # V10-437: Ein Anfangsbestand ersetzt frühere Posten; ab seinem Tag zählen nur noch spätere Zu- und Abgänge.
         restart = max((day for day in opening_days(connection, account_id, instrument_id) if day <= as_of.isoformat()), default="")
         transfer_rows = connection.execute(
@@ -10830,6 +10938,10 @@ class SQLiteStore:
                 transfers[item["lot_id"]] = transfers.get(item["lot_id"], RationalAmount(0)) + quantity
         consumed = {item["lot_id"]: RationalAmount.from_decimal(item["quantity"])
                     for item in consumption_rows if item["account_id"] == account_id}
+        # V10-473: Die gespeicherte Zuordnung folgt der Importreihenfolge. Maßgeblich ist FIFO nach Verkaufstag.
+        replayed = sale_consumption(connection, account_id, instrument_id, as_of, bool(late_filter))
+        if replayed is not None:
+            consumed = replayed
         action_consumptions = connection.execute(
             "SELECT s.lot_id,portman_sum_decimal(s.allocation_quantity) AS quantity "
             "FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
@@ -10871,6 +10983,7 @@ class SQLiteStore:
             covered_quantity += remaining
             original_quantity = RationalAmount.from_decimal(row["original_quantity_decimal"])
             fraction = remaining / original_quantity
+            row = earlier_costs(row, as_of)
             lot_cost, lot_fee = SQLiteStore._lot_cost(row), SQLiteStore._lot_fee(row)
             lot_currency = SQLiteStore._lot_cost_currency(row)
             if lot_cost is None or not lot_currency:
@@ -12001,7 +12114,10 @@ class SQLiteStore:
                 closing = latest_complete.get(account_id)
                 if closing is not None and closing[0] > report_day:
                     # V10-182: im neueren vollständigen Report nicht mehr enthalten → laut Bank 0 Stück, 0 Wert.
-                    if current_index is not None and current_index.numerator == 0:
+                    if current_index is not None and current_index.numerator == 0 and not (
+                            current_row["as_of"] == closing[0].isoformat()
+                            and self._index_ended_by_report(connection, account_id, instrument_id, closing[0])):
+                        # Hat dieser Report offenen Bestand beendet, bleibt die Abweichung bis zum nächsten Report sichtbar.
                         continue
                     closed_day, closed_document = closing
                     zero = ExactValue("0")
@@ -12485,6 +12601,7 @@ class SQLiteStore:
                                        and self._backfill_complement_quantity_dates(connection))
             if ("0021_depot_report_index.sql" in applied_now
                     or "0055_depot_report_reconciliation_per_instrument.sql" in applied_now
+                    or "0078_stock_and_return_findings.sql" in applied_now
                     or repaired_quantity_dates):
                 # 0055: erwarteter Bestand je Report und Wertpapier wird beim Neuaufbau neu geschrieben.
                 revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
@@ -14133,6 +14250,15 @@ class SQLiteStore:
                 raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Mengen-Eröffnung benötigt ein Bestandskonto")
             if not money and connection.execute("SELECT 1 FROM instruments WHERE instrument_id = ?", (value.instrument_id,)).fetchone() is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Eröffnungsinstrument nicht gefunden")
+            if lot_id is not None:
+                from portman_v10.infrastructure.security_deliveries import opening_conflict
+                if opening_conflict(connection, value.account_id, value.instrument_id, value.effective_date.isoformat(),
+                                    value.acquired_on.isoformat() if value.acquired_on else value.effective_date.isoformat(), lot_id):
+                    # V10-473: dieselbe Sperre wie bei der Einlieferung (V10-214).
+                    raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT,
+                                           "Ab diesem Tag wurden aus dem Depot bereits Tranchen dieses Wertpapiers verkauft oder ausgeliefert, "
+                                           "die der Eröffnungsbestand ersetzt oder die nach ihm an der Reihe wären. "
+                                           "Bitte die späteren Vorgänge zurücknehmen, die Eröffnung erfassen und sie danach erneut buchen")
             event = EventInput(event_id, "opening_balance", value.effective_date, "complete", value.note)
             position = PositionInput(position_id, value.account_id, value.effective_date, currency=value.currency, amount=value.amount, instrument_id=value.instrument_id, quantity=value.quantity)
             connection.execute("INSERT INTO events(event_id, kind, booking_date, original_text, completeness, revision) VALUES (?, ?, ?, ?, ?, 1)", (event.event_id, event.kind, event.booking_date.isoformat(), event.original_text, event.completeness))
@@ -14349,6 +14475,7 @@ class SQLiteStore:
                 [RationalAmount.from_decimal(value.destination_quantity.text) * RationalAmount.from_decimal(quantity)
                  / RationalAmount.from_decimal(value.source_quantity.text) for _lot, quantity in remaining])
             for index, (lot, quantity) in enumerate(remaining):
+                lot_updates = None
                 original_quantity = RationalAmount.from_decimal(lot["original_quantity_decimal"])
                 lot_cost, lot_fee = self._lot_cost(lot), self._lot_fee(lot)
                 remaining_cost = (lot_cost * (RationalAmount.from_decimal(quantity) / original_quantity)
@@ -14382,9 +14509,7 @@ class SQLiteStore:
                             normalized_fee = residual_fee * (original_quantity / RationalAmount.from_decimal(quantity))
                             updates.append("fee_decimal=?")
                             parameters.append(self._rational_decimal_text(normalized_fee))
-                        if updates:
-                            connection.execute(f"UPDATE acquisition_lots SET {','.join(updates)} WHERE lot_id=?",
-                                               (*parameters, lot["lot_id"]))
+                        lot_updates = (updates, parameters)
                 target_quantity_text = target_quantity_texts[index]
                 # Prüfbefund B12: nicht endlich darstellbare Anteile exakt als Bruch (wie beim Teilübertrag, Migration 0052).
                 target_cost_text, target_cost_rational = self._exact_storage(transferred_cost)
@@ -14410,6 +14535,10 @@ class SQLiteStore:
                                     transferred_cost.to_storage_text() if transferred_cost is not None else None,
                                     residual_cost.to_storage_text() if residual_cost is not None else None,
                                     lot["original_cost_decimal"],lot["cost_currency"],lot["fee_decimal"],lot["fee_currency"]))
+                if lot_updates and lot_updates[0]:
+                    # Nach dem Nachweis der Maßnahme: Nur eine Abspaltung darf Kosten einer teilverkauften Tranche ändern (0078).
+                    connection.execute(f"UPDATE acquisition_lots SET {','.join(lot_updates[0])} WHERE lot_id=?",
+                                       (*lot_updates[1], lot["lot_id"]))
             connection.execute("INSERT INTO corporate_action_resets(event_id,account_id,instrument_id,effective_date,residual_quantity) VALUES(?,?,?,?,?)",
                                (event.event_id,value.source_account_id,value.source_instrument_id,value.effective_date.isoformat(),
                                 "0" if value.kind in {"exchange","merger"} else value.source_quantity.text if value.kind == "spin_off" else value.destination_quantity.text))
@@ -14703,6 +14832,7 @@ class SQLiteStore:
             if row["lot_id"] and any(connection.execute(sql, (row["lot_id"],)).fetchone() for sql in (
                 "SELECT 1 FROM lot_allocations WHERE lot_id=? LIMIT 1",
                 "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? LIMIT 1",
+                "SELECT 1 FROM lot_quantity_consumptions WHERE lot_id=? LIMIT 1",
                 "SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? LIMIT 1")):
                 raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, "Eröffnungsbestand wird bereits in einer FIFO- oder Kapitalmaßnahme verwendet")
             before = {key: row[key] for key in ("account_id", "effective_date", "currency", "amount_decimal", "instrument_id", "quantity_decimal", "acquired_on", "original_cost_decimal", "cost_currency", "note", "source_kind", "history_scope")}
