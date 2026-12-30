@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from depot_securities import without_price
 from portfolio_config import config_section
 
 
@@ -138,7 +139,7 @@ def main() -> None:
         try:
             symbol = SYMBOL_OVERRIDES.get(isin)
             exchange = "GER" if symbol else None
-            if not symbol:
+            if not symbol and not without_price(isin):
                 symbol, exchange = _search_symbol(
                     isin, security.get("Ticker") or "", name
                 )

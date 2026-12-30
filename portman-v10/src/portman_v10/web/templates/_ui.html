@@ -50,7 +50,7 @@
 {% macro _money(value, missing="–") -%}
 {% if value %}<span class="amount-value{% if value.tone %} amount-{{ value.tone }}{% endif %}"{% if value.title %} title="{{ value.title }}"{% endif %}>{{ value.text }}</span>{% if value.currency %} {{ value.currency }}{% endif %}{% else %}<span class="unknown" title="nicht belegt">{{ missing }}</span>{% endif %}
 {%- endmacro %}
-{% set _valuation_sources = {"report": "Report", "trade": "Abrechnung", "api": "Kurs-API"} %}
+{% set _valuation_sources = {"report": "Report", "report_value": "Bankwert ÷ Stück", "trade": "Abrechnung", "api": "Kurs-API"} %}
 {% macro depot_view(data, as_of, table_id="depot-view", heading="Depotansicht laut Finanzreport", note=True) -%}
 {% if data and data.rows %}
   <details class="table-fold" id="{{ table_id }}-fold"><summary>{% if heading %}<h3 id="{{ table_id }}-heading">{{ heading }} <small>({{ data.rows|length }})</small></h3>{% else %}<span class="table-fold-title">Positionen laut Report <small>({{ data.rows|length }})</small></span>{% endif %}</summary>

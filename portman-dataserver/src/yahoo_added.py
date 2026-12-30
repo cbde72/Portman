@@ -71,7 +71,7 @@ def add_one(isin: str, today: date | None = None, find_entry=None) -> str:
     today = today or date.today()
     if isin in _known():
         return "known"
-    if isin in set(config_section("auto_add_exclude", [])):
+    if depot_securities.without_price(isin) or isin in set(config_section("auto_add_exclude", [])):
         return "excluded"
     entry = (find_entry or find)(isin, "", "", today)
     _save(isin, "", entry, today)
@@ -116,7 +116,7 @@ def run(today: date | None = None, find_entry=find) -> dict[str, int]:
     wanted.update({row["isin"]: {"name": row.get("name") or "", "ticker": row.get("ticker") or ""}
                    for row in depot_securities.load(DATA_DIR) if depot_securities.valid_isin(row.get("isin"))})
     oldest = (today - timedelta(days=RETRY_DAYS)).isoformat()
-    due = [isin for isin in sorted(wanted) if isin not in known and isin not in excluded and str((state.get(isin) or {}).get("checked_on") or "") <= oldest]
+    due = [isin for isin in sorted(wanted) if isin not in known and isin not in excluded and not depot_securities.without_price(isin) and str((state.get(isin) or {}).get("checked_on") or "") <= oldest]
     added = failed = 0
     for isin in due[:MAX_PER_RUN]:
         try:

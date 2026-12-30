@@ -136,6 +136,8 @@ Zurückspielen (als `root`, im Ordner mit `compose.yaml`):
 
 Fragt Portman nach einer unbekannten ISIN oder steht sie in einem übermittelten Depotstand, sucht der Kursserver sie alle zwei Stunden bei Yahoo und nimmt sie mit ihrer Kurshistorie auf, höchstens zehn je Lauf. Ohne Treffer versucht er es nach 30 Tagen erneut. ISINs, die nie aufgenommen werden sollen, stehen in `portfolio_config.json` als Liste unter `auto_add_exclude`.
 
+Für wikifolio-Zertifikate von Lang & Schwarz (ISIN beginnt mit `DE000LS9`) holt und liefert der Kursserver keine Kurse: Die Anbieter kennen sie nicht und nennen stattdessen die Aktie des Emittenten. Weitere Papiere mit falscher Zuordnung lassen sich unter `price_exclude` eintragen; bereits gespeicherte Kurse werden dann nicht mehr ausgegeben.
+
 Positionslisten von ETFs holt der Kursserver direkt bei iShares, Amundi, Invesco, DWS und SPDR, sonst bei Rebalix. Erneuert werden alle bereits geladenen und angefragten Fonds, auch wenn `portfolio_config.json` fehlt. Swap-ETFs, zu denen der Anbieter nur den Sicherheitenkorb zeigt, bleiben ohne Liste.
 
 ## Start und Zugriff

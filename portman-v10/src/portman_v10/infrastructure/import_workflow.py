@@ -1168,7 +1168,8 @@ class ImportWorkflow(OnlineServiceMixin):
                     instruments.setdefault(symbol, item.name)
                 else:
                     skipped.append({"instrument": item.name, "provider": provider, "updated": 0,
-                                    "error": "Übersprungen: keine ISIN vorhanden."})
+                                    "error": ("Übersprungen: keine Kursreihe für dieses Zertifikat." if item.isin
+                                              else "Übersprungen: keine ISIN vorhanden.")})
             cursor = page.next_cursor
             if cursor is None:
                 break

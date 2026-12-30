@@ -354,13 +354,17 @@ def load_yahoo_indices() -> tuple[dict[str, Any], dict[str, Any]]:
         return catalog, _YAHOO_INDEX_CACHE
 
 
+def _by_isin(data: dict[str, Any]) -> dict[str, Any]:
+    """Wertpapiere einer Anbieterdatei; Papiere, die dort nur falsch zugeordnet sein können, entfallen."""
+    return {item["isin"]: item for item in data.get("securities", []) if not depot_securities.without_price(item["isin"])}
+
+
 def load_yahoo_data() -> dict[str, Any]:
     if not DATA_FILE.is_file():
         raise FileNotFoundError(
             f"Kursdatei fehlt: {DATA_FILE}. Zuerst python src/yahoo_initial_fetch.py ausführen."
         )
-    data = _load_market_json(DATA_FILE)
-    return {item["isin"]: item for item in data.get("securities", [])}
+    return _by_isin(_load_market_json(DATA_FILE))
 
 
 def load_yahoo_bitcoin_data() -> dict[str, Any]:
@@ -373,15 +377,13 @@ def load_yahoo_bitcoin_data() -> dict[str, Any]:
 def load_alpha_data() -> dict[str, Any]:
     if not ALPHA_VANTAGE_FILE.is_file():
         return {}
-    data = _load_market_json(ALPHA_VANTAGE_FILE)
-    return {item["isin"]: item for item in data.get("securities", [])}
+    return _by_isin(_load_market_json(ALPHA_VANTAGE_FILE))
 
 
 def load_eodhd_data() -> dict[str, Any]:
     if not EODHD_FILE.is_file():
         return {}
-    data = _load_market_json(EODHD_FILE)
-    return {item["isin"]: item for item in data.get("securities", [])}
+    return _by_isin(_load_market_json(EODHD_FILE))
 
 
 def load_eodhd_news() -> list[dict[str, Any]]:
@@ -394,8 +396,7 @@ def load_eodhd_news() -> list[dict[str, Any]]:
 def load_provider_data(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
-    data = _load_market_json(path)
-    return {item["isin"]: item for item in data.get("securities", [])}
+    return _by_isin(_load_market_json(path))
 
 
 class DataStore:
@@ -414,7 +415,7 @@ class DataStore:
         self.alpha_vantage = load_alpha_data()
         self.alpha_mtime = self._mtime(ALPHA_VANTAGE_FILE)
         eodhd = _load_market_json(EODHD_FILE) if EODHD_FILE.is_file() else {}
-        self.eodhd = {item["isin"]: item for item in eodhd.get("securities", [])}
+        self.eodhd = _by_isin(eodhd)
         self.eodhd_news = eodhd.get("news", [])
         self.eodhd_mtime = self._mtime(EODHD_FILE)
         self.leeway = load_provider_data(LEEWAY_FILE)
@@ -547,7 +548,7 @@ class DataStore:
             current_mtime = self._mtime(EODHD_FILE)
             if current_mtime != self.eodhd_mtime:
                 eodhd = _load_market_json(EODHD_FILE) if EODHD_FILE.is_file() else {}
-                self.eodhd = {item["isin"]: item for item in eodhd.get("securities", [])}
+                self.eodhd = _by_isin(eodhd)
                 self.eodhd_news = eodhd.get("news", [])
                 self.eodhd_mtime = current_mtime
             current_mtime = self._mtime(LEEWAY_FILE)
@@ -1480,7 +1481,8 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                 rows = [{"isin": item["isin"], "name": item.get("name"), "symbol": item.get("symbol"), "currency": item.get("currency"),
                          "checked_on": item.get("checked_on"), "error": item.get("error"), "figures": item.get("figures") or {},
                          "financials": (item.get("yahoo") or {}).get("financials") or {}}
-                        for item in payload.get("securities", []) if not wanted or item["isin"].upper() == wanted]
+                        for item in payload.get("securities", [])
+                        if (not wanted or item["isin"].upper() == wanted) and not depot_securities.without_price(item["isin"])]
                 self._json(200, {"fetched_at_utc": payload.get("fetched_at_utc"), "count": len(rows), "data": rows})
                 return
 
@@ -1503,7 +1505,7 @@ def make_handler(store: DataStore) -> type[BaseHTTPRequestHandler]:
                         continue
                     target = rows_by_isin.setdefault(sec_isin, {"isin": sec_isin, "name": sec_item.get("name"), "symbol": sec_item.get("symbol"), "providers": {}})
                     target.setdefault("providers", {})["sec_edgar"] = sec_item
-                rows = list(rows_by_isin.values())
+                rows = [item for isin, item in rows_by_isin.items() if not depot_securities.without_price(isin)]
                 if isin_filter:
                     rows = [item for item in rows if str(item.get("isin", "")).upper() == isin_filter]
                 self._json(200, {"provider": payload.get("provider", "Fundamentaldaten"), "fetched_at_utc": payload.get("fetched_at_utc"), "provider_status": payload.get("provider_status", {}), "count": len(rows), "data": rows})

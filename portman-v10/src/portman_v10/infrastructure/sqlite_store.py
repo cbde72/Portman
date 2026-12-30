@@ -10838,6 +10838,30 @@ class SQLiteStore:
             connection.close()
 
     @staticmethod
+    def _report_value_price(connection, item: DepotHolding) -> tuple[RationalAmount, str] | None:
+        """V10-477: Kurs aus dem jüngsten Bankbestand, der nur Stückzahl und Kurswert in EUR nennt (z. B. Onlineabruf):
+        Kurswert ÷ Stückzahl. Nur wenn keine Zeile des Papiers in diesem Bestand einen eigenen Kurs trägt."""
+        rows = connection.execute(
+            "SELECT p.price_decimal,p.quantity_decimal,p.market_value_decimal,p.market_value_currency,s.as_of FROM depot_report_positions p "
+            "JOIN depot_report_snapshots s ON s.report_id=p.report_id WHERE p.instrument_id=? AND p.report_id=("
+            "SELECT s2.report_id FROM depot_report_snapshots s2 JOIN depot_report_positions p2 ON p2.report_id=s2.report_id "
+            "WHERE s2.depot_account_id=? AND p2.instrument_id=? AND s2.as_of<=? ORDER BY s2.as_of DESC,"
+            + _EXPORT_REPORT_SQL.format(alias="s2") + ",s2.report_id DESC LIMIT 1)",
+            (item.instrument_id, item.account_id, item.instrument_id, item.as_of.isoformat())).fetchall()
+        if not rows or any(row["price_decimal"] is not None or row["market_value_decimal"] is None
+                           or row["market_value_currency"] != "EUR" for row in rows):
+            return None
+        quantity = RationalAmount.from_decimal(sum_decimal_text([row["quantity_decimal"] for row in rows]))
+        value = RationalAmount.from_decimal(sum_decimal_text([row["market_value_decimal"] for row in rows]))
+        return (value / quantity, rows[0]["as_of"]) if quantity.numerator > 0 and value.numerator > 0 else None
+
+    @staticmethod
+    def _replaces_bank_value(day: date, valuation: DepotValuation | None) -> bool:
+        """Ein abgerufener Kurs, höchstens sieben Tage älter, geht dem nur errechneten Kurs aus dem Bankbestand vor."""
+        return (valuation is not None and valuation.source == "report_value" and valuation.price_date is not None
+                and (valuation.price_date - day).days <= 7)
+
+    @staticmethod
     def _current_valuation(connection, item: DepotHolding, splits) -> DepotValuation:
         """Belegkurse bis zum Stichtag vergleichen. Auch ein älterer Report mit Kurs bleibt als Quelle verfügbar."""
         report = connection.execute(
@@ -10850,6 +10874,11 @@ class SQLiteStore:
             "ORDER BY day DESC,s.as_of DESC," + _EXPORT_REPORT_SQL.format(alias="s") + ",s.report_id DESC LIMIT 1",
             (item.account_id, item.instrument_id, item.as_of.isoformat(), item.as_of.isoformat())).fetchone()
         trade = SQLiteStore._last_known_trade_price(connection, item.account_id, item.instrument_id, item.as_of)
+        derived = SQLiteStore._report_value_price(connection, item)
+        if derived is not None and (report is None or derived[1] > report["day"]) and (trade is None or derived[1] > trade[2].isoformat()):
+            day = date.fromisoformat(derived[1])
+            price = splits.adjust(item.instrument_id, derived[0], day, item.as_of)
+            return DepotValuation(price, "EUR", day, "report_value", price, "EUR") if price is not None else DepotValuation()
         if trade is not None and (report is None or trade[2].isoformat() > report["day"]):
             price, currency, day, _ = trade
             price = splits.adjust(item.instrument_id, price, day, item.as_of)
@@ -11985,7 +12014,8 @@ class SQLiteStore:
                 value for value in (item.price_date, item.report_as_of, item.last_trade_price_date) if value]
             quantity = item.current_quantity
             live = row["source"] == "kurs-api:yahoo-live"
-            if (not known_days or day > max(known_days) or (live and day == max(known_days))) and quantity is not None and quantity.numerator >= 0:
+            if (not known_days or day > max(known_days) or (live and day == max(known_days))
+                    or SQLiteStore._replaces_bank_value(day, item.valuation)) and quantity is not None and quantity.numerator >= 0:
                 rate = RationalAmount(1) if row["currency"] == "EUR" else euro_rate(row["currency"], row["as_of"])
                 if rate is not None and rate.numerator > 0:
                     value = quantity * price / rate
@@ -12308,6 +12338,7 @@ class SQLiteStore:
                     item.api_value_currency or item.api_price_currency))
                     if item.api_price is not None and item.api_price.numerator >= 0 and item.api_price_date is not None
                     and (item.valuation.price_date is None or item.api_price_date > item.valuation.price_date
+                         or self._replaces_bank_value(item.api_price_date, item.valuation)
                          or (item.api_price_source == "kurs-api:yahoo-live" and item.api_market_value is not None
                              and item.api_price_date == item.valuation.price_date))
                     else item for item in items]
