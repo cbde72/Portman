@@ -1973,7 +1973,7 @@ class ImportWorkflow(OnlineServiceMixin):
         return getattr(metadata, "version", None) if metadata else None
 
     def start_reparse(self, document_ids=None):
-        """Ausgewählte gespeicherte Belege ergänzend nachauswerten; ohne Auswahl startet kein Gesamtlauf."""
+        """Gespeicherte Belege ergänzend nachauswerten: die ausgewählten, ohne Angabe alle übernommenen (V10-487)."""
         available = self.store.reparse_documents()
         selected = tuple(dict.fromkeys(document_ids)) if document_ids is not None else tuple(document_id for _, document_id in available)
         if not selected:

@@ -69,13 +69,27 @@
     {% endif %}
   {% elif view == "imports" and tab == "reparse" %}
     {% if reparse and reparse.available %}
-    <details class="classic-disclosure" id="reparse-box" open><summary id="reparse-heading">Belege gezielt nachauswerten</summary>
-      <p>Gespeicherte Belege werden erneut durch den aktuellen Parser geprüft. Die Prüfung erstellt eine normale Importvorschau; fehlende oder abweichende Angaben werden erst nach deiner Prüfung und Übernahme gespeichert.</p>
-      {% if reparse.run %}
-      <div id="reparse-latest-run"><strong>Letzter Lauf:</strong> {{ reparse.run.started }} · {{ reparse.run.status }} ({{ reparse.run.processed }}/{{ reparse.run.total }}){% if reparse.run.finished %} · beendet {{ reparse.run.finished }}{% endif %}{% if reparse.run.message %} · {{ reparse.run.message }}{% endif %}
-        {% if reparse.run.counts %}<ul>{% for line in reparse.run.counts %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+    {% set run = reparse.run %}
+    <details class="classic-disclosure" id="reparse-all" open><summary>Alle Belege nachauswerten</summary>
+      <p>Liest alle übernommenen Belege mit dem aktuellen Parser und ergänzt fehlende Angaben. Vorhandene Werte bleiben unverändert. Der Lauf arbeitet im Hintergrund und dauert bei mehreren tausend Belegen eine halbe Stunde oder länger. Portman reagiert währenddessen langsamer; bitte nicht neu starten.</p>
+      <form method="post" action="{{ url_for('start_reparse_all_route') }}" id="reparse-all-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <button type="submit"{% if run and run.running %} disabled{% endif %}>{{ "Nachauswertung läuft …" if run and run.running else "Alle Belege nachauswerten" }}</button>
+      </form>
+      {% if run %}
+      <div id="reparse-latest-run"><p role="status"><strong>{{ "Aktueller Lauf" if run.running else "Letzter Lauf" }}:</strong> {{ run.started }} · {{ run.status }} · {{ run.processed }} von {{ run.total }} Belegen{% if run.running %} ({{ run.percent }} %){% endif %}{% if run.finished %} · beendet {{ run.finished }}{% endif %}{% if run.message %} · {{ run.message }}{% endif %}</p>
+        {% if run.running %}<progress id="reparse-progress" max="{{ run.total }}" value="{{ run.processed }}">{{ run.percent }} %</progress>
+        {% elif run.counts %}<ul>{% for line in run.counts %}<li>{{ line }}</li>{% endfor %}</ul>
+        {% else %}<p>Keine Ergänzung nötig.</p>{% endif %}
+        {% if run.changed and not run.running %}<details class="classic-disclosure" id="reparse-changed"><summary>Belege mit Ergänzung oder Hinweis ({{ run.changed|length }})</summary><ul>{% for line in run.changed %}<li>{{ line }}</li>{% endfor %}</ul></details>{% endif %}
       </div>
       {% endif %}
+      {% if run and run.running %}<p><a href="{{ url_for('imports_page', view='imports', tab='reparse') }}">Stand aktualisieren</a></p>
+      <script nonce="{{ csp_nonce() }}">setTimeout(() => location.reload(), 5000);</script>{% endif %}
+    </details>
+    {% if not (run and run.running) %}
+    <details class="classic-disclosure" id="reparse-box"{% if reparse_filtered %} open{% endif %}><summary id="reparse-heading">Einzelne Belege in eine Vorschau laden</summary>
+      <p>Gespeicherte Belege werden erneut durch den aktuellen Parser geprüft. Die Prüfung erstellt eine normale Importvorschau; fehlende oder abweichende Angaben werden erst nach deiner Prüfung und Übernahme gespeichert.</p>
       <form method="get" action="{{ url_for('imports_page') }}" class="toolbar import-search" id="reparse-search">
         <input type="hidden" name="view" value="imports"><input type="hidden" name="tab" value="reparse">
         <label>Belegsuche <input type="search" name="q" value="{{ query }}" placeholder="Dateiname"></label>
@@ -132,8 +146,8 @@
           <button type="submit" class="secondary"{% if reparse.run and reparse.run.running %} disabled{% endif %}>Abgelehnte Belege erneut einlesen</button>
         </form>
       {% endif %}
-      {% if reparse.run and reparse.run.running %}<p><a href="{{ url_for('imports_page', view='imports', tab='reparse', q=query, document_status=document_status) }}">Stand aktualisieren</a></p>{% endif %}
     </details>
+    {% endif %}
     {% endif %}
   {% elif view == "imports" and tab == "pending" %}
     {% if rows %}

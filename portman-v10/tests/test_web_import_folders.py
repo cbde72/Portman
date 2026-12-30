@@ -211,6 +211,37 @@ class ImportFolderTests(unittest.TestCase):
         html = unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
         self.assertIn("Wiederverarbeitung nicht gestartet", html)
 
+    def test_all_documents_are_reparsed_with_one_button(self):
+        """V10-487: ein Knopf für alle übernommenen Belege; Fortschritt, Ergebnis und Sperre während des Laufs."""
+        def page():
+            return unescape(self.client.get("/imports?view=imports&tab=reparse", base_url=BASE_URL).get_data(as_text=True))
+
+        def start(**data):
+            return self.client.post("/imports/reparse-all", base_url=BASE_URL, headers=HEADERS, data=data)
+
+        self.assertEqual(start().status_code, 403, "Formularschutz")
+        self.assertEqual(start(_csrf_token=self.token).status_code, 303)
+        self.assertIn("Nachauswertung nicht gestartet", page(), "ohne übernommene Belege")
+        self._import({self._document(9, "9,00"): "Import/Finanzreports", self._document(8, "8,00"): "Import"}, commit=True)
+        before = self.store.list_events() if hasattr(self.store, "list_events") else None
+        self.assertEqual(start(_csrf_token=self.token).status_code, 303)
+        run = self.workflow.wait_reparse(60)
+        self.assertEqual((run.status, run.processed, run.document_count), ("completed", 2, 2))
+        html = page()
+        self.assertIn("2 von 2 Belegen", html)
+        self.assertNotIn(": keine Ergänzung nötig", html, "unveränderte Belege füllen die Seite nicht")
+        self.assertIn('id="reparse-box"', html)
+        if before is not None:
+            self.assertEqual(self.store.list_events(), before)
+        self.store.create_reparse_run("offen", "1", 10)
+        self.store.update_reparse_run("offen", 5, {})
+        html = page()
+        self.assertIn("5 von 10 Belegen (50 %)", html)
+        self.assertIn("Nachauswertung läuft …", html)
+        self.assertNotIn('id="reparse-box"', html)
+        start(_csrf_token=self.token)
+        self.assertIn("läuft bereits", page())
+
     def test_delete_blocked_by_remaining_bookings_offers_rollback_of_the_rest(self):
         job = self._import({self._document(9, "9,00"): "Import/Finanzreports"}, commit=True)
         connection = self.store.connect()

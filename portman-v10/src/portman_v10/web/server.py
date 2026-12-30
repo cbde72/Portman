@@ -2892,14 +2892,19 @@ def create_app(
         getter = getattr(workflow, "get_latest_reparse", None)
         run = getter() if getter else None
         lister = getattr(workflow, "list_reparse_documents", None)
-        documents = tuple(lister()) if lister else ()
+        # V10-487: Während eines Laufs zeigt die Seite nur den Fortschritt; die Beleglisten kosten je Aufbau Zeit.
+        running = run is not None and run.status == "running"
+        documents = tuple(lister()) if lister and not running else ()
         if run is None:
             return {"available": getter is not None, "run": None, "unsupported": unsupported_count(), "documents": documents}
         return {"available": True, "run": {
             "status": REPARSE_STATUS.get(run.status, run.status), "running": run.status == "running",
             "started": run.started_at.replace("T", " ")[:16], "finished": (run.finished_at or "").replace("T", " ")[:16],
             "processed": run.processed, "total": run.document_count, "parser": run.parser_version or "unbekannt",
-            "counts": tuple(f"{key}: {value}" for key, value in run.counts if value), "message": run.message},
+            "counts": tuple(f"{key}: {value}" for key, value in run.counts if value and not key.startswith("Beleg ")),
+            "changed": tuple(key.removeprefix("Beleg ") for key, value in run.counts
+                             if value and key.startswith("Beleg ") and not key.endswith(": keine Ergänzung nötig")),
+            "percent": run.processed * 100 // run.document_count if run.document_count else 0, "message": run.message},
             "unsupported": unsupported_count(), "documents": documents}
 
     def unsupported_count():
@@ -2926,6 +2931,15 @@ def create_app(
             flash("Keine ausgewählten Belege benötigen eine neue Parserprüfung.")
             return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
         return redirect(url_for("job_page", job_id=job.job_id), code=303)
+
+    @app.post("/imports/reparse-all")
+    def start_reparse_all_route():
+        """V10-487: alle übernommenen Belege im Hintergrund nachauswerten; ergänzt nur fehlende Angaben."""
+        try:
+            workflow.start_reparse()
+        except ApplicationError as error:
+            flash(f"Nachauswertung nicht gestartet: {error.message}")
+        return redirect(url_for("imports_page", view="imports", tab="reparse"), code=303)
 
     @app.post("/imports/reprocess-stored")
     def reprocess_stored_documents_route():
@@ -3015,7 +3029,8 @@ def create_app(
             document_status = request.args.get("document_status", "all")
             context["document_status"] = document_status if document_status in {"all", "eligible", "unsupported"} else "all"
             docs = context["reparse"]["documents"]
-            unsupported_ids = {item.document_id for item in workflow.list_unsupported_documents()} if hasattr(workflow, "list_unsupported_documents") else set()
+            unsupported_ids = ({item.document_id for item in workflow.list_unsupported_documents()}
+                               if docs and hasattr(workflow, "list_unsupported_documents") else set())
             docs = tuple({**item, "status": "unsupported" if item["document_id"] in unsupported_ids else "eligible"} for item in docs)
             if context["document_status"] != "all":
                 docs = tuple(item for item in docs if item["status"] == context["document_status"])
@@ -3023,7 +3038,10 @@ def create_app(
                 needle = context["query"].casefold()
                 docs = tuple(item for item in docs if needle in item["name"].casefold())
             context["reparse"] = {**context["reparse"], "documents": docs}
-            if hasattr(workflow, "list_reprocessing_documents"):
+            running = bool(context["reparse"]["run"] and context["reparse"]["run"]["running"])
+            context["reparse_filtered"] = bool(context["query"]) or any(
+                request.args.get(key, "") not in ("", "all") for key in ("document_status", "parser_bank", "document_type", "parser_version", "document_page"))
+            if hasattr(workflow, "list_reprocessing_documents") and not running:
                 filters = {
                     "query": context["query"], "bank": request.args.get("parser_bank", "").strip(),
                     "document_type": request.args.get("document_type", "").strip(),
