@@ -222,6 +222,18 @@ class PeriodFifo:
                 self._lots.pop(0)
         return basis, proven
 
+    def spin_off(self, value: RationalAmount) -> None:
+        """Abspaltung: Die Stücke bleiben, ``value`` geht als Basis anteilig an das neue Wertpapier über."""
+        if any(lot[1] is None for lot in self._lots):
+            self._known = False
+            return
+        total = sum((lot[1] for lot in self._lots), ZERO)
+        if not ZERO < total:
+            self._known = False
+            return
+        for lot in self._lots:
+            lot[1] = lot[1] * (total - value) / total
+
     def move_in(self, quantity: RationalAmount, basis: RationalAmount, proven: bool) -> None:
         self._lots.append([quantity, basis])
         self._known = self._known and proven

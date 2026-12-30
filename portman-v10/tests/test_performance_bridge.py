@@ -142,6 +142,7 @@ class PerformanceBridgeTest(unittest.TestCase):
                     "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,evidence_ids_json,"
                     "market_value_decimal,market_value_currency,price_decimal,price_currency,price_date) VALUES(?,?,?,?,'[]',?,'EUR',?,'EUR',?)",
                     (report_id, instrument.instrument_id, f"{report_id}-{index}", quantity, market_value, price, day))
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
 
     def _golden(self):
         self.store.record_opening(OpeningBalanceInput("perf-open", self.cash.account_id, date(2026, 1, 10), "EUR", ExactValue("10000")))
@@ -325,6 +326,7 @@ class PerformanceBridgeTest(unittest.TestCase):
                 (self.fund.instrument_id,))
             connection.execute("UPDATE depot_report_positions SET market_value_decimal=NULL WHERE report_id='rep-end' "
                                "AND instrument_id=?", (self.fund.instrument_id,))
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
         bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31))
         end = {(line.account_id, line.instrument_id): line for line in bridge.end_lines}
         self.assertEqual(end[(self.depot.account_id, self.fund.instrument_id)].price, R(140), "Reportkurs Depot 1")
@@ -441,6 +443,7 @@ class PerformanceBridgeTest(unittest.TestCase):
                 "INSERT INTO depot_report_positions(report_id,instrument_id,source_position_id,quantity_decimal,evidence_ids_json,"
                 "market_value_decimal,market_value_currency) VALUES('rep-other',?,'o-0','4','[]','560','EUR')",
                 (self.fund.instrument_id,))
+            SQLiteStore._rebuild_balance_index(connection, connection.execute("SELECT data_revision FROM app_state").fetchone()[0])
         bridge = build_performance_bridge(self.store, date(2026, 1, 31), date(2026, 12, 31))
         notes = {note.code: note for note in bridge.notes}
         self.assertEqual(notes["first_report_inflow_unknown"].instrument_ids, (self.fund.instrument_id,))

@@ -29,6 +29,29 @@ def _day(text) -> date:
     return date.fromisoformat(text) if text else date.min
 
 
+def costs_before_spin_off(connection, instrument_id: str):
+    """V10-473: Eine Abspaltung setzt die Kosten der Quelltranche herab. Für Tage davor gelten die Kosten vor der Maßnahme.
+
+    Ergebnis: Funktion (Tranche, Tag) → Tranche mit den an diesem Tag gültigen Kosten; ``None`` als Tag = heute."""
+    changes: dict[str, list] = defaultdict(list)
+    for row in connection.execute(
+            "SELECT s.lot_id,s.original_cost_decimal,s.cost_currency,s.original_fee_decimal,s.original_fee_currency,e.booking_date "
+            "FROM corporate_action_lot_sources s JOIN events e ON e.event_id=s.event_id "
+            "WHERE e.kind='capital_spin_off' AND s.instrument_id=? ORDER BY e.booking_date,e.event_id", (instrument_id,)):
+        changes[row["lot_id"]].append((date.fromisoformat(row["booking_date"]), row))
+
+    def valid(row, day: date):
+        for changed_on, before in changes.get(row["lot_id"], ()):
+            if day < changed_on:
+                return {**{key: row[key] for key in row.keys()}, "original_cost_decimal": before["original_cost_decimal"],
+                        "cost_currency": before["cost_currency"], "fee_decimal": before["original_fee_decimal"],
+                        "fee_currency": before["original_fee_currency"]}
+        return row
+
+    valid.days = {lot_id: tuple(day for day, _row in entries) for lot_id, entries in changes.items()}
+    return valid
+
+
 def _lot(row) -> FifoLot:
     from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
@@ -103,6 +126,7 @@ def _pair_operations(connection, account_id: str, instrument_id: str, sales):
         "WHERE l.instrument_id=? AND (l.account_id=? OR l.lot_id IN (SELECT lot_id FROM lot_allocations "
         "WHERE source_account_id=? OR destination_account_id=?))",
         (instrument_id, account_id, account_id, account_id))}
+    lots = _LotsByDay(lots, costs_before_spin_off(connection, instrument_id))
     # (Tag, Rang, Art, Daten): Zugänge vor gezielten Abgängen vor Verkäufen; ein Anfangsbestand löst davor alle früheren Posten ab.
     operations = [(_day(day), -1, "reset", ("",)) for day in opening_days(connection, account_id, instrument_id)]
     for row in lots.values():
@@ -123,7 +147,7 @@ def _pair_operations(connection, account_id: str, instrument_id: str, sales):
             "JOIN positions p ON p.position_id=c.position_id JOIN events e ON e.event_id=p.event_id "
             f"WHERE p.account_id=? AND p.instrument_id=? AND e.kind NOT IN ({sale_marks})",
             (account_id, instrument_id, *SALE_KINDS)):
-        operations.append((_day(row["effective_date"]), 1, "remove", (row["lot_id"], row["quantity_decimal"])))
+        operations.append((_day(row["effective_date"]), 1, "remove", (row["lot_id"], row["quantity_decimal"], "consumption")))
     marks = ",".join("?" for _ in _ACTION_KINDS)
     for row in connection.execute(
             "SELECT s.lot_id,s.allocation_quantity,e.booking_date FROM corporate_action_lot_sources s "
@@ -132,6 +156,9 @@ def _pair_operations(connection, account_id: str, instrument_id: str, sales):
         operations.append((_day(row["booking_date"]), 1, "remove", (row["lot_id"], row["allocation_quantity"])))
     for sale in sales:
         operations.append((sale["day"], 2, "sell", sale))
+    for lot_id, days in lots.valid.days.items():
+        if lot_id in lots:  # Die Abspaltung teilt die Kosten des Rests nach den Verkäufen des Tages.
+            operations.extend((day, 3, "recost", (lot_id,)) for day in days)
     # V10-431: Am selben Tag verkauft die Bank zuerst die ganzen Stücke, danach den Bruchteil (belegt durch die
     # Bemessungsgrundlagen der ING-Abrechnungen).
     operations.sort(key=lambda item: (item[0], item[1], item[2] == "sell" and item[3]["quantity"].denominator != 1,
@@ -139,17 +166,68 @@ def _pair_operations(connection, account_id: str, instrument_id: str, sales):
     return lots, operations
 
 
-def open_lots(connection, account_id: str, instrument_id: str, as_of: date):
-    """Offene Kaufposten zum Stichtag (FIFO) und ob ein gezielter Abgang mehr verbrauchte, als vorhanden war."""
+class _LotsByDay(dict):
+    """Kaufposten eines Wertpapiers; ``at`` liefert sie mit den am Tag gültigen Kosten."""
+
+    def __init__(self, lots, valid):
+        super().__init__(lots)
+        self.valid = valid
+
+    def at(self, lot_id: str, day: date) -> FifoLot:
+        return _lot(self.valid(self[lot_id], day))
+
+
+def _booked_sales(connection, account_id: str, instrument_id: str, booked_by: date | None = None) -> list[dict]:
     marks = ",".join("?" for _ in SALE_KINDS)
+    late = " AND (p.depot_booked_on IS NULL OR p.depot_booked_on<=?)" if booked_by is not None else ""
     sales = []
     for row in connection.execute(
             "SELECT p.event_id,p.position_id,p.quantity_decimal,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id "
-            f"WHERE e.kind IN ({marks}) AND p.account_id=? AND p.instrument_id=?", (*SALE_KINDS, account_id, instrument_id)):
+            f"WHERE e.kind IN ({marks}) AND p.account_id=? AND p.instrument_id=?{late}",
+            (*SALE_KINDS, account_id, instrument_id, *((booked_by.isoformat(),) if booked_by is not None else ()))):
         quantity = _amount(row["quantity_decimal"])
         if quantity is not None and quantity < ZERO:
             sales.append({"event_id": row["event_id"], "position_id": row["position_id"], "day": _day(row["effective_date"]),
                           "quantity": ZERO - quantity})
+    return sales
+
+
+def sale_consumption(connection, account_id: str, instrument_id: str, as_of: date, skip_late: bool = False):
+    """V10-473: Verbrauch je Kaufposten bis zum Stichtag, Verkäufe FIFO nach Verkaufstag statt nach Importreihenfolge.
+
+    Enthält auch die übrigen gespeicherten Stückabgänge (Auslieferung, Übertrag). None = keine Verkäufe oder die Posten
+    decken die Abgänge nicht; dann gilt die gespeicherte Zuordnung. ``skip_late``: Reportsicht ohne Verkäufe, die das
+    Depot erst nach dem Stichtag bucht."""
+    sales = [sale for sale in _booked_sales(connection, account_id, instrument_id, as_of if skip_late else None) if sale["day"] <= as_of]
+    if not sales:
+        return None
+    lots, operations = _pair_operations(connection, account_id, instrument_id, sales)
+    fifo, used = DepotLotFifo(), defaultdict(lambda: ZERO)
+    for day, _rank, kind, data in operations:
+        if day > as_of:
+            break
+        if kind == "reset":
+            fifo, used = DepotLotFifo(), defaultdict(lambda: ZERO)
+        elif kind == "add":
+            fifo.add(lots.at(data[0], day), RationalAmount.from_decimal(data[1]))
+        elif kind == "sell":
+            sale = fifo.sell(data["quantity"])
+            if sale.uncovered != ZERO:
+                return None
+            for part in sale.parts:
+                used[part.lot.lot_id] += part.quantity
+        elif kind == "remove" and data[0] in lots:
+            quantity = RationalAmount.from_decimal(data[1])
+            if not fifo.remove(data[0], quantity):
+                return None
+            if data[2:] == ("consumption",):
+                used[data[0]] += quantity
+    return dict(used)
+
+
+def open_lots(connection, account_id: str, instrument_id: str, as_of: date):
+    """Offene Kaufposten zum Stichtag (FIFO) und ob ein gezielter Abgang mehr verbrauchte, als vorhanden war."""
+    sales = _booked_sales(connection, account_id, instrument_id)
     lots, operations = _pair_operations(connection, account_id, instrument_id, sales)
     fifo, broken = DepotLotFifo(), False
     for day, _rank, kind, data in operations:
@@ -158,7 +236,9 @@ def open_lots(connection, account_id: str, instrument_id: str, as_of: date):
         if kind == "reset":
             fifo, broken = DepotLotFifo(), False
         elif kind == "add":
-            fifo.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
+            fifo.add(lots.at(data[0], day), RationalAmount.from_decimal(data[1]))
+        elif kind == "recost":
+            fifo.add(lots.at(data[0], day), ZERO)
         elif kind == "sell":
             broken = fifo.sell(data["quantity"]).uncovered != ZERO or broken
         elif data[0] in lots:
@@ -176,7 +256,9 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
         if kind == "reset":
             fifo = DepotLotFifo()
         elif kind == "add":
-            fifo.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
+            fifo.add(lots.at(data[0], day), RationalAmount.from_decimal(data[1]))
+        elif kind == "recost":
+            fifo.add(lots.at(data[0], day), ZERO)
         elif kind == "remove":
             if data[0] in lots and not fifo.remove(data[0], RationalAmount.from_decimal(data[1])):
                 broken_days.add(day)
@@ -207,7 +289,7 @@ def _pair_gains(connection, account_id: str, instrument_id: str, sales) -> list[
             if kind == "reset":
                 replay = DepotLotFifo()
             elif kind == "add":
-                replay.add(_lot(lots[data[0]]), RationalAmount.from_decimal(data[1]))
+                replay.add(lots.at(data[0], _day_of), RationalAmount.from_decimal(data[1]))
             elif kind == "remove" and data[0] in lots:
                 replay.remove(data[0], RationalAmount.from_decimal(data[1]))
             elif kind == "sell":

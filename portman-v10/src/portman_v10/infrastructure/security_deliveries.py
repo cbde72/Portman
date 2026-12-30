@@ -146,6 +146,22 @@ def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day
         (account_id, instrument_id, day, key, key, lot_id)).fetchone() is not None
 
 
+def opening_conflict(connection, account_id: str, instrument_id: str, day: str, order_day: str, lot_id: str) -> bool:
+    """V10-473: Verbrauchen Vorgänge ab ``day`` Tranchen, die eine Eröffnung an diesem Tag ersetzt, oder jüngere Tranchen?"""
+    if _younger_lots_used_from(connection, account_id, instrument_id, day, order_day, lot_id):
+        return True
+    return connection.execute(
+        "SELECT 1 FROM acquisition_lots l LEFT JOIN positions origin ON origin.position_id=l.origin_position_id "
+        "LEFT JOIN opening_entries opening ON opening.lot_id=l.lot_id JOIN ("
+        "SELECT lot_id,position_id FROM sale_lot_allocations UNION ALL "
+        "SELECT lot_id,position_id FROM lot_quantity_consumptions UNION ALL "
+        "SELECT lot_id,position_id FROM lot_allocations UNION ALL "
+        "SELECT lot_id,source_position_id FROM corporate_action_lot_sources) used ON used.lot_id=l.lot_id "
+        "JOIN positions p ON p.position_id=used.position_id WHERE l.account_id=? AND l.instrument_id=? AND p.effective_date>=? "
+        "AND COALESCE(origin.effective_date,opening.effective_date,l.acquired_on)<? LIMIT 1",
+        (account_id, instrument_id, day, day)).fetchone() is not None
+
+
 def lots_used_after_delivery(connection, delivery_id: str, exclude_events=()) -> bool:
     """Prüfbefund B4: Haben spätere Vorgänge im Quelldepot Tranchen verbraucht, die ohne diese Aus-/Umlieferung
     anders (FIFO) zugeordnet wären?"""

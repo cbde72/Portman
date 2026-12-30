@@ -52,6 +52,8 @@ _NOTE_TEXT = {
     "value_unknown": "Position ohne Bestand oder Kurs am Stichtag – Wert unbekannt",
     "price_conflict": "Abweichende Kurse gleichen Datums – Wert unbekannt",
     "fx_rate_missing": "Kein Wechselkurs in die Berichtswährung – Wert unbekannt",
+    "fx_rate_stale": "Bewertung mit einem Wechselkurs, der älter als sieben Tage ist („Kurse abrufen“ holt fehlende Kurse)",
+    "report_difference": "Depotbericht weicht von den Buchungen ab: Unterschied als performanceneutrale Ein- oder Auslieferung gezählt",
     "realized_split_unknown": "Realisierter Kurserfolg nicht aufteilbar (Stückzahl oder Basis fehlt); ganz als unrealisiert gezählt",
     "purchase_without_quantity": "Wertpapierkäufe aus Kontobuchungen ohne Stückzahl (Bestand nur laut Report)",
     "capital_action": "Kapitalmaßnahme im Zeitraum; realisierter Kurserfolg der betroffenen Wertpapiere nur ohne Verkauf belegt",
@@ -139,6 +141,11 @@ class _RateBook:
     def __init__(self, connection):
         self._connection = connection
         self._cache: dict[tuple[str, str, date], RationalAmount | None] = {}
+        self._stale: set[tuple[str, str, date]] = set()
+
+    def stale(self, source: str | None, target: str, day: date) -> bool:
+        """V10-473: Liegt der verwendete Kurs mehr als sieben Tage vor dem Tag (Grenze des Depotbestands)?"""
+        return (source, target, day) in self._stale
 
     def convert(self, amount: RationalAmount | None, source: str | None, target: str, day: date) -> RationalAmount | None:
         if amount is None or source is None:
@@ -159,6 +166,8 @@ class _RateBook:
             values = set()
             if rows:
                 latest = rows[0]["as_of"]
+                if (day - date.fromisoformat(latest)).days > RETURN_PRICE_MAX_AGE_DAYS:
+                    self._stale.add(key)
                 for row in rows:
                     if row["as_of"] != latest:
                         break
@@ -356,6 +365,7 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
     if new_revision < old_revision or (old_last or 0) > (new_last or 0):
         return None
     days: list[date] = []
+    quote_days: list[date] = []  # Kurse und Wechselkurse ändern keinen Bestand
     event_ids: set[str] = set()
 
     def collect(value):
@@ -406,6 +416,12 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
                         collect(json.loads(text))
                     except ValueError:
                         return None
+            if entity_type in ("market_price", "exchange_rate"):
+                quote_days.extend(days[found[0]:])
+                del days[found[0]:]
+                if not quote_days:
+                    return None
+                continue
             for candidate in (entity_id, f"delivery-{entity_id}"):
                 if connection.execute("SELECT 1 FROM events WHERE event_id=?", (candidate,)).fetchone() is not None:
                     event_ids.add(candidate)
@@ -426,6 +442,20 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
         if row is None or row[0] is None:
             return None  # Vorgang entfernt (Rücknahme): Datum nicht mehr lesbar
         days.append(date.fromisoformat(row[0][:10]))
+    if days:
+        # V10-473: Der erste Report eines Wertpapiers kann alle Buchungen davor belegen (V10-350) und eine Buchung davor den
+        # Abgleich mit ihm auflösen oder herstellen. Dann ändern sich die Monate ab der ersten Stückbewegung.
+        changed = min(days).isoformat()
+        first_movement = connection.execute(
+            "SELECT MIN(moved.first_day) FROM (SELECT account_id,instrument_id,MIN(effective_date) first_day FROM positions "
+            "WHERE instrument_id IS NOT NULL GROUP BY account_id,instrument_id) moved JOIN ("
+            "SELECT s.depot_account_id,p.instrument_id,MIN(s.as_of) first_report FROM depot_report_snapshots s "
+            "JOIN depot_report_positions p ON p.report_id=s.report_id GROUP BY s.depot_account_id,p.instrument_id) reported "
+            "ON reported.depot_account_id=moved.account_id AND reported.instrument_id=moved.instrument_id "
+            "WHERE reported.first_report>=? AND moved.first_day<?", (changed, changed)).fetchone()[0]
+        if first_movement is not None:
+            days.append(date.fromisoformat(first_movement))
+    days.extend(quote_days)
     if not days:
         return date.max
     return min(days) - _CHANGE_MARGIN
@@ -621,6 +651,7 @@ class _Builder:
         self.cash_buys: dict[tuple[str, str], list[tuple[date, str, RationalAmount | None]]] = {}
         self.deliveries: list[tuple] = []
         self.exchanges: dict[str, tuple] = {}
+        self.shown_earlier: dict[str, dict[str, str]] = {}
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -757,6 +788,8 @@ class _Builder:
             value = self.rates.convert(original, price.currency, self.currency, day)
             if value is None:
                 self.notes.add("fx_rate_missing", instrument_id=item.instrument_id)
+            elif self.rates.stale(price.currency, self.currency, day):
+                self.notes.add("fx_rate_stale", instrument_id=item.instrument_id)
             if price.day < day:
                 self.notes.add("price_forward_filled", instrument_id=item.instrument_id)
             status = "unknown" if value is None else ("reported" if reported_today and price.day == day else "calculated")
@@ -768,6 +801,8 @@ class _Builder:
         value = self.rates.convert(quote.market_value, quote.currency, self.currency, day)
         if value is None:
             self.notes.add("fx_rate_missing", instrument_id=item.instrument_id)
+        elif self.rates.stale(quote.currency, self.currency, day):
+            self.notes.add("fx_rate_stale", instrument_id=item.instrument_id)
         if quote.price_date is not None and quote.price_date < day:
             self.notes.add("price_forward_filled", instrument_id=item.instrument_id)
         original, currency = ((quantity * quote.price, quote.price_currency) if quote.price is not None
@@ -992,14 +1027,19 @@ class _Builder:
                     day, instrument, delta = split
                     self.fifo_ops.append((day, event_id, "split", instrument, delta, None))
                 else:
+                    spin_off = event["kind"] == "capital_spin_off"
+                    valued = spin_off and self.exact_flows and not cash_all and self._spin_off(event_id, stock_all, stock_in)
                     for row in stock_in:
-                        self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
-                                              row["instrument_id"], None, None))
+                        if not valued:
+                            self.fifo_ops.append((date.fromisoformat(row["effective_date"]), event_id, "unknown",
+                                                  row["instrument_id"], None, None))
                         self.notes.add("capital_action", event_id, row["instrument_id"])
-                    self._note_exchange(event_id, stock_all, stock_in)
+                    if not spin_off:
+                        self._note_exchange(event_id, stock_all, stock_in)
                     if not cash_all:
-                        self.capital_exchanges[event_id] = [(row["instrument_id"], _rational(row["quantity_decimal"]))
-                                                            for row in stock_in]
+                        self.capital_exchanges[event_id] = [
+                            (row["instrument_id"], ZERO if row["position_id"] == f"{event_id}:source" and spin_off
+                             else _rational(row["quantity_decimal"])) for row in stock_in]
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
             else:
@@ -1007,6 +1047,29 @@ class _Builder:
                     self.notes.add(note, event_id)
                 if cash_in:
                     self._neutral(cash_key, a_in, event_id)
+
+    def _spin_off(self, event_id, stock_all, stock_in) -> bool:
+        """V10-473: Die Quelle behält ihre Stücke. Der Kurswert der neuen Stücke geht wertneutral von ihr auf sie über.
+
+        False ohne Kurs des neuen Wertpapiers (höchstens sieben Tage vor oder nach der Abspaltung)."""
+        source = [row for row in stock_in if row["position_id"] == f"{event_id}:source"]
+        target = [row for row in stock_in if row["position_id"] == f"{event_id}:destination"]
+        if len(source) != 1 or len(target) != 1 or len(stock_all) != 2:
+            return False
+        day, instrument = date.fromisoformat(target[0]["effective_date"]), target[0]["instrument_id"]
+        price = self.prices.at(instrument, day)
+        if price is None or (day - price.day).days > RETURN_PRICE_MAX_AGE_DAYS:
+            price = self.prices.after(instrument, day, RETURN_PRICE_MAX_AGE_DAYS)
+        price = self.prices.adjust_for_date(instrument, price, day)
+        quantity = _rational(target[0]["quantity_decimal"])
+        value = self.rates.convert(quantity * price.price, price.currency, self.currency, day) if price and quantity else None
+        if value is None:
+            return False
+        self._flow(source[0]["instrument_id"], ZERO - value)
+        self._flow(instrument, value)
+        self.fifo_ops.append((day, event_id, "spin_out", source[0]["instrument_id"], None, value))
+        self.fifo_ops.append((day, event_id, "buy", instrument, quantity, value))
+        return True
 
     @staticmethod
     def _pure_split(stock_all, stock_in, cash_all):
@@ -1139,10 +1202,24 @@ class _Builder:
             self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
 
     def _booked_before(self, depot: str, instrument: str, day: date) -> RationalAmount:
-        """Schon gebuchte Stücke des Depots: Eine Eröffnung nennt den ganzen Bestand, nicht nur neue Stücke."""
+        """Schon vorhandene Stücke des Depots: Eine Eröffnung nennt den ganzen Bestand, nicht nur neue Stücke.
+
+        V10-473: Maßgeblich ist der belegte Bestand des Vortags (auch aus Reports), sonst die Summe der Buchungen."""
+        known, _incomplete = self._stock_before(depot, instrument, day)
+        if known is not None:
+            return known
         return sum((_rational(row[0]) for row in self.c.execute(
             "SELECT quantity_decimal FROM positions WHERE account_id=? AND instrument_id=? AND effective_date<? "
             "AND quantity_decimal IS NOT NULL", (depot, instrument, day.isoformat()))), ZERO)
+
+    def _stock_before(self, depot: str, instrument: str, day: date) -> tuple[RationalAmount | None, bool]:
+        """Bestand laut Index vor dem Tag (None = nicht belegt) und ob er unvollständig ist (Kauf ohne Stückzahl)."""
+        row = self.c.execute(
+            "SELECT value_decimal,completeness FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<? "
+            "ORDER BY as_of DESC LIMIT 1", (depot, f"INSTRUMENT:{instrument}", day.isoformat())).fetchone()
+        if row is None:
+            return None, False
+        return (_rational(row["value_decimal"]) if row["completeness"] == "complete" else None), row["completeness"] == "incomplete"
 
     def _book_deliveries(self) -> None:
         """Einlieferungen nach allen Käufen buchen: Stücke zu Barkäufen ohne Stückzahl sind mit dem Kauf schon bezahlt.
@@ -1209,53 +1286,113 @@ class _Builder:
         """D9: Erster Report eines Depots im Zeitraum = performanceneutrale Ein-/Auslieferung der nicht gebuchten Stücke.
 
         Nicht gebucht = Reportbestand − gebuchter Bestand am Reporttag, bewertet mit dem Reportwert je Stück. Gab es im
-        Zeitraum bis zum Reporttag Käufe ohne Stückzahl für dieses Depot und Wertpapier, ist der Anteil nicht belegbar."""
+        Zeitraum bis zum Reporttag Käufe ohne Stückzahl für dieses Depot und Wertpapier, ist der Anteil nicht belegbar.
+        V10-473: Dasselbe gilt für spätere Reports, die von Vorbestand und Buchungen abweichen (``report_difference``)."""
         first = {row["depot_account_id"]: date.fromisoformat(row["first_day"]) for row in self.c.execute(
             "SELECT depot_account_id,MIN(as_of) first_day FROM depot_report_snapshots GROUP BY depot_account_id")}
-        for depot in depot_ids:
-            day = first.get(depot)
-            if day is None or not self.date_from < day <= self.date_to:
+        marks = ",".join("?" for _ in depot_ids)
+        points = self.c.execute(
+            "SELECT b.account_id,b.instrument_id,b.as_of,b.value_decimal FROM balance_index b "
+            f"WHERE b.account_id IN ({marks}) AND b.instrument_id IS NOT NULL AND b.as_of>? AND b.as_of<=? AND b.completeness='complete' "
+            "AND EXISTS (SELECT 1 FROM depot_report_snapshots s WHERE s.depot_account_id=b.account_id AND s.as_of=b.as_of) "
+            "ORDER BY b.as_of,b.account_id,b.instrument_id",
+            (*depot_ids, self.date_from.isoformat(), self.date_to.isoformat())).fetchall() if depot_ids else ()
+        unknown_purchases = None
+        for point in points:
+            depot, instrument, day = point["account_id"], point["instrument_id"], date.fromisoformat(point["as_of"])
+            first_report = first.get(depot) == day
+            unexplained, open_purchase = self._unbooked_stock(depot, instrument, day, _rational(point["value_decimal"]))
+            if unexplained is None or unexplained == ZERO:
                 continue
-            items = [item for item in self.store.get_depot_holdings(day, (depot,), include_history=False).items
-                     if item.report_as_of == day]
-            booked = {line.instrument_id: _rational(line.value.text) if line.value is not None else None
-                      for line in self.store.get_overview(day, (depot,)).lines if line.instrument_id}
-            saved, self.notes = self.notes, _Notes()
-            try:
-                valued = {line.instrument_id: line for line in self._value_holdings(items, day)}
-            finally:
-                self.notes = saved
-            event_id = f"first-report:{depot}"
-            for item in items:
-                instrument = item.instrument_id
-                booked_quantity = booked.get(instrument, ZERO)
-                unexplained = (None if item.report_quantity is None or booked_quantity is None
-                               else item.report_quantity - booked_quantity)
-                if unexplained == ZERO:
-                    continue
-                self.notes.add("first_report_inflow", event_id, instrument)
-                if unexplained is None or any(purchase <= day for purchase in self.quantityless.get((depot, instrument), ())):
-                    self.notes.add("first_report_inflow_unknown", event_id, instrument)
-                    self._flow(instrument, None)
-                    self.fifo_ops.append((day, event_id, "unknown", instrument, None, None))
-                    self._neutral((instrument, None, None), None, event_id)
-                    continue
-                line = valued.get(instrument)
-                unit = None
-                if line is not None and line.value is not None and line.quantity:
-                    unit = line.value / line.quantity
-                else:
-                    price = self.prices.adjust_for_date(instrument, self.prices.at(instrument, day), day)
-                    unit = self.rates.convert(price.price, price.currency, self.currency, day) if price else None
-                inbound = ZERO < unexplained
-                magnitude = unexplained if inbound else ZERO - unexplained
-                value = magnitude * unit if unit is not None else None
-                if value is None:
-                    self.notes.add("value_unknown", event_id, instrument)
-                self._flow(instrument, value if inbound else _neg(value))
-                self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
-                self.transfer_event_ids.add(event_id)
-                self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
+            if not first_report:
+                if unknown_purchases is None:
+                    unknown_purchases = self.store._unknown_purchase_keys(self.c)
+                # Nur Käufe seit dem vorigen Report (mit Buchungsfrist): Frühere Stücke hat dieser schon ausgewiesen.
+                previous = self.c.execute("SELECT MAX(as_of) FROM depot_report_snapshots WHERE depot_account_id=? AND as_of<?",
+                                          (depot, day.isoformat())).fetchone()[0]
+                since = date.fromisoformat(previous) - timedelta(days=RETURN_PRICE_MAX_AGE_DAYS)
+                purchases = [*self.quantityless.get((depot, instrument), ()),
+                             *(date.fromisoformat(key[2]) for key in unknown_purchases if key[:2] == (depot, instrument))]
+                if open_purchase or any(since <= purchase <= day for purchase in purchases) or self._cash_purchase_before(
+                        depot, instrument, since):
+                    continue  # Stücke zu einem gezählten Kauf ohne Stückzahl: kein zweiter Zufluss
+            event_id = f"{'first-report' if first_report else 'report'}:{depot}" + ("" if first_report else f":{day.isoformat()}")
+            self.notes.add("first_report_inflow" if first_report else "report_difference", event_id, instrument)
+            if first_report and (open_purchase or any(purchase <= day for purchase in self.quantityless.get((depot, instrument), ()))):
+                self.notes.add("first_report_inflow_unknown", event_id, instrument)
+                self._flow(instrument, None)
+                self.fifo_ops.append((day, event_id, "unknown", instrument, None, None))
+                self._neutral((instrument, None, None), None, event_id)
+                continue
+            inbound = ZERO < unexplained
+            magnitude = unexplained if inbound else ZERO - unexplained
+            unit = self._report_unit(depot, instrument, day, _rational(point["value_decimal"]))
+            value = magnitude * unit if unit is not None else None
+            if value is None:
+                self.notes.add("value_unknown", event_id, instrument)
+            self._flow(instrument, value if inbound else _neg(value))
+            self.fifo_ops.append((day, event_id, "buy" if inbound else "sell", instrument, magnitude, value))
+            self.transfer_event_ids.add(event_id)
+            self._neutral((instrument, None, None), value if inbound else _neg(value), event_id)
+
+    def _cash_purchase_before(self, depot: str, instrument: str, since: date) -> bool:
+        """Zugeordnete Belastung ohne Stückzahl von ``since`` bis zum Beginn des Zeitraums (Kauf kurz vor dem Monatswechsel)."""
+        return self.c.execute(
+            "SELECT 1 FROM event_instrument_attributions a JOIN positions cash ON cash.event_id=a.event_id AND cash.instrument_id IS NULL "
+            "WHERE a.depot_account_id=? AND a.instrument_id=? AND cash.amount_decimal LIKE '-%' AND cash.effective_date>=? "
+            "AND cash.effective_date<=? AND NOT EXISTS (SELECT 1 FROM positions stock WHERE stock.event_id=a.event_id "
+            "AND stock.quantity_decimal IS NOT NULL) LIMIT 1",
+            (depot, instrument, since.isoformat(), self.date_from.isoformat())).fetchone() is not None
+
+    def _unbooked_stock(self, depot: str, instrument: str, day: date, stock: RationalAmount | None):
+        """Bestand laut Report abzüglich Vortagsbestand und Buchungen des Tages; ohne belegten Vortag abzüglich aller
+        Buchungen. Zweiter Wert: Der Vortagsbestand ist wegen eines Kaufs ohne Stückzahl offen."""
+        if self.c.execute(
+                "SELECT 1 FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE p.account_id=? AND p.instrument_id=? "
+                "AND o.effective_date=? LIMIT 1", (depot, instrument, day.isoformat())).fetchone():
+            return ZERO, False
+        before, incomplete = self._stock_before(depot, instrument, day)
+        since = day.isoformat()
+        if before is None:
+            # Ein Eröffnungsbestand nennt den ganzen Bestand: Buchungen davor sind darin enthalten.
+            since = self.c.execute(
+                "SELECT MAX(p.effective_date) FROM positions p JOIN events e ON e.event_id=p.event_id WHERE p.account_id=? "
+                "AND p.instrument_id=? AND e.kind='opening_balance' AND p.effective_date<=?",
+                (depot, instrument, day.isoformat())).fetchone()[0] or ""
+        booked = before if before is not None else ZERO
+        for row in self.c.execute(
+                "SELECT p.quantity_decimal FROM positions p JOIN events e ON e.event_id=p.event_id WHERE p.account_id=? AND p.instrument_id=? "
+                "AND p.effective_date>=? AND p.effective_date<=? AND p.quantity_decimal IS NOT NULL "
+                "AND NOT (e.kind='capital_spin_off' AND p.position_id=e.event_id||':source')",
+                (depot, instrument, since, day.isoformat())):
+            booked = booked + _rational(row[0])
+        if stock is None:
+            return None, incomplete
+        # Schon ausgewiesene, erst später gebuchte Umtausche und Abgänge: Ihren Wert zählt der gebuchte Vorgang.
+        if depot not in self.shown_earlier:
+            self.shown_earlier[depot] = self.store._outflows_shown_earlier(self.c, depot)
+        for event_id, report_day in self.shown_earlier[depot].items():
+            if report_day == day.isoformat():
+                for row in self.c.execute("SELECT quantity_decimal FROM positions WHERE event_id=? AND account_id=? AND instrument_id=? "
+                                          "AND quantity_decimal IS NOT NULL", (event_id, depot, instrument)):
+                    booked = booked + _rational(row[0])
+        return stock - booked, incomplete
+
+    def _report_unit(self, depot: str, instrument: str, day: date, stock: RationalAmount | None) -> RationalAmount | None:
+        """Wert je Stück am Reporttag: Kurs des Depotbestands, sonst Reportwert dieses Depots, sonst der letzte Kurs."""
+        quote = self.quotes.get(day, {}).get((depot, instrument))
+        if quote is not None and stock is not None and ZERO < stock:
+            return self.rates.convert(quote.market_value / stock, quote.currency, self.currency, day)
+        own = self.c.execute(
+            "SELECT p.market_value_decimal,p.market_value_currency,p.quantity_decimal FROM depot_report_positions p "
+            "JOIN depot_report_snapshots s ON s.report_id=p.report_id WHERE s.depot_account_id=? AND s.as_of=? AND p.instrument_id=? "
+            "AND p.market_value_decimal IS NOT NULL AND p.market_value_currency IS NOT NULL ORDER BY s.report_id LIMIT 1",
+            (depot, day.isoformat(), instrument)).fetchone()
+        quantity = _rational(own["quantity_decimal"]) if own is not None else None
+        if quantity is not None and ZERO < quantity:
+            return self.rates.convert(_rational(own["market_value_decimal"]) / quantity, own["market_value_currency"], self.currency, day)
+        price = self.prices.adjust_for_date(instrument, self.prices.at(instrument, day), day)
+        return self.rates.convert(price.price, price.currency, self.currency, day) if price else None
 
     # --- Zusammenbau ------------------------------------------------------------------------------------------------
     def build(self, revision, account_ids, cash_ids, depot_ids, holdings, overviews) -> PerformanceBridge:
@@ -1297,6 +1434,8 @@ class _Builder:
                 fifo.sell(quantity, value)
             elif operation == "split":
                 fifo.split(quantity)
+            elif operation == "spin_out":
+                fifo.spin_off(value)
             else:
                 fifo.mark_unknown()
         held_basis = sold_basis = ZERO
@@ -1764,6 +1903,8 @@ def _instrument_results(builder, bridge, start: date, end: date) -> dict[str, di
         if not moved:
             continue
         results[instrument] = {"start_value": start_value, "end_value": end_value, "parts": parts, "capital": capital,
+                               "flows": [(day, value if operation == "buy" else ZERO - value) for day, operation, value
+                                         in ops.get(instrument, ()) if value is not None and operation in ("buy", "sell")],
                                "ok": ok, "known": known.get(instrument, [True, True]), "problem": problem,
                                "units": (start_count, end_count), "events": events.get(instrument, [])}
     _merge_capital_exchanges(builder, results, fresh, quantities, entries, weight)
@@ -1805,6 +1946,7 @@ def _merge_capital_exchanges(builder, results, fresh, quantities, entries, weigh
             continue
         seen.add(id(members))
         start_value = end_value = capital = flows = ZERO
+        moves_of_group: list[tuple] = []
         parts = dict.fromkeys(("earnings", "fees", "taxes"), ZERO)
         valid = True
         for instrument in members:
@@ -1831,6 +1973,7 @@ def _merge_capital_exchanges(builder, results, fresh, quantities, entries, weigh
                     break
                 signed = value if operation == "buy" else ZERO - value
                 flows = flows + signed
+                moves_of_group.append((day, signed))
                 capital = capital + signed * weight(day)
             start_count, end_count = quantities.get(instrument, (ZERO, ZERO))
             if not valid or start_count is None or end_count is None or start_count + delta != end_count:
@@ -1863,7 +2006,7 @@ def _merge_capital_exchanges(builder, results, fresh, quantities, entries, weigh
             del results[instrument]
         parts = {"capital_gains": end_value - start_value - flows, "realized_capital_gains": ZERO, **parts}
         results["|".join(sorted(members))] = {"start_value": start_value, "end_value": end_value, "parts": parts,
-                                              "capital": start_value + capital, "ok": True, "known": [True, True],
+                                              "capital": start_value + capital, "flows": moves_of_group, "ok": True, "known": [True, True],
                                               "problem": None, "units": (None, None), "events": group_events}
 
 
@@ -1881,13 +2024,27 @@ def _instrument_months(results: dict[str, dict], period_start: date, end: date) 
     return tuple(months)
 
 
+def _peak_capital(start_value: RationalAmount, flows) -> RationalAmount:
+    """Höchstes eingesetztes Kapital: Anfangswert und Netto-Zuflüsse, taggenau fortgeschrieben."""
+    by_day: dict[date, RationalAmount] = {}
+    for day, amount in flows:
+        by_day[day] = by_day.get(day, ZERO) + amount
+    running = peak = start_value
+    for day in sorted(by_day):
+        running = running + by_day[day]
+        if peak < running:
+            peak = running
+    return peak
+
+
 def _month_return(builder, bridge, start: date, end: date, results: dict[str, dict] | None = None) -> PeriodReturn:
     """Modified Dietz über die bewertbaren Wertpapiere eines Monats (Brückenregeln für Erfolg und Bewegungen)."""
 
     def weight(day: date | None) -> RationalAmount:
         return _weight(start, end, day)
 
-    gain_total = capital_total = excluded_capital = ZERO
+    gain_total = capital_total = excluded_capital = start_total = ZERO
+    flows: list[tuple] = []
     income_and_realized = ZERO
     coverage_known = True
     covered, excluded = 0, []
@@ -1914,6 +2071,15 @@ def _month_return(builder, bridge, start: date, end: date, results: dict[str, di
                       - parts["fees"] - parts["taxes"])
         income_and_realized = income_and_realized + parts["realized_capital_gains"] + parts["earnings"]
         capital_total = capital_total + capital
+        start_total = start_total + start_value
+        flows.extend(result["flows"])
+    # V10-473: War das Geld nur einen kleinen Teil des Monats angelegt (Kauf kurz vor Monatsende, Verkauf kurz nach
+    # Monatsanfang), wird das zeitgewichtete Kapital winzig und die Rendite beliebig groß, auch unter −100 %. Liegt es unter
+    # der Hälfte des höchsten eingesetzten Kapitals, gilt der Erfolg auf dieses Kapital.
+    peak = _peak_capital(start_total, flows)
+    time_weighted = not capital_total * RationalAmount(2) < peak
+    if not time_weighted:
+        capital_total = peak
     # Erträge, Gebühren und Steuern ohne einzelnes Wertpapier (z. B. Depotentgelt): Teil des Erfolgs, bezahlt von außen.
     loose_complete = True
     loose = False
@@ -1929,7 +2095,7 @@ def _month_return(builder, bridge, start: date, end: date, results: dict[str, di
             if name == "earnings":
                 income_and_realized = income_and_realized + part.amount
     for category, key, value, _event_id, day, _incomplete in builder.entries:
-        if key[0] is None and value is not None:
+        if key[0] is None and value is not None and time_weighted:
             capital_total = capital_total + (ZERO - value if category == "earnings" else value) * weight(day)
     holding_count = covered + len(excluded)
     if not holding_count and not loose:
@@ -1937,6 +2103,8 @@ def _month_return(builder, bridge, start: date, end: date, results: dict[str, di
     coverage = (capital_total / (capital_total + excluded_capital)
                 if coverage_known and ZERO < capital_total else None)
     if not covered or not ZERO < capital_total or (excluded and (coverage is None or coverage < RETURN_MIN_COVERAGE)):
+        return PeriodReturn(start, end, None, "unknown", None, None, covered, holding_count, tuple(excluded), coverage)
+    if gain_total < ZERO - capital_total:
         return PeriodReturn(start, end, None, "unknown", None, None, covered, holding_count, tuple(excluded), coverage)
     status = "complete" if not excluded and loose_complete else "partial"
     return PeriodReturn(start, end, gain_total / capital_total, status, gain_total, capital_total, covered, holding_count,
