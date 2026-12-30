@@ -1782,6 +1782,8 @@ class PendingPurchase:
     fee: ExactValue | None
     document_id: str
     cash_account_id: str | None = None  # Konto der angekündigten Belastung
+    debit_date: date | None = None  # angekündigter Tag der Belastung
+    included: bool = False  # V10-480: Stücke und Einstand stehen schon in der Position laut Bank (nur an DepotHolding)
 
 
 @dataclass(frozen=True, slots=True)

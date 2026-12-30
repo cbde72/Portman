@@ -143,6 +143,8 @@ class OnlineWebTests(unittest.TestCase):
         for name in ('provider','fints_username','fints_pin','product_id','comdirect_username','comdirect_pin','client_id','client_secret',
                      'history_auto','history_start','history_end','fetch_documents','remember_credentials','include_documents'):
             self.assertEqual(html.count(f'name="{name}"'),1 if name!='fetch_documents' and name!='remember_credentials' else 2,name)
+        self.assertRegex(html,r'name="fetch_documents" value="1" checked')
+        self.assertRegex(html,r'name="include_documents" value="1" checked')
         self.assertLess(html.index('id="online-step-bank"'),html.index('id="online-step-range"'))
 
     def test_credentials_save_metadata_load_bank_isolation_and_changed_username(self):

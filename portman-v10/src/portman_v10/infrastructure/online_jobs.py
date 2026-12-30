@@ -268,7 +268,7 @@ def fetch_provider(provider, values, cancelled, progress, challenge, start, end,
                    history_start=start,history_end=end,history_starts=starts)
     if provider == 'comdirect':
         from .online_comdirect_banking import fetch_comdirect
-        return fetch_comdirect(values['username'],values['pin'],values['client_id'],values['client_secret'],**options)
+        return fetch_comdirect(values['username'],values['pin'],values['client_id'],values['client_secret'],fetch_documents=documents,**options)
     if provider == 'fnz':
         from .online_fnz_banking import fetch_fnz
         return fetch_fnz(values['username'],values['pin'],fetch_documents=documents,**options)

@@ -2192,6 +2192,10 @@ class SQLiteStore:
                     if stored_event is None or (stored_event["kind"] != item.kind
                                                 and not self._can_link_finanzreport_evidence(connection, item, event_id, stored_event["kind"])):
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Verknüpfungsziel fehlt oder hat einen anderen Vorgangstyp")
+                    loose = replace(item, conflicts=())
+                    if self._delivered_by_hand(connection, item, event_id) and self._can_park_document_candidate(loose):
+                        parked.append(self._park_document_candidate(connection, loose, command.import_id, now))
+                        continue
                     self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
                     linked.append(event_id)
                 elif item.disposition in {"conflict", "complement", "existing"} and action != "accept_unmatched":
@@ -4525,6 +4529,13 @@ class SQLiteStore:
             ).fetchone() if removable_events else connection.execute(
                 "SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)
             ).fetchone()
+            for used in connection.execute(
+                    "SELECT DISTINCT q.event_id FROM lot_quantity_consumptions q JOIN acquisition_lots l ON l.lot_id=q.lot_id "
+                    "WHERE l.origin_position_id=? ORDER BY q.event_id", (position_id,)).fetchall():
+                if used[0] not in removable_events and not dependent_transfer and not dependent_action:
+                    dependencies.append(f"Position {position_id}: Stücke sind durch die Auslieferung oder den Übertrag {used[0]} verbraucht; "
+                                        "diese zuerst zurücknehmen")
+                    break
             if dependent_transfer:
                 dependencies.append(f"Position {position_id}: Herkunftslot wird von späterem Transfer {dependent_transfer[0]} verwendet")
             if dependent_action:
@@ -4716,6 +4727,10 @@ class SQLiteStore:
                     origin = origins[0]
                     if field in {"original_text", "bank_reference", "kind"}:
                         current_row = connection.execute(f"SELECT {field} FROM events WHERE event_id=?", (event_id,)).fetchone()
+                        if (field == "kind" and origin["value_text"] == "BUY" and origin["previous_value_text"] == "CASH_BOOKING"
+                                and any(row[0] not in details["remove_position_ids"] for row in connection.execute(
+                                    "SELECT position_id FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", (event_id,)))):
+                            continue  # V10-480: Der Vorgang bleibt samt Stücken (Einordnung von Hand), also auch als Kauf.
                         if current_row and current_row[0] == origin["value_text"]:
                             if field == "bank_reference":
                                 connection.execute("UPDATE events SET bank_reference=?,reference_context=NULL,revision=revision+1 WHERE event_id=?", (origin["previous_value_text"], event_id))
@@ -4887,6 +4902,9 @@ class SQLiteStore:
                 # Parserauftrag 4.54: aus Belegen dieser Importe gebuchte Kapitalmaßnahmen entfernen.
                 from portman_v10.infrastructure.document_actions import release_import_actions
                 transfer_touched |= release_import_actions(connection, import_ids)
+                # V10-480: Trug nur der zurückgenommene Beleg die Stücke, gilt wieder der Kauf laut Onlineabruf.
+                from portman_v10.infrastructure.online_purchases import book_online_purchases
+                transfer_touched |= book_online_purchases(self, connection, revision, datetime.now().astimezone().isoformat())
                 if transfer_touched:
                     self._refresh_balance_index_assets(connection, transfer_touched, revision)
                 retained = tuple(sorted(selected_events - set(removed_events)))
@@ -8027,11 +8045,30 @@ class SQLiteStore:
         return cost, fee_total
 
     @staticmethod
+    def _delivered_by_hand(connection, item, event_id):
+        """V10-480: Tag der Einlieferung von Hand, die die Stücke dieser Kaufabrechnung schon enthält, sonst None.
+
+        Trägt die Buchung selbst schon Stücke, entsteht durch die Abrechnung keine weitere Stückposition."""
+        from portman_v10.infrastructure.online_purchases import loose_delivery
+
+        if item.kind != "BUY" or connection.execute(
+                "SELECT 1 FROM positions WHERE event_id=? AND instrument_id IS NOT NULL LIMIT 1", (event_id,)).fetchone():
+            return None
+        for movement in item.movements:
+            if (movement.movement_type == "quantity" and movement.account_id and movement.instrument_id and movement.date
+                    and movement.amount is not None and compare_decimal_text(movement.amount.text, "0") > 0):
+                found = loose_delivery(connection, movement.account_id, movement.instrument_id, movement.amount.text, movement.date)
+                if found is not None:
+                    return found
+        return None
+
+    @staticmethod
     def _lot_in_use(connection, lot_id) -> bool:
-        """Tranche schon weiterverwendet (Verkauf, Aus-/Einlieferung, Übertrag oder Kapitalmaßnahme) – dieselben
-        Verwendungstabellen wie bei der Ergänzung (4.69 T1)."""
+        """Tranche schon weiterverwendet (Verkauf, Übertrag oder Kapitalmaßnahme) – dieselbe Regel wie bei der Ergänzung
+        (4.69 T1). V10-480: Eine Auslieferung zählt nicht dazu; sie speichert nur die Stückzahl, keinen Einstand."""
         return connection.execute(
-            "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM lot_quantity_consumptions WHERE lot_id=? "
+            "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM lot_quantity_consumptions q "
+            "JOIN events e ON e.event_id=q.event_id WHERE q.lot_id=? AND e.kind<>'DELIVERY_OUTBOUND' "
             "UNION ALL SELECT 1 FROM lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? "
             "LIMIT 1", (lot_id, lot_id, lot_id, lot_id)).fetchone() is not None
 
@@ -8148,7 +8185,8 @@ class SQLiteStore:
             "FROM acquisition_lots l WHERE origin_position_id=? "
             "AND ((original_cost_decimal IS NULL AND original_cost_rational IS NULL) OR (fee_decimal IS NULL AND fee_rational IS NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
-            "AND NOT EXISTS (SELECT 1 FROM lot_quantity_consumptions q WHERE q.lot_id=l.lot_id) "
+            "AND NOT EXISTS (SELECT 1 FROM lot_quantity_consumptions q JOIN events e ON e.event_id=q.event_id "
+            "WHERE q.lot_id=l.lot_id AND e.kind<>'DELIVERY_OUTBOUND') "
             "AND NOT EXISTS (SELECT 1 FROM lot_allocations a WHERE a.lot_id=l.lot_id) "
             "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources c WHERE c.lot_id=l.lot_id)", (position_id,)).fetchall()
         cash_rows = connection.execute(
@@ -8421,6 +8459,11 @@ class SQLiteStore:
                     and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS):
                 # V10-447: Eine Kontozeile von einem anderen Tag würde den Betrag am selben Vorgang ein zweites Mal zählen.
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Die Zeile nennt einen anderen Buchungstag; Zuordnen würde den Betrag doppelt zählen")
+            delivered = self._delivered_by_hand(connection, item, event_id) if movement.movement_type == "quantity" else None
+            if delivered is not None:
+                raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
+                                       f"Dieselben Stücke sind schon als Einlieferung vom {delivered:%d.%m.%Y} von Hand erfasst. "
+                                       "Diese Einlieferung zuerst löschen, sonst zählen die Stücke doppelt")
             position_id = uuid4().hex
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date,depot_booked_on) VALUES(?,?,?,?,?,?,?,?,?)",
                                (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5],
@@ -11327,20 +11370,20 @@ class SQLiteStore:
 
     def list_unbooked_stock_changes(self, account_id: str, as_of: date):
         """V10-474; seit V10-475 ohne Zugänge, die eine offene Abrechnung erklärt (list_pending_purchases)."""
-        from portman_v10.infrastructure.online_purchases import unbooked_stock_changes
+        from portman_v10.infrastructure.online_purchases import CHANGE_WINDOW_DAYS, unbooked_stock_changes
 
         connection = self.connect()
         try:
             return without_pending(unbooked_stock_changes(connection, account_id, as_of),
-                                   pending_purchases(self, connection, as_of, (account_id,)))
+                                   recent(pending_purchases(self, connection, as_of, (account_id,)), as_of, CHANGE_WINDOW_DAYS))
         finally:
             connection.close()
 
-    def announced_purchase_debits(self, cash_account_id: str, currency: str, day: date) -> tuple[ExactValue, ...]:
-        """V10-476: Belastungen offener Kaufabrechnungen eines Geldkontos, die die Bank noch nicht als Umsatz geliefert hat."""
+    def announced_purchase_debits(self, cash_account_id: str, currency: str, day: date):
+        """V10-476: Offene Kaufabrechnungen eines Geldkontos, deren Belastung die Bank noch nicht als Umsatz geliefert hat."""
         connection = self.connect()
         try:
-            return tuple(item.amount for item in pending_purchases(self, connection, day)
+            return tuple(item for item in pending_purchases(self, connection, day)
                          if item.cash_account_id == cash_account_id and item.currency == currency)
         finally:
             connection.close()
@@ -12157,7 +12200,8 @@ class SQLiteStore:
                     # V10-475: Der Bankbestand enthält den Kauf schon; sein Einstand kommt aus der wartenden Abrechnung.
                     known = with_pending_cost(self, connection, account_id, instrument_id, as_of, current_index, pending)
                     if known is not None:
-                        fifo_cost_basis, fifo_cost_currency, fifo_fees = known
+                        fifo_cost_basis, fifo_cost_currency, fifo_fees, included = known
+                        pending = tuple(replace(item, included=True) if item in included else item for item in pending)
                         fifo_cost_status, pending_in_cost = "known", True
                         fifo_fee_currency = fifo_cost_currency if fifo_fees is not None else None
                 fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, current_index)

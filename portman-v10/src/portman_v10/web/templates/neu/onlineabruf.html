@@ -77,7 +77,7 @@
           <div class="online-field"><label for="online-to">Umsätze bis</label><input id="online-to" type="date" name="history_end" value="{{ today }}"></div>
           <p class="form-help">Ohne Startdatum werden Kontostände und Depotpositionen abgefragt, aber keine Umsatzhistorie.</p>
         </div>
-        <label class="form-check" id="online-documents-option"><input type="checkbox" name="fetch_documents" value="1"> <span><span id="online-documents-label">Verfügbare ING-PDF-Kontoauszüge abrufen</span> <small class="muted" id="online-documents-note">(kein vollständiger Postfachabruf)</small></span></label>
+        <label class="form-check" id="online-documents-option"><input type="checkbox" name="fetch_documents" value="1" checked> <span><span id="online-documents-label">Verfügbare ING-PDF-Kontoauszüge abrufen</span> <small class="muted" id="online-documents-note">(kein vollständiger Postfachabruf)</small></span></label>
       </div>
       </div>
       <div class="form-actions online-submit"><button id="online-start" type="submit"{% if initial_status and initial_status.state == 'running' %} disabled{% endif %}>Online abfragen</button>
@@ -89,11 +89,11 @@
     <div id="online-results-content" hidden>
     <div class="card" id="online-notes" hidden><h2>Hinweise</h2><ul id="online-errors" class="error"></ul><ul id="online-warnings" class="warning"></ul></div>
     <div class="card" id="online-balance-card" hidden><h2>Saldoabgleich</h2><p id="online-balance-warning" class="error notice-error" role="alert" hidden>Mindestens ein Kontosaldo weicht vom Banksaldo ab.</p><div class="table-scroll"><table><thead><tr><th>Konto</th><th>Stand</th><th class="online-num">Bank</th><th class="online-num">V10</th><th class="online-num">Differenz</th><th>Ergebnis</th></tr></thead><tbody id="online-balance-checks"></tbody></table></div></div>
-    <div class="card"><h2>Konten zuordnen und Buchungen übernehmen</h2><p class="form-help">Gespeicherte eindeutige Zuordnungen werden nach dem Abruf automatisch verwendet. Neue oder unklare Zuordnungen hier prüfen. Salden dienen nur dem Vergleich, ohne Korrekturbuchung.</p><form method="post" action="{{ url_for('neu_onlineabruf_import') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div id="online-assignments"></div><label class="form-check"><input type="checkbox" name="include_documents" value="1"> Abgerufene PDFs ebenfalls in die Importvorschau aufnehmen</label><div class="form-actions"><button type="submit">Eindeutige Buchungen übernehmen</button><button class="secondary" id="online-save-assignments" type="button">Kontozuordnungen speichern</button></div><p id="online-assignment-message" role="status" aria-live="polite"></p></form></div>
+    <div class="card"><h2>Konten zuordnen und Buchungen übernehmen</h2><p class="form-help">Gespeicherte eindeutige Zuordnungen werden nach dem Abruf automatisch verwendet. Neue oder unklare Zuordnungen hier prüfen. Salden dienen nur dem Vergleich, ohne Korrekturbuchung.</p><form method="post" action="{{ url_for('neu_onlineabruf_import') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><div id="online-assignments"></div><label class="form-check"><input type="checkbox" name="include_documents" value="1" checked> Abgerufene PDFs ebenfalls in die Importvorschau aufnehmen</label><div class="form-actions"><button type="submit">Eindeutige Buchungen übernehmen</button><button class="secondary" id="online-save-assignments" type="button">Kontozuordnungen speichern</button></div><p id="online-assignment-message" role="status" aria-live="polite"></p></form></div>
     <details class="card" open><summary><h2>Konten und Depots <small id="online-account-count"></small></h2></summary><div class="table-scroll"><table><thead><tr><th>Konto / Depot</th><th>Art</th><th class="online-num">Stand</th><th>Datum</th><th class="online-num">Positionen</th></tr></thead><tbody id="online-accounts"></tbody></table></div><p id="online-accounts-empty" class="muted" hidden>Die Bank hat keine Konten oder Depots geliefert.</p></details>
     <details class="card" id="online-positions-card"><summary><h2>Depotpositionen <small id="online-position-count"></small></h2></summary><div class="table-scroll"><table><thead><tr><th>Depot</th><th>Wertpapier</th><th>ISIN</th><th class="online-num">Stück</th><th class="online-num">Kurswert</th></tr></thead><tbody id="online-positions"></tbody></table></div><p id="online-positions-empty" class="muted" hidden>Die Bank hat keine Depotpositionen geliefert.</p></details>
     <details class="card" open><summary><h2>Umsätze <small id="online-transaction-count"></small></h2></summary><div class="online-field"><label for="online-search">Buchungen durchsuchen</label><input id="online-search" type="search" placeholder="Konto, Empfänger, Text oder Betrag"></div><div class="table-scroll online-transactions"><table><thead><tr><th>Buchungstag</th><th>Konto</th><th>Empfänger / Zahler</th><th>Buchungstext</th><th class="online-num">Betrag</th></tr></thead><tbody id="online-transactions"></tbody></table></div><p id="online-transactions-empty" class="muted" hidden>Keine Buchungen für diese Auswahl gefunden.</p><div class="form-actions"><button class="secondary" id="online-prev" type="button">Zurück</button><span id="online-page"></span><button class="secondary" id="online-next" type="button">Weiter</button></div></details>
-    <div class="card" id="online-documents-card" hidden><h2>PDF-Kontoauszüge</h2><ul id="online-documents"></ul></div>
+    <div class="card" id="online-documents-card" hidden><h2>PDF-Belege</h2><ul id="online-documents"></ul></div>
     </div>
   </div>
   <details class="card" id="online-help"><summary>So funktioniert der Onlineabruf</summary>
@@ -167,10 +167,12 @@
     for (const input of direct.querySelectorAll('input')) input.disabled = !isDirect;
     for (const input of fints.querySelectorAll('input')) input.disabled = isDirect || all || (input.id === 'online-tan-medium' && !card) || (input.id === 'online-product' && fnz);
     const documents = document.querySelector('[name="fetch_documents"]');
-    documents.disabled = !all && provider.value !== 'ing' && !fnz;
-    document.getElementById('online-documents-label').textContent = fnz ? 'PDF-Belege aus dem FNZ-Postkorb abrufen' : all ? 'PDF-Belege der ING und der FNZ Bank abrufen' : 'Verfügbare ING-PDF-Kontoauszüge abrufen';
-    document.getElementById('online-documents-note').hidden = fnz || all;
-    if (documents.disabled) documents.checked = false;
+    const wasDisabled = documents.disabled;
+    documents.disabled = !all && !isDirect && provider.value !== 'ing' && !fnz;
+    document.getElementById('online-documents-label').textContent = fnz ? 'PDF-Belege aus dem FNZ-Postkorb abrufen' : isDirect ? 'PDF-Belege aus der comdirect-PostBox abrufen' : all ? 'PDF-Belege der ING, der comdirect und der FNZ Bank abrufen' : 'Verfügbare ING-PDF-Kontoauszüge abrufen';
+    const documentsNote = document.getElementById('online-documents-note');
+    documentsNote.hidden = fnz; documentsNote.textContent = isDirect || all ? '(comdirect: rund 6 Sekunden je PDF, die Bank markiert sie als gelesen)' : '(kein vollständiger Postfachabruf)';
+    if (documents.disabled) documents.checked = false; else if (wasDisabled) documents.checked = true;
     document.getElementById('online-documents-option').hidden = documents.disabled;
     const remember = document.querySelector('[name="remember_credentials"]');
     if (remember) { remember.disabled = all; remember.checked = false; }

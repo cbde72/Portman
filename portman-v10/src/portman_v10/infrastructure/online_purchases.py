@@ -19,11 +19,12 @@ from portman_v10.application.contracts import UnbookedStockChange
 from portman_v10.domain.values import ExactValue, canonical_decimal
 
 PLUGIN = "online.baader"
-_NUMBER = r"\d[\d.]*(?:,\d+)?"
+_NUMBER = r"(?:[1-9]\d{0,2}(?:\.\d{3})+|\d+)(?:,\d+)?"  # Punkt nur vor Dreiergruppen; „0.608“ bleibt unlesbar
 _SECURITY = re.compile(rf"(?P<name>.+?)\s?ISIN\s?(?P<isin>[A-Z]{{2}}[A-Z0-9]{{9}}\d)\s?STK\s?(?P<quantity>{_NUMBER})")
 _CRYPTO = re.compile(rf"KRY\s?\d+ (?P<name>.+?) STK\s?(?P<quantity>{_NUMBER}) Kurs (?P<currency>[A-Z]{{3}}) (?P<price>{_NUMBER})")
 _DUPLICATE_DAYS = 10
 CHANGE_WINDOW_DAYS = 45  # so lange bleibt ein nicht gebuchter Zugang sichtbar; bis dahin liegt der Monatsauszug vor
+_BASE_AHEAD_DAYS = 10    # so lange vor der Buchung kann der erste Bestand einen Kauf schon zeigen
 _REPORT_LAG_DAYS = 4     # so spät kann der Depotbestand einen gebuchten Kauf erst zeigen
 
 
@@ -31,21 +32,97 @@ def _decimal(text):
     return Decimal(text.replace(".", "").replace(",", "."))
 
 
-def purchase_of(text, amount, currency, booked, value_date):
-    """(Art, ISIN oder Kryptoname, Stück) einer eindeutig als Kauf lesbaren Geldbuchung, sonst None."""
-    text = " ".join((text or "").split())
-    if Decimal(amount) >= 0:
-        return None
+def _security_or_coin(text, amount, currency):
+    """(Art, ISIN oder Kryptoname, Stück) aus dem Buchungstext, ohne Rücksicht auf Kauf oder Gutschrift."""
+    text, amount = " ".join((text or "").split()), abs(Decimal(amount))
     match = _CRYPTO.fullmatch(text)
     if match:
         quantity = _decimal(match["quantity"])
-        if quantity > 0 and match["currency"] == currency and abs(quantity * _decimal(match["price"]) + Decimal(amount)) <= Decimal("0.01"):
+        if quantity > 0 and match["currency"] == currency and abs(quantity * _decimal(match["price"]) - amount) <= Decimal("0.01"):
             return "crypto", match["name"], canonical_decimal(format(quantity, "f"))
         return None
     match = _SECURITY.fullmatch(text)
-    if match and value_date and value_date >= booked and _decimal(match["quantity"]) > 0:
+    if match and _decimal(match["quantity"]) > 0:
         return "security", match["isin"], canonical_decimal(format(_decimal(match["quantity"]), "f"))
     return None
+
+
+def purchase_of(text, amount, currency, booked, value_date):
+    """(Art, ISIN oder Kryptoname, Stück) einer eindeutig als Kauf lesbaren Geldbuchung, sonst None."""
+    if Decimal(amount) >= 0:
+        return None
+    found = _security_or_coin(text, amount, currency)
+    return found if found and (found[0] == "crypto" or (value_date and value_date >= booked)) else None
+
+
+def _cancelled(connection):
+    """V10-480: Geldpositionen von Belastungen, zu denen eine gleich hohe Gutschrift mit gleichem Papier und gleicher Stückzahl gehört.
+
+    Das ist die Stornierung eines Kaufs oder der Storno eines Verkaufs; beides ändert den Bestand nicht. Jede Gutschrift
+    zählt für höchstens eine Belastung, zuerst für die letzte davor."""
+    credits, debits, result = [], {}, set()
+    for row in connection.execute(
+            "SELECT DISTINCT p.position_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,e.purpose,e.original_text "
+            "FROM import_job_documents d JOIN import_jobs j ON j.job_id=d.job_id JOIN imports i ON i.import_id=j.import_id AND i.status='committed' "
+            "JOIN import_contributions c ON c.import_id=j.import_id AND c.document_id=d.document_id AND c.action='create' "
+            "JOIN events e ON e.event_id=c.event_id JOIN positions p ON p.event_id=e.event_id AND c.field_name='position:'||p.position_id "
+            "AND p.currency IS NOT NULL WHERE d.plugin_id=? ORDER BY p.effective_date,p.position_id", (PLUGIN,)):
+        found = _security_or_coin(row["purpose"] or row["original_text"], row["amount_decimal"], row["currency"])
+        if found:
+            key = (row["account_id"], row["currency"], abs(Decimal(row["amount_decimal"])), found)
+            entry = (date.fromisoformat(row["effective_date"]), row["position_id"])
+            if Decimal(row["amount_decimal"]) < 0:
+                debits.setdefault(key, []).append(entry)
+            else:
+                credits.append((key, entry[0]))
+    for key, day in credits:
+        near = [entry for entry in debits.get(key, ()) if abs((entry[0] - day).days) <= _DUPLICATE_DAYS and entry[1] not in result]
+        if near:
+            result.add(min(near, key=lambda entry: (entry[0] > day, abs((entry[0] - day).days)))[1])
+    return result
+
+
+def _release_cancelled(connection, cancelled, revision):
+    """Nimmt die Stücke eines stornierten Onlinekaufs zurück, solange kein Beleg und keine Verwendung an ihnen hängt."""
+    touched = set()
+    for cash_id in sorted(cancelled):
+        for row in connection.execute(
+                "SELECT q.position_id,q.event_id,q.account_id,q.instrument_id,c.import_id FROM positions p "
+                "JOIN events e ON e.event_id=p.event_id AND e.kind='BUY' "
+                "JOIN positions q ON q.event_id=p.event_id AND q.instrument_id IS NOT NULL "
+                "JOIN import_contributions c ON c.event_id=q.event_id AND c.field_name='position:'||q.position_id AND c.action='create' "
+                "JOIN import_jobs j ON j.import_id=c.import_id "
+                "JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id AND d.plugin_id=? WHERE p.position_id=? "
+                "AND (SELECT count(*) FROM import_contributions o WHERE o.event_id=q.event_id AND o.field_name=c.field_name)=1 "
+                "AND NOT EXISTS (SELECT 1 FROM document_assignments a WHERE a.assigned_event_id=q.event_id) "
+                "AND NOT EXISTS (SELECT 1 FROM acquisition_lots l WHERE l.origin_position_id=q.position_id AND ("
+                "EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
+                "OR EXISTS (SELECT 1 FROM lot_quantity_consumptions s WHERE s.lot_id=l.lot_id) "
+                "OR EXISTS (SELECT 1 FROM lot_allocations s WHERE s.lot_id=l.lot_id) "
+                "OR EXISTS (SELECT 1 FROM corporate_action_lot_sources s WHERE s.lot_id=l.lot_id)))", (PLUGIN, cash_id)).fetchall():
+            connection.execute("DELETE FROM positions WHERE position_id=?", (row["position_id"],))
+            connection.execute("DELETE FROM import_contributions WHERE event_id=? AND (field_name=? OR (field_name='kind' AND import_id=? "
+                               "AND action='set' AND previous_value_text='CASH_BOOKING'))",
+                               (row["event_id"], f"position:{row['position_id']}", row["import_id"]))
+            connection.execute("UPDATE events SET kind='CASH_BOOKING',revision=revision+1 WHERE event_id=?", (row["event_id"],))
+            connection.execute("DELETE FROM position_cash_types WHERE position_id=? AND movement_type='SECURITY_BUY' AND source_kind='import'",
+                               (cash_id,))
+            connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id,source_import_id) VALUES(?,'transaction',?,?)",
+                               (revision, row["event_id"], row["import_id"]))
+            touched.add((row["account_id"], f"INSTRUMENT:{row['instrument_id']}", None, row["instrument_id"]))
+    return touched
+
+
+def loose_delivery(connection, account_id, instrument_id, quantity, day):
+    """V10-480: Tag einer von Hand erfassten Einlieferung derselben Stücke nahe ``day``, sonst None."""
+    around = [(day + timedelta(days=offset)).isoformat() for offset in (-_DUPLICATE_DAYS, _DUPLICATE_DAYS)]
+    row = connection.execute(
+        "SELECT p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='DELIVERY_INBOUND' "
+        "WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND p.effective_date BETWEEN ? AND ? "
+        "AND NOT EXISTS (SELECT 1 FROM import_contributions c WHERE c.event_id=e.event_id AND c.source_kind='import') "
+        "ORDER BY abs(julianday(p.effective_date)-julianday(?)) LIMIT 1",
+        (account_id, instrument_id, quantity, *around, day.isoformat())).fetchone()
+    return date.fromisoformat(row[0]) if row else None
 
 
 def _target(store, connection, row, kind, name):
@@ -77,9 +154,13 @@ def book_online_purchases(store, connection, revision, now):
         "JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
         "JOIN import_jobs j ON j.import_id=c.import_id "
         "JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id AND d.plugin_id=? "
-        "WHERE e.kind='CASH_BOOKING' AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1", (PLUGIN,)).fetchall()
-    touched = set()
+        "WHERE e.kind='CASH_BOOKING' AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1 "
+        "ORDER BY p.effective_date,e.event_id", (PLUGIN,)).fetchall()
+    cancelled = _cancelled(connection)
+    touched, matched = _release_cancelled(connection, cancelled, revision), set()
     for row in rows:
+        if row["position_id"] in cancelled:
+            continue
         purchase = purchase_of(row["purpose"] or row["original_text"], row["amount_decimal"], row["currency"],
                                row["booking_date"], row["value_date"])
         target = _target(store, connection, row, *purchase[:2]) if purchase else None
@@ -89,11 +170,16 @@ def book_online_purchases(store, connection, revision, now):
         instrument, account = target
         event_id, origin, document, day = row["event_id"], row["import_id"], row["document_id"], row["effective_date"]
         around = [(date.fromisoformat(day) + timedelta(days=offset)).isoformat() for offset in (-_DUPLICATE_DAYS, _DUPLICATE_DAYS)]
-        if connection.execute(
+        delivery = next((value[0] for value in connection.execute(
                 # Dieselben Stücke sind schon ohne Geldbuchung erfasst (z. B. als Einlieferung von Hand): nicht doppelt zählen.
-                "SELECT 1 FROM positions p WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL "
+                # V10-478: je Erfassung höchstens ein Kauf; eine Eröffnung enthält nur Käufe bis zu ihrem Tag.
+                "SELECT p.position_id FROM positions p WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL "
                 "AND p.effective_date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=p.event_id "
-                "AND q.currency IS NOT NULL) LIMIT 1", (account, instrument, quantity, *around)).fetchone():
+                "AND q.currency IS NOT NULL) AND (p.effective_date>=? OR NOT EXISTS (SELECT 1 FROM opening_entries o "
+                "WHERE o.position_id=p.position_id)) ORDER BY abs(julianday(p.effective_date)-julianday(?)),p.position_id",
+                (account, instrument, quantity, *around, day, day)).fetchall() if value[0] not in matched), None)
+        if delivery is not None:
+            matched.add(delivery)
             continue
         position_id = uuid4().hex
         connection.execute(
@@ -127,6 +213,59 @@ def book_online_purchases(store, connection, revision, now):
     return touched
 
 
+def _booked(connection, depot_id, after, until):
+    result = {}
+    for row in connection.execute(
+            "SELECT instrument_id,quantity_decimal,effective_date FROM positions WHERE account_id=? AND instrument_id IS NOT NULL "
+            "AND quantity_decimal IS NOT NULL AND effective_date>? AND effective_date<=?", (depot_id, after, until)):
+        result.setdefault(row["instrument_id"], []).append((row["effective_date"], Decimal(row["quantity_decimal"])))
+    return result
+
+
+def lag_options(moves, report_day):
+    """Mögliche Stückzahlen, um die ein Depotbestand den Buchungen nachhinkt (Kauf kurz davor) oder vorauseilt (Buchung folgt)."""
+    day = date.fromisoformat(report_day)
+    offsets = sorted(((date.fromisoformat(moved) - day).days, value) for moved, value in moves)
+    late = [value for offset, value in offsets if -_REPORT_LAG_DAYS < offset <= 0]
+    early = [value for offset, value in offsets if 0 < offset < _BASE_AHEAD_DAYS]
+    return ({sum(late[index:], Decimal(0)) for index in range(len(late))}
+            | {-sum(early[:index + 1], Decimal(0)) for index in range(len(early))}) - {Decimal(0)}
+
+
+def _base_corrections(connection, depot_id, base, reports, booked):
+    """V10-478: Buchungen, die der erste Bestand des Fensters noch nicht (oder schon vorab) enthält, je Papier.
+
+    Beispiel: Kauf am Tag des ersten Bestands, die Bank zeigt die Stücke erst am Folgetag. Belegt wird das durch den
+    vollständigen Bestand davor; ohne ihn gilt die Buchung nur dann als nachgereicht, wenn sie den Unterschied allein erklärt.
+    """
+    earlier = connection.execute("SELECT report_id,as_of FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of<? "
+                                 "ORDER BY as_of DESC,report_id DESC LIMIT 1", (depot_id, base)).fetchone()
+    since = earlier["as_of"] if earlier else "0000-00-00"
+    past = _booked(connection, depot_id, since, base)
+    held = {}
+    if earlier:
+        for row in connection.execute("SELECT instrument_id,quantity_decimal FROM depot_report_positions WHERE report_id=? "
+                                      "AND instrument_id IS NOT NULL", (earlier["report_id"],)):
+            known = held.get(row["instrument_id"], Decimal(0))
+            held[row["instrument_id"]] = None if known is None or row["quantity_decimal"] is None else known + Decimal(row["quantity_decimal"])
+    result, unproven = {}, {}
+    for instrument in {*past, *booked}:
+        options = lag_options((*past.get(instrument, ()), *booked.get(instrument, ())), base)
+        values = {found.get(instrument, Decimal(0)) for found in reports}
+        if not options or len(values) != 1 or None in values:
+            continue
+        value, = values
+        if earlier:
+            if held.get(instrument, Decimal(0)) is None:
+                continue
+            gap = held.get(instrument, Decimal(0)) + sum((moved for _day, moved in past.get(instrument, ())), Decimal(0)) - value
+            if gap in options:
+                result[instrument] = gap
+        else:
+            unproven[instrument] = options
+    return result, unproven
+
+
 def unbooked_stock_changes(connection, depot_id, as_of):
     """Stückänderungen laut vollständigem Depotbestand ohne passende Buchung; nur Anzeige, keine Korrekturbuchung.
 
@@ -134,7 +273,8 @@ def unbooked_stock_changes(connection, depot_id, as_of):
     Ein alter, gleich gebliebener Unterschied zählt daher nicht. Kapitalmaßnahmen, Eröffnungen und Käufe mit noch
     unbekannter Stückzahl im Fenster lassen keine sichere Aussage zu; das Papier entfällt dann.
     """
-    last_day, start = as_of.isoformat(), (as_of - timedelta(days=CHANGE_WINDOW_DAYS)).isoformat()
+    last_day = as_of.isoformat()
+    start = date.fromordinal(max(1, as_of.toordinal() - CHANGE_WINDOW_DAYS)).isoformat()
     reports = connection.execute(
         "SELECT report_id,as_of FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of<=? AND as_of>="
         "COALESCE((SELECT MAX(as_of) FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of<=?),'') "
@@ -166,21 +306,20 @@ def unbooked_stock_changes(connection, depot_id, as_of):
         "JOIN positions c ON c.event_id=e.event_id AND c.amount_decimal LIKE '-%' WHERE a.depot_account_id=? AND e.booking_date>? "
         "AND e.booking_date<=? AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=e.event_id AND q.instrument_id IS NOT NULL)",
         (depot_id, base, last_day) * 3)}
-    booked = {}
-    for row in connection.execute(
-            "SELECT instrument_id,quantity_decimal,effective_date FROM positions WHERE account_id=? AND instrument_id IS NOT NULL "
-            "AND quantity_decimal IS NOT NULL AND effective_date>? AND effective_date<=?", (depot_id, base, last_day)):
-        booked.setdefault(row["instrument_id"], []).append((row["effective_date"], Decimal(row["quantity_decimal"])))
+    booked = _booked(connection, depot_id, base, last_day)
+    before, unproven = _base_corrections(connection, depot_id, base, held[base], booked)
     result = []
     for instrument in sorted({key for reports in held.values() for found in reports for key in found} - unclear):
         moves, opening = booked.get(instrument, ()), reported(base, instrument)
+        if opening is not None and instrument in before:
+            opening += before[instrument]
 
         def difference(day):
             quantity = reported(day, instrument)
             return None if quantity is None or opening is None else quantity - opening - sum(value for moved, value in moves if moved <= day)
 
         final = difference(ordered[-1])
-        if not final:
+        if not final or final in unproven.get(instrument, ()):
             continue
         lag = [(date.fromisoformat(ordered[-1]) - timedelta(days=offset)).isoformat() for offset in range(_REPORT_LAG_DAYS)]
         if any(final + sum(value for moved, value in moves if day <= moved <= ordered[-1]) == 0 for day in lag):

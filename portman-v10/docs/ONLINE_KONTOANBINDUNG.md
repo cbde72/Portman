@@ -123,10 +123,16 @@ Verwendung erneut geprüft; nach einer Rücknahme gelten sie nicht weiter.
 
 ## Dokumente und gespeicherte Zugänge
 
+Der PDF-Abruf und die Aufnahme der PDFs in die Importvorschau sind vorausgewählt (V10-479); beide Haken lassen sich abwählen.
+
+Für comdirect lädt die Option die PDF-Belege der PostBox ab dem frühesten Startdatum der Konten: ohne Werbung und HTML-Mitteilungen,
+neueste zuerst, höchstens 40 je Abruf. Wegen der Bankgrenze von zehn Anfragen je Minute dauert jedes PDF rund sechs Sekunden. Die Bank
+markiert abgerufene Dokumente als gelesen. Schon übernommene PDFs legt Portman nicht erneut vor.
+
 Die Option für ING lädt die über FinTS verfügbaren PDF-Kontoauszüge. Das ist
 kein vollständiger Postfachabruf. Einzeldokumente können sitzungsgebunden
 heruntergeladen oder ausdrücklich in die Importvorschau aufgenommen werden.
-Für Baader, Renault und comdirect wurde kein nicht belegter Postfachzugriff ergänzt.
+Für Baader und Renault wurde kein nicht belegter Postfachzugriff ergänzt.
 
 Unter „Vorhandene Bankzugänge übernehmen“ können bisherige V10-Zugänge oder
 V09-Zugänge in das aktuelle Profil kopiert werden. V09 verwendet den Scope seines
