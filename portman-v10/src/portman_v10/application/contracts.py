@@ -2439,6 +2439,10 @@ class OpenDocumentCapitalAction:
     reference: str | None
 
 
+# V10-488: Ab diesem Steuerjahr gelten unbefristete Aufträge weiter; frühere Jahre bleiben, wie sie eingetragen sind.
+EXEMPTION_CARRY_FROM_YEAR = 2027
+
+
 @dataclass(frozen=True, slots=True)
 class ExemptionOrder:
     tax_subject_id: str
@@ -2446,7 +2450,14 @@ class ExemptionOrder:
     valid_from: date
     valid_to: date | None
     amount: ExactValue
-    revision: int
+    revision: int                      # 0 = für dieses Jahr nicht selbst eingetragen (carried_from)
+    carried_from: int | None = None    # V10-488: aus diesem früheren Jahr übernommen
+
+    def carried_to(self, tax_year: int) -> "ExemptionOrder | None":
+        """V10-488: Ein unbefristeter Auftrag gilt in späteren Jahren weiter, bis dort ein eigener eingetragen ist."""
+        if self.valid_to is not None or tax_year <= self.tax_year:
+            return None
+        return ExemptionOrder(self.tax_subject_id, tax_year, date(tax_year, 1, 1), None, self.amount, 0, self.tax_year)
 
 
 @dataclass(frozen=True, slots=True)

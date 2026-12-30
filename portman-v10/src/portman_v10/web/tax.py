@@ -67,7 +67,7 @@ def summary_view(summary) -> dict:
     return {
         "order": None if order is None else {
             "input": order.amount.text.replace(".", ","), "valid_from": order.valid_from.isoformat(),
-            "valid_to": order.valid_to.isoformat() if order.valid_to else None, "revision": order.revision,
+            "valid_to": order.valid_to.isoformat() if order.valid_to else None, "revision": order.revision or "", "carried_from": order.carried_from,
         },
         "consumptions": tuple({
             "amount": de_number(item.amount.text, min_decimals=2) + "\u00a0€" if item.amount is not None else UNKNOWN, "meaning": MEANING_LABELS.get(item.meaning, item.meaning),

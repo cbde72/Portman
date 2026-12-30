@@ -81,7 +81,8 @@ def register_tax_page(app, workflow, *, available, all_pages, all_accounts, anal
             values = entered or {
                 "amount": saved["input"] if saved else "", "valid_from": saved["valid_from"] if saved else f"{year}-01-01",
                 "valid_to": saved["valid_to"] or "" if saved else "", "expected_revision": saved["revision"] if saved else ""}
-            result[order["id"]] = {"values": values, "exists": saved is not None, "consumptions": summary["consumptions"],
+            result[order["id"]] = {"values": values, "exists": saved is not None and not saved["carried_from"],
+                                   "carried_from": saved["carried_from"] if saved else None, "consumptions": summary["consumptions"],
                                    "open": entered is not None or chosen == order["id"]}
         return result
 

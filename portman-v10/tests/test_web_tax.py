@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portman_v10.application.contracts import AccountInput, ExemptionOrder, TaxConsumption, TaxSummary
+from portman_v10.application.contracts import AccountInput, ExemptionOrder, ExemptionOrderInput, TaxConsumption, TaxSummary
 from portman_v10.application.loss_pot_reconciliation import LossPotComparison, LossPotReview, LossPotTimingAdjustment
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
@@ -293,6 +293,40 @@ class WebTaxTests(unittest.TestCase):
         self._subject()
         self.assertIn("Kein Freistellungsauftrag", self._get("/neu/steuern"))
         self.assertNotIn("Kein Freistellungsauftrag", self._get("/neu/steuern?jahr=2020"))
+
+    def test_unlimited_order_continues_until_another_amount_is_entered(self):
+        """V10-488: 2027 gilt der Auftrag aus 2026, solange für 2027 nichts eingetragen ist."""
+        key = self._subject().tax_subject_id
+        first = self.workflow.save_exemption_order(ExemptionOrderInput(key, 2026, date(2026, 1, 1), None, ExactValue("800"), None))
+        page = "/neu/steuern?ansicht=freistellung&jahr=2027"
+        html = self._get(page)
+        self.assertIn("Auftrag aus 2026 übernommen", html)
+        self.assertIn("Anderen Betrag eintragen", html)
+        self.assertIn('name="expected_revision" value=""', html)
+        self.assertIn('name="valid_from" type="date" required value="2027-01-01"', html)
+        self.assertNotIn("Auftrag aus", self._get("/neu/steuern?ansicht=freistellung&jahr=2026"))
+        self.assertIsNone(self.workflow.get_tax_summary(key, 2025).order, "nicht rückwirkend")
+        changed = self.workflow.save_exemption_order(ExemptionOrderInput(key, 2026, date(2026, 1, 1), None, ExactValue("700"), first.revision))
+        order = self.workflow.get_tax_summary(key, 2027).order
+        self.assertEqual((order.amount, order.carried_from, order.revision), (ExactValue("700"), 2026, 0), "folgt der Änderung von 2026")
+        response = self.client.post(f"/tax/{key}/order", base_url=BASE_URL, headers=self.headers, data={
+            "_csrf_token": self.token, "tax_year": "2027", "expected_revision": "", "amount": "0", "valid_from": "2027-01-01", "valid_to": ""})
+        self.assertEqual(response.status_code, 303)
+        order = self.workflow.get_tax_summary(key, 2027).order
+        self.assertEqual((order.amount, order.carried_from), (ExactValue("0"), None), "eigener Betrag hat Vorrang, auch 0")
+        self.assertEqual(self.workflow.get_tax_summary(key, 2028).order.carried_from, 2027)
+        self.workflow.save_exemption_order(ExemptionOrderInput(
+            key, 2026, date(2026, 1, 1), date(2026, 12, 31), ExactValue("700"), changed.revision))
+        self.assertEqual(self.workflow.get_tax_summary(key, 2027).order.amount, ExactValue("0"))
+
+    def test_earlier_years_and_limited_orders_do_not_continue(self):
+        key = self._subject().tax_subject_id
+        self.workflow.save_exemption_order(ExemptionOrderInput(key, 2020, date(2020, 1, 1), None, ExactValue("0"), None))
+        self.assertIsNone(self.workflow.get_tax_summary(key, 2023).order, "belegte Vorjahre bleiben unverändert")
+        first = self.workflow.save_exemption_order(ExemptionOrderInput(key, 2026, date(2026, 1, 1), None, ExactValue("800"), None))
+        self.workflow.save_exemption_order(ExemptionOrderInput(
+            key, 2026, date(2026, 1, 1), date(2026, 12, 31), ExactValue("800"), first.revision))
+        self.assertIsNone(self.workflow.get_tax_summary(key, 2027).order)
 
     def test_writes_require_session_token(self):
         response = self.client.post("/tax", base_url=BASE_URL, headers=self.headers,
