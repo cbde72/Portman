@@ -1765,8 +1765,10 @@ class DepotValuation:
     purchase_value: RationalAmount | None = None
     gain_loss: RationalAmount | None = None
     return_ratio: RationalAmount | None = None
-    purchase_source: Literal["fifo", "report", "mixed"] | None = None
+    # partial (V10-482): Kaufwert und Gewinn nur für die Stücke mit belegtem Kaufpreis; uncovered_quantity sind die übrigen.
+    purchase_source: Literal["fifo", "report", "mixed", "partial"] | None = None
     purchase_report_dates: tuple[date, ...] = ()
+    uncovered_quantity: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1887,6 +1889,11 @@ class DepotHolding:
     # Bank und ihr Einstand ist in fifo_cost_basis enthalten; sonst sind sie weder in Stückzahl noch Kaufwert enthalten.
     pending_purchases: tuple[PendingPurchase, ...] = ()
     pending_in_cost: bool = False
+    # V10-482: Einstand nur der belegten Stücke, wenn höchstens ein Zehntel des Bestands keinen Kaufpreis hat (z. B. neue
+    # Sparrate, deren Abrechnung fehlt). fifo_cost_basis bleibt dann unbekannt; Steuer und Verkauf nutzen dies nicht.
+    covered_cost: RationalAmount | None = None
+    covered_cost_currency: str | None = None
+    covered_quantity: RationalAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)

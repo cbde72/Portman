@@ -55,6 +55,7 @@
             <dt>TTWROR</dt><dd>Zeitgewichtete Rendite deiner gesamten Haltezeit, unabhängig von Zeitpunkt und Höhe der Käufe; darunter der Wert pro Jahr. „ab MM.JJJJ“: Davor fehlen Kurse oder Belege. Gleiche Werte wie auf der Seite des Wertpapiers.</dd>
             <dt>Spalten</dt><dd>Die Schalter über der Tabelle blenden Kursentwicklung, Vola, IZF und TTWROR einzeln aus und ein, das Gerät merkt sich die Wahl.</dd>
             <dt>Wertentwicklung</dt><dd>Gewinn oder Verlust deiner Position seit dem Kauf. Prozent und Betrag beziehen sich auf die Stückzahl zum Bewertungsstichtag.</dd>
+            <dt>ohne Kaufpreis</dt><dd>Zu einem kleinen Teil der Stücke fehlt noch der Kaufpreis, z. B. weil die Bank eine Sparrate vor der Abrechnung meldet. Kaufwert und Wertentwicklung gelten dann nur für die übrigen Stücke, der Kurswert für alle. Fehlt er für mehr als 10 % der Stücke, steht „–“.</dd>
             <dt>≈</dt><dd>Gerundete Anzeige; der exakte Wert steht im Tooltip.</dd>
             <dt>Reihenfolge</dt><dd>Aktien vor ETF und sonstigen Wertpapieren; Klick auf einen Spaltenkopf sortiert innerhalb der Gruppen (aufsteigend, absteigend, dann wieder wie zuvor), unbekannte Werte am Ende.</dd>
             <dt>Tasten</dt><dd>← → Stichtag · ↑ ↓ Position · Enter Details · Esc schließen · Strg K oder / Suche · Strg B Seitenleiste</dd>
@@ -76,7 +77,7 @@
     </div>
     {% for total in others %}<div class="kpi">
       <dt{% if total.metric == "purchase_value" %} title="Einstand der angezeigten Stückzahl aus FIFO oder Finanzreport"{% endif %}>{{ total.label }}</dt>
-      <dd>{{ amount(total.amount) }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}</dd>
+      <dd>{{ amount(total.amount) }}{% if total.percent %} <span class="kpi-percent" title="Summe Wertentwicklung ÷ Summe Kaufwert">{{ amount(total.percent, "pill") }}</span>{% endif %} {{ gap_note(total) }}{% if total.amount and rows|selectattr("uncovered")|list %} <span class="chip chip-warn" title="Bei {{ rows|selectattr('uncovered')|list|length }} {{ 'Position' if rows|selectattr('uncovered')|list|length == 1 else 'Positionen' }} fehlt für einzelne Stücke der Kaufpreis; diese Stücke zählen hier nicht mit">nur belegte Stücke</span>{% endif %}</dd>
     </div>{% endfor %}
     {% if day_total %}<div class="kpi" id="nb-total-day" title="{{ day_total.title }}">
       <dt>Zum Vortag</dt>
@@ -131,6 +132,7 @@
             <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
               {% if row.purchase_value %}
                  {% if row.purchase_source in ("report", "mixed") %}<span class="sub" title="Kaufwert des letzten Finanzreports bei passender Stückzahl und unvollständiger FIFO-Kostenbasis">{{ "FIFO + Finanzreport" if row.purchase_source == "mixed" else "aus Finanzreport" }}{% if row.purchase_report_dates %} · {{ row.purchase_report_dates|join(", ") }}{% endif %}</span>
+                 {% elif row.uncovered %}<span class="sub" title="Kaufwert und Wertentwicklung gelten nur für die Stücke mit belegtem Kaufpreis. Meist fehlt noch die Abrechnung des letzten Kaufs.">{{ row.uncovered }} Stück ohne Kaufpreis</span>
                  {% elif row.pending|selectattr("included")|list %}<span class="sub" title="FIFO-Einstand der gebuchten Stücke und Kaufkosten laut Abrechnung. Die Bank hat den Kauf noch nicht gebucht.">Buchungen + Abrechnung</span>
                  {% else %}<span class="sub" title="FIFO-Einstand der angezeigten Stückzahl">aus Buchungen (FIFO)</span>{% endif %}
                {% endif %}
@@ -149,6 +151,7 @@
             <td class="r" data-label="Wertentwicklung" data-sort-value="{{ row.gain_loss_percent.sort if row.gain_loss_percent else '' }}">{{ amount(row.gain_loss_percent, "pill") }}
               <span class="sub" title="Wertentwicklung in EUR bzw. Reportwährung">{{ amount(row.gain_loss) }}</span>
               {% if row.gain_loss and row.purchase_source in ("report", "mixed") %}<span class="sub" title="Aktueller Kurswert minus gekennzeichneter Kaufwert aus Finanzreport bzw. FIFO">{{ "Kurswert − FIFO/Finanzreport" if row.purchase_source == "mixed" else "Kurswert − Finanzreport" }}</span>
+               {% elif row.gain_loss and row.uncovered %}<span class="sub" title="Kurswert minus Kaufwert der Stücke mit belegtem Kaufpreis; {{ row.uncovered }} Stück zählen nicht mit">nur belegte Stücke</span>
                {% elif row.gain_from_bookings == "api" %}<span class="sub" title="Berechnet: Kurswert zum Schlusskurs der Kurs-API minus Kaufwert ({{ 'laut Report' if row.purchase_from_bookings != 'api' else 'FIFO-Einstand aus Buchungen, ohne Gebühren' }})">Kurs-API</span>
               {% elif row.gain_from_bookings == "last_trade" %}<span class="sub" title="Kurswert zum Kurs der letzten Abrechnung minus FIFO-Einstand des Bestands, ohne Gebühren">aus Buchungen</span>
               {% elif row.gain_from_bookings == "valuation" %}<span class="sub" title="Stückzahl am Stichtag × letzter Kurs minus FIFO-Einstand">aus Buchungen</span>

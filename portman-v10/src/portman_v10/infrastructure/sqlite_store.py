@@ -665,6 +665,9 @@ _INTEREST_REVERSAL_SQL = (
     "AND cp.amount_decimal=ltrim({position}.amount_decimal,'-') AND CAST({position}.amount_decimal AS REAL)<0 "
     "AND COALESCE(ce.value_date,ce.booking_date) BETWEEN date(COALESCE(de.value_date,de.booking_date),'-45 days') "
     "AND COALESCE(de.value_date,de.booking_date))")
+_PARTIAL_COST_PART = 10  # V10-482: höchstens ein Zehntel des Bestands ohne Kaufpreis; mehr deutet auf Split oder Lücke
+
+
 class SQLiteStore:
     """Versionierte SQLite-Datei mit schmalen Schreib-/Lesebelegen."""
 
@@ -11048,7 +11051,7 @@ class SQLiteStore:
 
     @staticmethod
     def _fifo_cost_basis(connection: sqlite3.Connection, account_id: str, instrument_id: str, as_of: date,
-                         report_quantity: RationalAmount | None = None):
+                         report_quantity: RationalAmount | None = None, partial: dict | None = None):
         """Summiert bekannte Restkosten der Lots; unbekannte Lots/Aktionen ergeben keinen Teilwert.
 
         Mit report_quantity gilt as_of als Reportstichtag (Nutzerauftrag 8. Dezember 2026, Wertentwicklung aus
@@ -11122,6 +11125,7 @@ class SQLiteStore:
         fees = RationalAmount(0)
         fee_currency = None
         cost_known = fee_known = True
+        costed_quantity, mixed_currency = RationalAmount(0), False
         included = 0
         for row in rows:
             initial = RationalAmount.from_decimal(row["original_quantity_decimal"]) \
@@ -11156,9 +11160,10 @@ class SQLiteStore:
                 cost_known = False
             else:
                 if currency is not None and currency != lot_currency:
-                    cost_known = False
+                    cost_known, mixed_currency = False, True
                 currency = lot_currency
                 total += lot_cost * fraction
+                costed_quantity += remaining
             if lot_fee is None or not row["fee_currency"]:
                 fee_known = False
             else:
@@ -11173,6 +11178,9 @@ class SQLiteStore:
             (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
         ).fetchone()
         known_stock = report_quantity if report_mode else SQLiteStore._index_quantity(stock_row)
+        if (partial is not None and known_stock is not None and not mixed_currency and currency and costed_quantity < known_stock
+                and not known_stock < covered_quantity and not known_stock < (known_stock - costed_quantity) * RationalAmount(_PARTIAL_COST_PART)):
+            partial.update(cost=total, currency=currency, quantity=costed_quantity)
         if known_stock is not None and covered_quantity != known_stock:
             return None, None, "unknown", None, None
         basis = (total, currency, "known") if cost_known and currency else (None, None, "unknown")
@@ -12283,8 +12291,9 @@ class SQLiteStore:
                 for purchase in pending_purchases(self, connection, as_of, tuple(account_ids or ())):
                     pending_by_key.setdefault((purchase.depot_account_id, purchase.instrument_id), []).append(purchase)
             for (account_id, instrument_id), report in sorted(keys.items()):
+                partial = {}
                 fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = (
-                    self._fifo_cost_basis(connection, account_id, instrument_id, as_of) if include_costs
+                    self._fifo_cost_basis(connection, account_id, instrument_id, as_of, partial=partial) if include_costs
                     else (None, None, "unknown", None, None))
                 current_row = connection.execute(
                     "SELECT * FROM balance_index WHERE account_id=? AND asset_key=? AND as_of<=? ORDER BY as_of DESC LIMIT 1",
@@ -12300,6 +12309,8 @@ class SQLiteStore:
                         pending = tuple(replace(item, included=True) if item in included else item for item in pending)
                         fifo_cost_status, pending_in_cost = "known", True
                         fifo_fee_currency = fifo_cost_currency if fifo_fees is not None else None
+                covered = ({"covered_cost": partial["cost"], "covered_cost_currency": partial["currency"], "covered_quantity": partial["quantity"]}
+                           if partial and fifo_cost_status != "known" else {})
                 fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, current_index)
                 if report is None:
                     status = "bookings_only" if current_index is not None else "unknown"
@@ -12328,7 +12339,7 @@ class SQLiteStore:
                                               last_trade_price_currency=last_trade[1] if last_trade else None,
                                               last_trade_price_date=last_trade[2] if last_trade else None,
                                               last_trade_event_id=last_trade[3] if last_trade else None,
-                                              calculated_market_value=valued, pending_purchases=pending))
+                                              calculated_market_value=valued, pending_purchases=pending, **covered))
                     continue
                 report_day = date.fromisoformat(report["as_of"])
                 closing = latest_complete.get(account_id)
@@ -12467,7 +12478,7 @@ class SQLiteStore:
                                           calculated_gain_loss=calculated[1] if calculated else None,
                                           calculated_return_ratio=calculated[2] if calculated else None,
                                           calculated_value_currency=calculated[3] if calculated else None,
-                                          pending_purchases=pending, pending_in_cost=pending_in_cost))
+                                          pending_purchases=pending, pending_in_cost=pending_in_cost, **covered))
             if include_market_data:
                 splits = SplitPriceAdjuster(connection)
                 items = [replace(item, valuation=self._current_valuation(connection, item, splits)) for item in items]
