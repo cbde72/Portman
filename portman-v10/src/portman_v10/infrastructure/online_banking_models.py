@@ -79,6 +79,7 @@ class BankDocument:
     date: str
     content_b64: str = field(repr=False)
     media_type: str = "application/pdf"
+    whole_customer: bool = False  # V10-479: Bank nennt kein Konto zum Dokument (comdirect-PostBox); der Beleg ordnet sich selbst zu
 
 
 @dataclass(frozen=True)

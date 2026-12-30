@@ -6986,7 +6986,7 @@ def create_app(
         """V10-475: Käufe laut Abrechnung, deren Belastung noch nicht gebucht ist, je Position der Bestandsliste."""
         return tuple({"date": neu_view.german_date(item.trade_date), "quantity": neu_view.quantity_text(item.quantity.text),
                       "amount": neu_view.money(_money_view(ExactValue(item.amount.text.removeprefix("-")), item.currency)),
-                      "included": holding.pending_in_cost, "document_url": url_for("open_document", document_id=item.document_id)}
+                      "included": item.included, "document_url": url_for("open_document", document_id=item.document_id)}
                      for holding in holdings for item in getattr(holding, "pending_purchases", ()))
 
     def dashboard_period_start(period, as_of):

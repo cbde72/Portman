@@ -123,7 +123,8 @@ def fetch_history(client, account, ops, source, path, checked, progress, *, star
         notice.warnings.append('Elektronische Kontoauszüge sind nicht die vollständige ING-Post-Box. '
                                'Steuerunterlagen und Wertpapierabrechnungen gegebenenfalls dort herunterladen.')
         if not ops.get(Op.GET_STATEMENT):
-            notice.errors.append('Kein unterstützter Kontoauszugsabruf freigegeben. Dokumente bitte aus der ING-Post-Box herunterladen und im Bankarchiv hinzufügen.')
+            # V10-479: Fehlende PDFs sind Hinweise; als Fehler hielten sie die automatische Übernahme der Buchungen auf.
+            notice.warnings.append('Kein unterstützter Kontoauszugsabruf freigegeben. Dokumente bitte aus der ING-Post-Box herunterladen und im Bankarchiv hinzufügen.')
         else:
             progress(f'Kontoauszüge für {source} werden gesucht …')
             try:
@@ -162,19 +163,20 @@ def fetch_history(client, account, ops, source, path, checked, progress, *, star
                     except fatal:
                         raise
                     except BankingError as error:
-                        batch.errors.append(str(error))
+                        notice.warnings.append(f'Kontoauszug {year}/{number}: {error}')
                     except Exception:
-                        batch.errors.append('Dieser Kontoauszug konnte nicht als PDF abgerufen werden.')
-                notice.errors.append(f'{len(seen)} abholbare Auszüge gemeldet. Die einzelnen Ergebnisse stehen separat in der Vorschau. '
-                                     'Dieser Statushinweis wird nicht importiert.')
+                        notice.warnings.append(f'Kontoauszug {year}/{number} konnte nicht als PDF abgerufen werden.')
+                notice.notices.append(f'{len(seen)} abholbare Auszüge gemeldet.')
+            except FinTSSCARequiredError:
+                notice.warnings.append('Die Bank verlangt für Kontoauszüge eine eigene Freigabe; PDFs wurden nicht abgerufen.')
             except fatal:
                 raise
             except FinTSUnsupportedOperation:
-                notice.errors.append('Die Bank bietet keine unterstützte Auszugsliste an. Kein vollständiger Dokumentenabruf möglich.')
+                notice.warnings.append('Die Bank bietet keine unterstützte Auszugsliste an. Kein vollständiger Dokumentenabruf möglich.')
             except BankingError as error:
-                notice.errors.append(str(error))
+                notice.warnings.append(str(error))
             except Exception:
-                notice.errors.append('Die Kontoauszugsliste konnte nicht abgerufen werden.')
+                notice.warnings.append('Die Kontoauszugsliste konnte nicht abgerufen werden.')
     return batches
 
 

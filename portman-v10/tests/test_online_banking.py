@@ -120,8 +120,7 @@ class JobTests(unittest.TestCase):
                 fetch_provider(provider,dict(username='u',pin='p',product_id='id',client_id='id',client_secret='secret'),
                     cancelled,lambda x:None,lambda x:'123456',None,date.today(),True)
                 self.assertIs(fetch.call_args.kwargs['cancelled'],cancelled)
-                if provider!='comdirect':
-                    self.assertEqual(fetch.call_args.kwargs['fetch_documents'],provider=='ing')
+                self.assertEqual(fetch.call_args.kwargs['fetch_documents'],provider in {'ing','comdirect'})
 
     def test_credentials_are_scoped_by_profile_and_do_not_read_windows_for_comparison(self):
         one=WindowsBankCredentialStore(Path('synthetic-profile-one'))
@@ -246,6 +245,77 @@ class AdapterTests(unittest.TestCase):
         result=fetch_comdirect('u','pin','id','secret',source_root='synthetic',client_factory=Fake,cache=None)
         self.assertEqual(result[0].balances[0].value,'12.34')
         self.assertEqual(result[1].snapshots[0].positions,[])
+        self.assertFalse(any(value.errors for value in result))
+
+
+class ComdirectDocumentTests(unittest.TestCase):
+    """V10-479: PDF-Belege aus der comdirect-PostBox (synthetische Antworten)."""
+    PDF=b'%PDF-1.4\nsynthetic\n%%EOF'
+
+    def fetch(self,rows,contents=None,failure=None,**options):
+        from types import SimpleNamespace
+        from portman_v10.infrastructure.online_comdirect_banking import DOCUMENTS, fetch_comdirect
+        from portman_v10.infrastructure.online_ing_banking import BankingError
+        self.requested=[]
+        test=self
+        class Fake:
+            def __init__(self,*args):
+                pass
+            def login(self,*args):
+                pass
+            def check(self):
+                pass
+            def close(self):
+                pass
+            def request(self,method,path,headers=None):
+                test.assertEqual((method,headers),('GET',{'Accept':'application/pdf'}))
+                key=path.removeprefix('/api/messages/v2/documents/')
+                test.requested.append(key)
+                if key=='fehlt':
+                    raise BankingError('synthetisch')
+                return SimpleNamespace(content=(contents or {}).get(key,test.PDF))
+            def collection(self,path,**_options):
+                if path.endswith('/balances'):
+                    return [{'accountId':'A','account':{'iban':'DETEST'},'balance':{'value':'1','unit':'EUR'}}]
+                if path.endswith('/depots'):
+                    return [{'depotId':'D','depotDisplayId':'0000000002'}]
+                if path==DOCUMENTS:
+                    if failure:
+                        raise failure
+                    return rows
+                return []
+        return fetch_comdirect('u','pin','id','secret',source_root='synthetic',client_factory=Fake,cache=None,today=date(2026,6,30),
+            **{'history_start':date(2026,6,1),'fetch_documents':True,**options})
+
+    @staticmethod
+    def row(key,day='2026-06-10',**values):
+        return {'documentId':key,'name':f'Beleg/{key}\n','dateCreation':day,'mimeType':'application/pdf','advertisement':False,**values}
+
+    def test_only_pdf_receipts_of_the_period_are_loaded_newest_first(self):
+        result=self.fetch([self.row('a'),self.row('b','2026-06-20'),self.row('alt','2026-05-31'),self.row('werbung',advertisement=True),
+            self.row('html',mimeType='text/html'),self.row('fehlt'),self.row('kaputt')],{'kaputt':b'<html>'})
+        self.assertEqual(self.requested,['b','a','fehlt','kaputt'])
+        self.assertEqual([(value.title,value.date,value.whole_customer) for value in result[0].documents],
+            [('Beleg b','2026-06-20',True),('Beleg a','2026-06-10',True)])
+        self.assertFalse(any(value.errors for value in result),'fehlende PDFs halten die Buchungen nicht auf')
+        self.assertTrue(any(value.startswith('2 PDF-Belege konnten nicht') for value in result[0].notices))
+
+    def test_documents_follow_the_earliest_account_start_and_need_the_option(self):
+        rows=[self.row('alt','2026-05-20')]
+        self.fetch(rows,history_starts={source_key('comdirect','comdirect Konto DETEST'):date(2026,5,15)})
+        self.assertEqual(self.requested,['alt'])
+        self.fetch(rows,fetch_documents=False,history_start=date(2026,5,1))
+        self.assertEqual(self.requested,[])
+        self.fetch(rows,history_start=None)
+        self.assertEqual(self.requested,[])
+
+    def test_limit_and_unreadable_postbox_keep_the_other_data(self):
+        from portman_v10.infrastructure.online_ing_banking import BankingError
+        result=self.fetch([self.row(str(number)) for number in range(45)])
+        self.assertEqual(len(result[0].documents),40)
+        self.assertTrue(any(value.startswith('5 weitere PDF-Belege') for value in result[0].notices))
+        result=self.fetch([],failure=BankingError('nicht freigegeben'))
+        self.assertEqual(result[0].balances[0].value,'1')
         self.assertFalse(any(value.errors for value in result))
 
 
@@ -706,6 +776,34 @@ class ImportTests(unittest.TestCase):
         results=self.workflow.get_import_document_results(job.job_id)
         self.assertEqual(len(results),2)
         self.assertTrue(any(result.name.endswith('.pdf') for result in results))
+
+    def test_known_pdf_is_not_offered_again_and_postbox_pdf_needs_any_assigned_account(self):
+        import base64
+        def documents(assignments,**values):
+            value=batch()
+            value.account_names=['ING Konto Test','ING Konto Zwei']
+            value.documents=[BankDocument('ING Konto Zwei','synthetic-document','Beleg','2026-01-02',
+                base64.b64encode(b'%PDF-1.4\nsynthetic-document\n%%EOF').decode('ascii'),**values)]
+            jobs,_=self.workflow._online_runtime()
+            with patch('portman_v10.infrastructure.online_jobs.fetch_provider',return_value=[value]):
+                identity=jobs.start('owner',VALUES)
+                finished(jobs,identity)
+            job=self.workflow.start_online_import('owner',identity,assignments,include_documents=True)
+            self.workflow.wait(job.job_id,5)
+            job,_message=self.workflow.automatically_commit_online_import(job)
+            return sum(row.name.endswith('.pdf') for row in self.workflow.get_import_document_results(job.job_id))
+        first={source_key('ing','ING Konto Test'):self.account.account_id}
+        self.assertEqual(documents(first),0,'Konto des Belegs ist nicht zugeordnet')
+        self.assertEqual(documents(first,whole_customer=True),1)
+        self.assertGreater(self.connection_count(),0,'Buchungen trotz unlesbarem PDF automatisch übernommen')
+        self.assertEqual(documents(first,whole_customer=True),0,'liegt schon zur Prüfung bereit')
+
+    def connection_count(self):
+        connection=self.workflow.store.connect()
+        try:
+            return connection.execute("SELECT count(*) FROM events WHERE kind='CASH_BOOKING'").fetchone()[0]
+        finally:
+            connection.close()
 
     def test_credentials_migration_does_not_replace_existing_profile_credentials(self):
         _jobs,_store=self.workflow._online_runtime()

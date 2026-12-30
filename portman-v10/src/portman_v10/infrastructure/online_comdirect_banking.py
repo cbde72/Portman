@@ -1,4 +1,5 @@
 """Read-only comdirect REST import. Tokens live only for one preview fetch."""
+import base64
 import json
 import re
 import time
@@ -10,13 +11,16 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
-from .online_banking_models import Balance, BankTransaction, ImportBatch, OnlineAccountSource, Position, Snapshot, digest, asset_type
+from .online_banking_models import Balance, BankDocument, BankTransaction, ImportBatch, OnlineAccountSource, Position, Snapshot, digest, asset_type
 from .online_ing_banking import BankingError, Cancelled, decimal_value
 from .online_comdirect_requests import REQUEST_QUEUE, retry_delay
 from .online_comdirect_cache import FETCH_CACHE
 
 BASE = 'https://api.comdirect.de'
 SOURCE = 'Online comdirect'
+DOCUMENTS = '/api/messages/clients/user/v2/documents'
+MAX_DOCUMENTS = 40                    # Bankgrenze 10 Anfragen je Minute und 10 Minuten Sitzung: rund vier Minuten für Belege
+MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
 SESSIONS = '/api/session/clients/user/v1/sessions'
 
 
@@ -246,11 +250,54 @@ def parse_transactions(rows, source, start, end):
     return result
 
 
+def _fetch_documents(client, batch, start, end, progress):
+    """V10-479: PDF-Belege aus der PostBox, neueste zuerst; ein Fehler hier hält Salden und Umsätze nicht auf.
+
+    Laut Schnittstellenbeschreibung markiert der Abruf ein Dokument in der PostBox als gelesen."""
+    progress('comdirect-PostBox wird gelesen …')
+    loaded = failed = size = 0
+    try:
+        rows = [row for row in client.collection(DOCUMENTS, params={'paging-count': 1000})
+                if row.get('mimeType') == 'application/pdf' and row.get('advertisement') is not True
+                and start.isoformat() <= str(row.get('dateCreation') or '')[:10] <= end.isoformat()]
+        rows.sort(key=lambda row: str(row['dateCreation']), reverse=True)
+        for row in rows[:MAX_DOCUMENTS]:
+            if size > MAX_DOCUMENT_BYTES:
+                break
+            progress(f'comdirect: PDF-Beleg {loaded + failed + 1} von {min(len(rows), MAX_DOCUMENTS)} wird geladen …')
+            try:
+                key = identifier(row.get('documentId'))
+                content = client.request('GET', '/api/messages/v2/documents/' + quote(key, safe=''),
+                                         headers={'Accept': 'application/pdf'}).content
+                if not content.startswith(b'%PDF-') or b'%%EOF' not in content[-4096:]:
+                    raise BankingError('Kein vollständiges PDF.')
+            except Cancelled:
+                raise
+            except BankingError:
+                failed += 1
+                if failed >= 3 and not loaded:
+                    break  # Zugriff offenbar nicht freigegeben; nicht jedes Dokument einzeln versuchen
+                continue
+            size, loaded = size + len(content), loaded + 1
+            title = re.sub(r'[\\/:*?"<>|\s]+', ' ', str(row.get('name') or 'comdirect Dokument'))[:80].strip()
+            batch.documents.append(BankDocument(batch.account_names[0], digest(key)[:24], title, str(row['dateCreation'])[:10],
+                                                base64.b64encode(content).decode('ascii'), whole_customer=True))
+        batch.notices.append(f'{loaded} PDF-Belege aus der PostBox geladen (Eingang ab {start:%d.%m.%Y}).')
+        if failed:
+            batch.notices.append(f'{failed} PDF-Belege konnten nicht geladen werden; bitte später erneut abrufen.')
+        if len(rows) > loaded + failed:
+            batch.notices.append(f'{len(rows) - loaded - failed} weitere PDF-Belege wurden ausgelassen; dafür einen kürzeren Zeitraum wählen.')
+    except Cancelled:
+        raise
+    except BankingError as error:
+        batch.notices.append(f'comdirect-PostBox nicht vollständig gelesen: {error}')
+
+
 def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                     cancelled=lambda: False, progress=lambda message: None,
                     challenge=lambda auth: None, client_factory=ComdirectClient,
                     today=None, history_start=None, history_end=None, history_starts=None,
-                    cache=FETCH_CACHE, refresh=False):
+                    cache=FETCH_CACHE, refresh=False, fetch_documents=False):
     """Build import previews; never write bank responses or portfolio data."""
     today = today or date.today()
     history_end = history_end or today
@@ -261,7 +308,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
     if cancelled():
         raise Cancelled('Abruf abgebrochen.')
     cache_key = digest([str(Path(source_root).resolve()), user.strip(), pin, client_id.strip(),
-                        client_secret.strip(), str(today), str(history_start), str(history_end),
+                        client_secret.strip(), str(today), str(history_start), str(history_end), str(bool(fetch_documents)),
                         *(f'{key}:{value}' for key, value in sorted((history_starts or {}).items()))])
     fetched_at = cache.clock() if cache is not None else None
     if cache is not None and refresh:
@@ -370,6 +417,12 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                 batch.notices.append('Bestand zum Abrufdatum; Einstandswerte werden nur übernommen, wenn comdirect sie in EUR liefert.')
             fill(batch, holdings)
         client.check()
+        if fetch_documents and history_start is not None and batches:
+            # Belege ab dem frühesten Startdatum der eigenen Konten; jede Datei kostet wegen des Abruflimits rund sechs Sekunden.
+            from .online_jobs import source_key
+            planned = [(history_starts or {}).get(source_key('comdirect', name), history_start)
+                       for name in {name for batch in batches if batch.balances for name in batch.account_names}]
+            _fetch_documents(client, batches[0], min(planned, default=history_start), history_end, progress)
         if not batches:
             raise BankingError('comdirect hat keine Konten oder Depots geliefert.')
         if cache is not None and not any(batch.errors for batch in batches):

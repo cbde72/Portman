@@ -13,6 +13,7 @@ from portman_v10.application.online_banking import IDENTIFIER_CONTEXTS, PROVIDER
 from .file_credentials import FileBankCredentialStore
 from .online_jobs import DEFAULT_HISTORY_DAYS, OnlineBankingJobs, source_key
 from .windows_credentials import WindowsBankCredentialStore, CredentialStoreError
+from portman_v10.infrastructure.pending_purchases import expected_debit
 
 
 # V10-353: Tage vor dem Ausgangstag für nachgereichte Buchungen; Dubletten überspringt der Import.
@@ -198,8 +199,8 @@ class OnlineServiceMixin:
                     check.update(state="ok", message="Saldo stimmt überein.")
                 elif not imported:
                     check.update(state="pending", message="Umsätze dieses Abrufs sind noch nicht übernommen.")
-                elif (debits := self.store.announced_purchase_debits(account.account_id, account.currency, day)) and (
-                        difference == -sum(Decimal(value.text) for value in debits)):
+                elif (debits := [item for item in self.store.announced_purchase_debits(account.account_id, account.currency, day)
+                                 if expected_debit(item, day)]) and difference == -sum(Decimal(item.amount.text) for item in debits):
                     # V10-476: Die Bank zieht die Käufe schon vom Saldo ab, liefert sie aber noch nicht als Umsatz.
                     count = "einen angekündigten Kauf" if len(debits) == 1 else f"{len(debits)} angekündigte Käufe"
                     check.update(state="explained", message=f"Erklärt durch {count}: Die Abrechnung liegt vor, der Umsatz der Bank fehlt noch.")
@@ -210,6 +211,12 @@ class OnlineServiceMixin:
                         since=today - timedelta(days=HISTORY_LIMIT_DAYS), until=day)
                     hint = (f"Zuletzt bestätigter Saldo: {_german_day(verified)}. Umsätze ab dann prüfen."
                             if verified else "In den letzten 400 Tagen gibt es keinen bestätigten Saldo; Umsätze und Auszüge prüfen.")
+                    # V10-478: Bleibt der angekündigte Umsatz aus, fehlt eine Buchung; die Abrechnung ist dann nur der Hinweis.
+                    late = [item for item in self.store.announced_purchase_debits(account.account_id, account.currency, day)
+                            if not expected_debit(item, day)]
+                    if late:
+                        hint = (f"{'Zu einer älteren Kaufabrechnung' if len(late) == 1 else f'Zu {len(late)} älteren Kaufabrechnungen'} fehlt der Umsatz der Bank "
+                                f"(erwartet ab {_german_day(min(item.debit_date or item.trade_date for item in late))}). ") + hint
                     check.update(state="different", message=hint)
             checks.append(check)
         return checks
@@ -436,7 +443,7 @@ class OnlineServiceMixin:
                 return self.get_job(job['import_job'])
             self._validate_online_assignments(owner, identity, assignments)
             entries = jobs.batches(owner,identity)
-            documents = []
+            documents, known = [], False
             targets = {}
             for provider,batch in entries:
                 if batch.errors:
@@ -465,13 +472,21 @@ class OnlineServiceMixin:
                     if any(payload['batch'][name] for name in ('transactions','balances','snapshots')):
                         document,_ = self.storage.add(DocumentUpload(PROVIDERS[provider]+'-Onlineabruf.bank.json',content),online=True)
                         documents.append(document.document_id)
-                    if include_documents:
-                        for item in batch.documents:
-                            if item.account != source:
-                                continue
-                            _,content = self.get_online_document(owner,identity,source_key(provider,item.external_id+item.account))
-                            result = self.upload_document(DocumentUpload(item.title+'.pdf',content))
-                            documents.append(result.document.document_id)
+            for provider,batch in entries if include_documents else ():
+                assigned = any(assignments.get(source_key(provider,name)) for other,value in entries if other == provider
+                               for name in value.account_names)
+                for item in batch.documents:
+                    if not (assigned if item.whole_customer else not batch.errors and assignments.get(source_key(provider,item.account))):
+                        continue
+                    _,content = self.get_online_document(owner,identity,source_key(provider,item.external_id+item.account))
+                    result = self.upload_document(DocumentUpload(item.title+'.pdf',content))
+                    # V10-479: Ein schon übernommener Beleg käme sonst bei jedem Abruf erneut zur Prüfung.
+                    if not (result.identical_content_already_stored and self.store.previous_imports_for_documents((result.document.document_id,))):
+                        documents.append(result.document.document_id)
+                    else:
+                        known = True
+            if not documents and known:
+                raise OnlineBankingError('Alle abgerufenen PDFs sind bereits übernommen oder liegen zur Prüfung bereit; es gibt nichts Neues.')
             if not documents:
                 raise OnlineBankingError('Bitte mindestens eine fehlerfreie Bankquelle einem V10-Konto zuordnen.')
             self._online_bindings(assignments)
