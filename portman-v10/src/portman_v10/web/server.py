@@ -6889,7 +6889,7 @@ def create_app(
         names = {depot.account_id: depot.name for depot in scoped}
         banks = {depot.account_id: depot.institution for depot in scoped}
         allocation = {"klasse": [], "depot": []}
-        movers, activities = [], []
+        movers, activities, unbooked = [], [], []
         overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [], "day": None, "day_movers": [],
                     "missing_movers": 0, "unvalued": 0, "error": None}
         if weighting is None:
@@ -6950,13 +6950,22 @@ def create_app(
             for depot in scoped:
                 page = workflow.list_depot_activities(depot.account_id, limit=DASHBOARD_LIST_ROWS, as_of=as_of)
                 activities.extend(page.items)
+                unbooked.extend(getattr(workflow, "list_unbooked_stock_changes", lambda *_args: ())(depot.account_id, as_of))
             unique = {item.event_id: item for item in activities}
             recent = sorted(unique.values(), key=lambda item: (item.booking_date, item.event_id), reverse=True)[:DASHBOARD_LIST_ROWS]
+            rows = []
             for item in recent:
                 view = activity_view(item, lambda account_id: names.get(account_id))
-                overview["activities"].append({**security(item.instrument_id), "kind": view["kind"],
+                rows.append((item.booking_date, {**security(item.instrument_id), "kind": view["kind"],
                     "date": neu_view.german_date(item.booking_date), "amount": neu_view.money(view["amount"]),
-                    "url": url_for("transaction_detail", event_id=item.event_id)})
+                    "url": url_for("transaction_detail", event_id=item.event_id)}))
+            for change in unbooked:  # V10-474: steht schon im Depotbestand, die Bank hat die Buchung noch nicht geliefert
+                outflow = change.quantity.text.startswith("-")
+                rows.append((change.as_of, {**security(change.instrument_id), "kind": "Abgang laut Bank" if outflow else "Zugang laut Bank",
+                    "date": neu_view.german_date(change.as_of), "amount": None,
+                    "quantity": ("" if outflow else "+") + neu_view.quantity_text(change.quantity.text)}))
+            rows.sort(key=lambda entry: entry[0], reverse=True)
+            overview["activities"] = [row for _day, row in rows][:DASHBOARD_LIST_ROWS]
         except ApplicationError as failure:
             overview["error"] = failure.message
         return overview

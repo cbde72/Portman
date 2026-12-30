@@ -1,0 +1,194 @@
+"""V10-474: Käufe aus dem Baader-Onlineabruf und Zugänge, die erst der Depotbestand nennt (synthetische Daten)."""
+from datetime import date
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from portman_v10.application.contracts import (
+    AccountInput, CommitImport, ConflictDecision, ExecuteRollback, InstrumentIdentifier, InstrumentInput, RollbackSelection,
+    SecurityDeliveryInput,
+)
+from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.online_banking_models import BankTransaction, ImportBatch, Position, Snapshot
+from portman_v10.infrastructure.online_jobs import source_key
+from portman_v10.infrastructure.online_purchases import purchase_of
+from portman_v10.web.server import create_app
+from test_baader_crypto import NOTE
+from test_baader_statement import STATEMENT_WITH_QUANTITY, TRADE
+from test_online_banking import finished
+import test_baader_statement
+
+VALUES = dict(provider="baader", fints_username="synthetic-user", fints_pin="synthetic-pin", product_id="synthetic-product",
+              history_start="2026-01-01")
+KONTO, DEPOT = "ZERO Konto Test", "ZERO Depot Test"
+ISIN = "DE000BASF111"
+KAUF = f"BASF SE NA O.N. ISIN {ISIN} STK 0,608"
+SETTLEMENT = TRADE.replace("STK 2  BASF SE  EUR 60,00", "STK 0,608  BASF SE  EUR 197,3684")
+
+
+def cash(key, amount, purpose, day="2026-06-02", value_date="2026-06-04"):
+    return BankTransaction(KONTO, key, day, "BANK_BOOKING", amount, "EUR", value_date=value_date, purpose=purpose, raw_text="\n" + purpose)
+
+
+class PurchaseTextTests(unittest.TestCase):
+    def test_only_unambiguous_purchases_are_recognized(self):
+        def read(text, amount="-25.00", value_date="2026-06-04"):
+            return purchase_of(text, amount, "EUR", "2026-06-02", value_date)
+        self.assertEqual(read(KAUF), ("security", ISIN, "0.608"))
+        self.assertEqual(read(f"MUSTER INC.A DL-,0001 ISIN{ISIN} STK 1.250,5"), ("security", ISIN, "1250.5"))
+        self.assertEqual(read("KRY 000000012345 Muster Coin STK 0,00050000 Kurs EUR 50.000,000"), ("crypto", "Muster Coin", "0.0005"))
+        self.assertIsNone(read(KAUF, "25.00"), "Gutschrift")
+        self.assertIsNone(read(KAUF + " 12345678", value_date="2026-06-01"), "Dividende oder Storno mit Vorgangsnummer")
+        self.assertIsNone(read(KAUF, value_date="2026-06-01"), "Valuta vor dem Buchungstag")
+        self.assertIsNone(read(KAUF, value_date=None))
+        self.assertIsNone(read("KRY 000000012345 Muster Coin STK 0,00050000 Kurs EUR 60.000,000"), "Stück × Kurs passt nicht")
+        self.assertIsNone(read("Einzug Sparplan mit ISIN " + ISIN))
+
+
+@patch("portman_v10.infrastructure.document_storage.os.link",
+       side_effect=lambda source, destination: Path(destination).write_bytes(Path(source).read_bytes()))
+class OnlinePurchaseTests(unittest.TestCase):
+    setUp = test_baader_statement.BaaderStatementTest.setUp
+    _import = test_baader_statement.BaaderStatementTest._import
+    _query = test_baader_statement.BaaderStatementTest._query
+    _lots = test_baader_statement.BaaderStatementTest._lots
+
+    def _fetch(self, transactions=(), quantities=None, day="2026-06-30"):
+        batches, targets = [], {}
+        if transactions:
+            batches.append(ImportBatch("konto.bank", "konto", source_sheet="Online Baader", account_names=[KONTO], transactions=list(transactions)))
+            targets[source_key("baader", KONTO)] = self.cash.account_id
+        if quantities is not None:
+            positions = [Position(isin, name, isin=isin, quantity=quantity, value="100") for isin, (name, quantity) in quantities.items()]
+            batches.append(ImportBatch("depot.bank", "depot" + day, source_sheet="Online Baader", account_names=[DEPOT],
+                                       snapshots=[Snapshot(DEPOT, day[:7], day, "Online Baader", positions)]))
+            targets[source_key("baader", DEPOT)] = self.depot.account_id
+        jobs, _ = self.workflow._online_runtime()
+        with patch("portman_v10.infrastructure.online_jobs.fetch_provider", return_value=batches):
+            identity = jobs.start("owner", VALUES)
+            self.assertEqual(finished(jobs, identity)["state"], "completed")
+        job = self.workflow.wait(self.workflow.start_online_import("owner", identity, targets).job_id, 10)
+        return self.workflow.automatically_commit_online_import(job)[0]
+
+    def _commit(self, name, text):
+        job, preview, review = self._import(name, text)
+        for state in review.items:
+            if state.automatic_action is None:  # wie die Bestätigung „Zuordnen“ auf der Importseite
+                item = next(value for value in preview.items if value.candidate_id == state.candidate_id)
+                target, = {value.related_event_id for value in item.conflicts if value.related_event_id}
+                preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(
+                    item.candidate_id, "link", target_id=target, candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, job.import_id))
+        return job
+
+    def _rollback(self, *import_ids):
+        plan = self.workflow.preview_rollback(RollbackSelection(import_ids))
+        self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurück-" + import_ids[0]))
+
+    def _purchases(self):
+        return self._query("SELECT q.account_id,q.quantity_decimal,q.effective_date,p.amount_decimal FROM events e "
+                           "JOIN positions q ON q.event_id=e.event_id AND q.instrument_id IS NOT NULL "
+                           "JOIN positions p ON p.event_id=e.event_id AND p.currency IS NOT NULL WHERE e.kind='BUY'")
+
+    def _tile(self, day="2026-06-30"):
+        html = create_app(self.workflow, profile="test-web").test_client().get(
+            f"/neu/?date={day}", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        return html[html.index('id="db-activities"'):html.index('id="db-movers"')]
+
+    def test_purchase_is_booked_and_settlement_completes_it(self, _link):
+        fetched = self._fetch([cash("kauf", "-120.00", KAUF), cash("einlage", "250.00", "Max Muster")])
+        self.assertEqual(self._purchases(), [(self.depot.account_id, "0.608", "2026-06-02", "-120")])
+        self.assertEqual(self._lots(), [("0.608", None, None, None, None)], "Einstand bleibt bis zur Abrechnung offen")
+        activity, = self.workflow.list_depot_activities(self.depot.account_id).items
+        self.assertEqual((activity.kind, activity.instrument_id), ("BUY", self.instrument.instrument_id))
+        settled = self._commit("abrechnung.pdf", SETTLEMENT)
+        self.assertEqual(len(self._purchases()), 1)
+        self.assertEqual(self._lots(), [("0.608", "120", "EUR", "0", "EUR")])
+        self._rollback(settled.import_id)
+        self.assertEqual(self._lots(), [("0.608", None, None, None, None)])
+        self._rollback(fetched.import_id)
+        self.assertEqual((self._purchases(), self._lots(), self._query("SELECT 1 FROM events WHERE kind='CASH_BOOKING'")), ([], [], []))
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_statement_and_online_fetch_are_one_purchase_in_either_order(self, _link):
+        for statement_first in (False, True):
+            with self.subTest(statement_first=statement_first):
+                steps = [lambda: self._fetch([cash("kauf", "-120.00", KAUF), cash("einlage", "250.00", "Max Muster", "2026-06-01", "2026-06-01")]),
+                         lambda: self._commit("auszug.pdf", STATEMENT_WITH_QUANTITY + "\n" * statement_first)]
+                jobs = [step() for step in (steps[::-1] if statement_first else steps)]
+                self.assertEqual(self._purchases(), [(self.depot.account_id, "0.608", "2026-06-02", "-120")])
+                self.assertEqual(len(self._lots()), 1)
+                self.assertEqual(self._query("SELECT count(*) FROM positions WHERE amount_decimal='-120'"), [(1,)])
+                self._rollback(*(job.import_id for job in jobs))
+                self.assertEqual(self._purchases(), [])
+
+    def test_crypto_purchase_has_cost_and_accepts_the_settlement(self, _link):
+        crypto = self.store.save_account(AccountInput("Krypto", "position", "crypto", "Baader Bank",
+                                                      reference_account_id=self.cash.account_id), None)
+        self.store.save_instrument(InstrumentInput("Muster Coin", "crypto", identifiers=(
+            InstrumentIdentifier("instrument", "ticker", "standard", "MCN"),)), None)
+        text = "KRY 000000012345 Muster Coin STK 0,00050000 Kurs EUR 50.000,000"
+        self._fetch([cash("coin", "-25.00", text, "2026-06-04", "2026-06-04"), cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(sorted(self._purchases()), sorted([(crypto.account_id, "0.0005", "2026-06-04", "-25"),
+                                                            (self.depot.account_id, "0.608", "2026-06-02", "-120")]))
+        cost = "SELECT original_cost_decimal,fee_decimal FROM acquisition_lots WHERE account_id=?"
+        self.assertEqual(self._query(cost, crypto.account_id), [("25", "0")])
+        self._commit("krypto.pdf", NOTE)
+        self.assertEqual(len(self._purchases()), 2)
+        self.assertEqual(self._query(cost, crypto.account_id), [("25", "0")])
+
+    def test_new_security_is_booked_once_the_depot_report_names_it(self, _link):
+        isin = "US0378331005"
+        job = self._fetch([cash("neu", "-50.00", f"MUSTER INC. ISIN {isin} STK 0,25")],
+                          {ISIN: ("BASF SE", "1"), isin: ("Muster Inc.", "0.25")})
+        self.assertEqual(self._purchases(), [], "unbekanntes Papier: der Depotbestand wartet auf die Bestätigung")
+        preview = self.workflow.get_import_preview(job.import_id)
+        item, = preview.items
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(
+            item.candidate_id, "accept", candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "bestand"))
+        self.assertEqual([row[1] for row in self._purchases()], ["0.25"])
+
+    def test_purchase_of_an_earlier_fetch_is_completed_by_the_next_one(self, _link):
+        with patch("portman_v10.infrastructure.online_purchases.book_online_purchases", return_value=set()):
+            self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._purchases(), [])
+        for day in ("2026-06-29", "2026-06-30"):
+            self._fetch([cash("kauf", "-120.00", KAUF)], {ISIN: ("BASF SE", "0.608")}, day)
+            self.assertEqual(self._purchases(), [(self.depot.account_id, "0.608", "2026-06-02", "-120")])
+
+    def test_shares_already_delivered_by_hand_are_not_counted_twice(self, _link):
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput("lieferung", "inbound", self.depot.account_id, self.instrument.instrument_id,
+                                                                     ExactValue("0.608"), date(2026, 6, 3), revision))
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._purchases(), [])
+
+    def test_stock_increase_without_booking_is_shown_until_the_booking_arrives(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "1")}, day="2026-05-29")
+        self.assertNotIn("laut Bank", self._tile("2026-05-31"), "Erster Bestand ohne Vergleich")
+        self._fetch(quantities={ISIN: ("BASF SE", "1.608")}, day="2026-06-03")
+        self._fetch(quantities={ISIN: ("BASF SE", "1.608")}, day="2026-06-04")
+        change, = self.workflow.list_unbooked_stock_changes(self.depot.account_id, date(2026, 6, 30))
+        self.assertEqual((change.instrument_id, change.as_of, change.quantity.text), (self.instrument.instrument_id, date(2026, 6, 3), "0.608"))
+        tile = self._tile()
+        self.assertIn("Zugang laut Bank", tile)
+        self.assertIn("+0,608&nbsp;Stück", tile)
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self.workflow.list_unbooked_stock_changes(self.depot.account_id, date(2026, 6, 30)), ())
+        tile = self._tile()
+        self.assertNotIn("laut Bank", tile)
+        self.assertIn("Kauf", tile)
+
+    def test_report_lagging_behind_a_booked_purchase_is_no_outflow(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "1")}, day="2026-06-01")
+        self._fetch([cash("kauf", "-120.00", KAUF)], {ISIN: ("BASF SE", "1")}, "2026-06-03")
+        self.assertEqual(self.workflow.list_unbooked_stock_changes(self.depot.account_id, date(2026, 6, 3)), ())
+        self._fetch(quantities={ISIN: ("BASF SE", "0.5")}, day="2026-06-20")
+        change, = self.workflow.list_unbooked_stock_changes(self.depot.account_id, date(2026, 6, 20))
+        self.assertEqual(change.quantity.text, "-1.108")
+        self.assertIn("Abgang laut Bank", self._tile("2026-06-20"))
+
+
+if __name__ == "__main__":
+    unittest.main()
