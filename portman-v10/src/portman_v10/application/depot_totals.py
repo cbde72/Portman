@@ -70,6 +70,14 @@ def _value_at_quantity(quote: DepotValuation, holding: DepotHolding) -> DepotVal
         reported = RationalAmount.from_decimal(holding.purchase_value.text)
         if reported.numerator >= 0:
             purchase, source, report_dates = reported, "report", (holding.report_as_of,)
+    if (purchase is None and market is not None and holding.fifo_cost_basis is None and holding.covered_cost is not None
+            and holding.covered_cost.numerator > 0 and holding.covered_cost_currency == quote.currency and quote.currency
+            and holding.status not in {"unknown", "conflict"}):
+        # V10-482: Gewinn und Rendite nur der Stücke mit belegtem Kaufpreis; der Kurswert gilt für den ganzen Bestand.
+        gain = holding.covered_quantity * quote.unit_value - holding.covered_cost
+        return replace(quote, market_value=market, purchase_value=holding.covered_cost, gain_loss=gain,
+                       return_ratio=gain / holding.covered_cost, purchase_source="partial", purchase_report_dates=(),
+                       uncovered_quantity=quantity - holding.covered_quantity)
     gain = market - purchase if market is not None and purchase is not None else None
     return replace(quote, market_value=market, purchase_value=purchase, gain_loss=gain,
                    return_ratio=gain / purchase if gain is not None and purchase.numerator else None,
@@ -110,13 +118,17 @@ def _combined_valuation(members) -> DepotValuation | None:
     market = sum((value.market_value for value in values), RationalAmount(0))
     purchase = (sum((value.purchase_value for value in values), RationalAmount(0))
                 if all(value.purchase_value is not None for value in values) else None)
-    gain = market - purchase if purchase is not None else None
+    uncovered = [value.uncovered_quantity for value in values if value.uncovered_quantity is not None]
+    gain = (sum((value.gain_loss for value in values), RationalAmount(0)) if uncovered else market - purchase) if purchase is not None else None
     sources = {value.purchase_source for value in values}
     source = (sources.pop() if len(sources) == 1 else "mixed") if purchase is not None else None
+    if uncovered and source is not None:
+        source = "partial"
     dates = tuple(sorted({day for value in values for day in value.purchase_report_dates})) if purchase is not None else ()
     return replace(first, market_value=market, purchase_value=purchase, gain_loss=gain,
                    return_ratio=gain / purchase if gain is not None and purchase.numerator else None,
-                   purchase_source=source, purchase_report_dates=dates)
+                   purchase_source=source, purchase_report_dates=dates,
+                   uncovered_quantity=sum(uncovered, RationalAmount(0)) if uncovered and purchase is not None else None)
 
 
 def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], int]) -> DepotHolding:
@@ -128,8 +140,9 @@ def _with_calculated(holding: DepotHolding, calculated: dict[tuple[str, str], in
         valuation = holding.valuation
         currency = valuation.currency
         fallback = valuation.purchase_source == "report"
-        purchase = valuation.purchase_value if fallback else holding.fifo_cost_basis
-        purchase_currency = currency if fallback else holding.fifo_cost_currency
+        valued = valuation.purchase_source in {"report", "partial"}
+        purchase = valuation.purchase_value if valued else holding.fifo_cost_basis
+        purchase_currency = currency if valued else holding.fifo_cost_currency
         for metric, value, value_currency in (("market_value", valuation.market_value, currency),
                 ("purchase_value", purchase, purchase_currency),
                 ("gain_loss", valuation.gain_loss, currency)):

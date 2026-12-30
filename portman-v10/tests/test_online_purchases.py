@@ -478,6 +478,34 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(self._lots(), [("0.608", None, None, None, None)])
         self.assertEqual(self.workflow.check_integrity().findings, ())
 
+    def test_small_part_without_cost_keeps_the_performance_of_the_documented_shares(self, _link):
+        """V10-482: Bank meldet eine neue Rate vor deren Abrechnung (wie beim FNZ-Onlineabruf)."""
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._commit("kauf.pdf", TRADE)  # 2 Stück zu 120 EUR
+        self._fetch([cash("kauf", "-120.00", KAUF.replace("0,608", "2"))])
+
+        def value(day, quantity):
+            self._fetch(quantities={ISIN: ("BASF SE", quantity)}, day=day)  # Kurswert laut Bank immer 100 EUR
+            view = self.workflow.get_depot_holdings(date.fromisoformat(day), (self.depot.account_id,), include_history=False)
+            return view, view.items[0].valuation
+        _view, full = value("2026-06-10", "2")
+        self.assertEqual((full.purchase_source, full.gain_loss.display(2), full.uncovered_quantity), ("fifo", "-20.00", None))
+        view, part = value("2026-06-20", "2.2")
+        self.assertEqual((part.purchase_source, part.uncovered_quantity.display(3), part.market_value.display(2)), ("partial", "0.200", "100.00"))
+        self.assertEqual((part.purchase_value.display(2), part.gain_loss.display(2)), ("120.00", "-29.09"), "2 von 2,2 Stück")
+        self.assertEqual(part.return_ratio, part.gain_loss / part.purchase_value)
+        self.assertIsNone(view.items[0].fifo_cost_basis, "Einstand des ganzen Bestands bleibt unbekannt")
+        ratio, = {item.ratio.display(4) for item in view.returns_with_calculated}
+        self.assertEqual(ratio, part.return_ratio.display(4))
+        page = self._page("/neu/bestand?date=2026-06-20")
+        self.assertIn("0,2 Stück ohne Kaufpreis", page)
+        self.assertIn("nur belegte Stücke", page)
+        self.assertIn("Für einzelne Stücke fehlt noch der Kaufpreis", self._page("/neu/?date=2026-06-20"))
+        _view, split = value("2026-06-25", "4")
+        self.assertEqual((split.purchase_value, split.gain_loss, split.uncovered_quantity), (None, None, None), "z. B. nicht gebuchter Split")
+        _view, less = value("2026-06-28", "1.9")
+        self.assertEqual((less.purchase_value, less.uncovered_quantity), (None, None), "fehlender Verkauf ist kein fehlender Kaufpreis")
+
     def test_released_settlement_and_deleted_delivery_bring_the_online_purchase_back(self, _link):
         self._commit("abrechnung.pdf", SETTLEMENT)
         self._fetch([cash("kauf", "-120.00", KAUF)])

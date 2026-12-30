@@ -536,6 +536,8 @@ def _valuation_view(item) -> dict | None:
             "source": value.source, "gain_loss": _cent_rational_view(value.gain_loss, value.currency, signed=True),
             "purchase_value": _cent_rational_view(value.purchase_value, value.currency),
             "purchase_source": getattr(value, "purchase_source", None),
+            "uncovered": (neu_view.quantity_text(_quantity_text(value.uncovered_quantity))
+                          if getattr(value, "uncovered_quantity", None) is not None else None),
             "purchase_report_dates": tuple(day.strftime("%d.%m.%Y") for day in getattr(value, "purchase_report_dates", ())),
             "fx_rate": (_quantity_text(value.price / value.unit_value)
                         if value.price is not None and value.unit_value is not None and value.unit_value.numerator != 0
@@ -4649,7 +4651,7 @@ def create_app(
                                      "by_last_trade": False}
                 elif valuation["source"] != "api":
                     report_values = None
-                if valuation.get("purchase_source") in {"report", "mixed"} and valuation.get("purchase_value"):
+                if valuation.get("purchase_source") in {"report", "mixed", "partial"} and valuation.get("purchase_value"):
                     purchase_value = valuation["purchase_value"]
                     purchase_source = valuation["purchase_source"]
                     purchase_report_dates = valuation["purchase_report_dates"]
@@ -4674,6 +4676,7 @@ def create_app(
                 "valued_by_bank_value": bool(valuation and valuation["source"] == "report_value"),
                 "purchase_value": neu_view.money(_cent_view(purchase_value)),
                 "purchase_source": purchase_source, "purchase_report_dates": purchase_report_dates,
+                "uncovered": valuation.get("uncovered") if valuation else None,
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],
                 "entry_basis": row["entry_basis"], "entry_document_url": row["entry_document_url"],
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
@@ -6927,6 +6930,8 @@ def create_app(
                         "amount": neu_view.money(_cent_rational_view(group.amount, weighting.currency)),
                         "ratio": neu_view.percent_view(group.ratio),
                         "performance": neu_view.percent_view(performance),
+                        "partial": portfolio and performance is not None and any(
+                            getattr(item.valuation, "uncovered_quantity", None) is not None for item in by_depot.get(group.key, ())),
                         "url": url_for("neu_depot_holdings_page", **neu_page_args(as_of, step, group.key)) if portfolio else None})
             for item in holdings.combined:
                 value = item.valuation
@@ -6937,6 +6942,7 @@ def create_app(
                     "amount": neu_view.money(_cent_rational_view(value.market_value, value.currency)),
                     "gain": neu_view.money(_cent_rational_view(value.gain_loss, value.currency, signed=True), signed=True),
                     "ratio": neu_view.percent_view(value.return_ratio),
+                    "partial": getattr(value, "uncovered_quantity", None) is not None,
                     "estimated": getattr(value, "purchase_source", None) in {"report", "mixed"}}))
             overview["day"] = day_change_view(holdings.items)
             day_movers = []

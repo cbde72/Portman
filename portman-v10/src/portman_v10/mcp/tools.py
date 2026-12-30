@@ -217,7 +217,9 @@ class PortmanTools:
                          "kurs": number(value.price, 4) if value else None, "kurs_waehrung": value.price_currency if value else None,
                          "kurs_datum": day(value.price_date) if value else None, "waehrung": value.currency if value else None,
                          "kurswert": number(value.market_value) if value else None, "kaufwert": number(value.purchase_value) if value else None,
-                         "gewinn": number(value.gain_loss) if value else None, "rendite_prozent": percent(value.return_ratio) if value else None})
+                         "gewinn": number(value.gain_loss) if value else None, "rendite_prozent": percent(value.return_ratio) if value else None,
+                         # V10-482: diese Stücke zählen in Kaufwert, Gewinn und Rendite nicht mit, im Kurswert schon.
+                         "stueck_ohne_kaufpreis": number(value.uncovered_quantity, 6) if value and value.uncovered_quantity is not None else None})
         return {"stichtag": day(as_of), "positionen": rows}
 
     def weighting(self, stichtag: date | None = None, depot: str | None = None) -> dict:
