@@ -7703,11 +7703,12 @@ class SQLiteStore:
         row = connection.execute(
             "SELECT valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? "
             "ORDER BY revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
-        if row is None:
+        order = (SQLiteStore._continued_exemption_order(connection, tax_subject_id, tax_year) if row is None else
+                 ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(row["valid_from"]),
+                                date.fromisoformat(row["valid_to"]) if row["valid_to"] else None, ExactValue(row["amount_decimal"]),
+                                row["revision"]))
+        if order is None:
             return []
-        order = ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(row["valid_from"]),
-                               date.fromisoformat(row["valid_to"]) if row["valid_to"] else None, ExactValue(row["amount_decimal"]),
-                               row["revision"])
         if not zero_order_covers_year(order, tax_year, min(date(tax_year, 12, 31), date.today())):
             return []
 
@@ -9472,7 +9473,27 @@ class SQLiteStore:
                                        })
             return ExemptionOrder(value.tax_subject_id, value.tax_year, value.valid_from, value.valid_to, value.amount, revision)
 
+    @staticmethod
+    def _carried_exemption_order(connection, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
+        """V10-488: letzter Stand des jüngsten früheren Auftrags, sofern unbefristet und für das Jahr selbst nichts eingetragen ist."""
+        row = connection.execute(
+            "SELECT tax_year,valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year<=? "
+            "ORDER BY tax_year DESC,revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
+        if row is None or row["tax_year"] == tax_year:
+            return None
+        return ExemptionOrder(tax_subject_id, row["tax_year"], date.fromisoformat(row["valid_from"]),
+                              date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,
+                              ExactValue(row["amount_decimal"]), row["revision"]).carried_to(tax_year)
+
+    @staticmethod
+    def _continued_exemption_order(connection, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
+        from portman_v10.application.contracts import EXEMPTION_CARRY_FROM_YEAR
+
+        return (SQLiteStore._carried_exemption_order(connection, tax_subject_id, tax_year)
+                if tax_year >= EXEMPTION_CARRY_FROM_YEAR else None)
+
     def get_latest_exemption_order(self, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
+        """Nur der für dieses Jahr selbst eingetragene Auftrag; der fortgeltende steht in get_tax_summary."""
         if tax_year < 1900:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Steuerjahr ungültig")
         connection = self.connect()
@@ -9577,7 +9598,8 @@ class SQLiteStore:
                 (tax_subject_id, tax_year, as_of.isoformat(), as_of.isoformat())).fetchone()
             order = ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(order_row["valid_from"]),
                                    date.fromisoformat(order_row["valid_to"]) if order_row["valid_to"] else None,
-                                   ExactValue(order_row["amount_decimal"]), order_row["revision"]) if order_row else None
+                                   ExactValue(order_row["amount_decimal"]), order_row["revision"]
+                                   ) if order_row else self._continued_exemption_order(connection, tax_subject_id, tax_year)
             rows = connection.execute(
                 "SELECT DISTINCT s.* FROM tax_consumption_statements s JOIN tax_consumption_sources src ON src.statement_id=s.statement_id "
                 "WHERE s.tax_subject_id=? AND s.tax_year=? AND (s.as_of IS NULL OR s.as_of<=?) ORDER BY s.as_of,s.statement_id",
@@ -14063,28 +14085,25 @@ class SQLiteStore:
             else:
                 summary = self.get_tax_summary(subject.tax_subject_id, year + 1)
                 available = summary.available if summary.order is not None else None
+                carried = summary.order if summary.order is not None and summary.order.carried_from is not None else None
                 if summary.order is None:
-                    # Aufträge gelten weiter, bis ein neuerer Betrag erfasst wird. Für eine Prognose im Folgejahr
-                    # daher den zuletzt erfassten, am Zufluss gültigen Auftrag fortschreiben.
+                    # Die Prognose schreibt auch in früheren Jahren den zuletzt erfassten unbefristeten Auftrag fort.
                     order_connection = self.connect()
                     try:
-                        carried = order_connection.execute(
-                            "SELECT tax_year,valid_from,valid_to,amount_decimal FROM exemption_orders "
-                            "WHERE tax_subject_id=? AND tax_year<? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) "
-                            "ORDER BY tax_year DESC,revision DESC LIMIT 1",
-                            (subject.tax_subject_id, year + 1, date(year + 1, 1, 1).isoformat(),
-                             date(year + 1, 1, 1).isoformat())).fetchone()
+                        carried = self._carried_exemption_order(order_connection, subject.tax_subject_id, year + 1)
                     finally:
                         order_connection.close()
-                    if carried is not None:
-                        available = ExactValue(carried["amount_decimal"])
-                        reasons.append(f"Freistellungsauftrag {carried['tax_year']} mangels neuerer Angabe für {year + 1} fortgeschrieben")
-                    else:
-                        reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
+                if carried is not None:
+                    reasons.append(f"Freistellungsauftrag {carried.carried_from} mangels neuerer Angabe für {year + 1} fortgeschrieben")
+                if summary.order is None and carried is not None:
+                    available = carried.amount
+                elif summary.order is None:
+                    reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
                 elif available is None and not summary.consumptions:
                     # Vor dem Zufluss (erster Werktag des Folgejahres) ist der Auftrag des Zuflussjahres meist unberührt.
                     available = summary.order.amount
-                    reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
+                    if carried is None:
+                        reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
                 elif available is None:
                     reasons.append(f"Verfügbarer Freistellungsauftrag {year + 1} unbekannt")
             upper_tax = estimated_tax = estimated_capital_gains_tax = estimated_solidarity_surcharge = exemption_after_estimate = None

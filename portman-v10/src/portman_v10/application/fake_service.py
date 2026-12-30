@@ -16,7 +16,7 @@ from portman_v10.application.contracts import (
     CashFlowClassification, CashFlowClassificationInput, ClearCashFlowClassificationInput, TransferConfirmationSummary,
     TransferSuggestion, TransferSuggestionLeg, TransferSuggestionPage, CommitReport, ConflictDecision, Document, DocumentContent, DocumentUpload, DocumentUploadResult, ErrorCode, ExecuteRollback,
     AssignCashFlowCategory, CashFlowCategory, CashFlowCategoryInput, CashFlowCategoryPage, CashFlowCategoryRule, CashFlowCategoryRulePage, CashFlowCategoryRuleInput,
-    ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
+    EXEMPTION_CARRY_FROM_YEAR, ExemptionOrder, ExemptionOrderInput, ImportDocumentResult, ImportJob, ImportPage, ImportPreview, ImportReviewState, ImportStart, ImportSummary,
     Instrument, InstrumentIdentifier, InstrumentInput, InstrumentPage, OpenFigiLookupResult, OpenFigiSuggestion, OpeningBalance, OpeningBalanceInput, Overview, PossibleDuplicatePage, PreviewItem, RollbackPreview,
     RollbackReport, RollbackSelection, Search, TaxConsumption, TaxSubjectPage, TaxSummary,
     TaxSubject, TaxSubjectInput, TaxConsumptionInput, TaxInstitutionSetting, TaxInstitutionSettingInput, LossPotOpening, LossPotOpeningInput, TransactionDetail, TransactionPage, TransactionSummary,
@@ -1815,6 +1815,13 @@ class FakeService(OfflineOnlineService):
                 after = tuple(item for item in values if item.source_event_key == value.source_event_key and item.meaning == value.meaning)
                 self._record_audit("tax_consumption", entity_id, "update" if before else "create", before or None, after)
 
+    def _order_or_carried(self, key) -> ExemptionOrder | None:
+        """V10-488: eigener Auftrag des Jahres, sonst der letzte frühere unbefristete."""
+        if key in self.orders:
+            return self.orders[key]
+        earlier = [year for subject_id, year in self.orders if subject_id == key[0] and year < key[1] and key[1] >= EXEMPTION_CARRY_FROM_YEAR]
+        return self.orders[key[0], max(earlier)].carried_to(key[1]) if earlier else None
+
     def get_tax_summary(self, tax_subject_id: str, tax_year: int, as_of: date | None = None) -> TaxSummary:
         key = (tax_subject_id, tax_year)
         as_of = as_of or date(tax_year, 12, 31)
@@ -1836,7 +1843,7 @@ class FakeService(OfflineOnlineService):
                 additions = [value.amount.text for value in individuals if latest is None or value.as_of is None or value.as_of > latest]
                 used = ExactValue(sum_decimal_text((baseline, *additions)))
             order = next((item for item in reversed(self.order_history.get(key, ()))
-                          if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self.orders.get(key))
+                          if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self._order_or_carried(key))
             negative_used = bool(used and used.text.startswith("-"))  # nur Rückgaben belegt: vorheriger Verbrauch fehlt
             available = ExactValue(sum_decimal_text((order.amount.text, "-" + used.text))) if order and used and not negative_used and compare_decimal_text(order.amount.text, used.text) >= 0 else None
             completeness = "incomplete" if conflict or unknown or negative_used or any(value.completeness == "incomplete" for value in facts) or order and used and available is None else "complete"
@@ -1848,10 +1855,10 @@ class FakeService(OfflineOnlineService):
         if existing:
             order = next((item for item in reversed(self.order_history.get(key, ()))
                           if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)),
-                         self.orders.get(key, existing.order))
+                         self._order_or_carried(key) or existing.order)
             return replace(existing, order=order, data_revision=self.data_revision)
         order = next((item for item in reversed(self.order_history.get(key, ()))
-                      if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self.orders.get(key))
+                      if item.valid_from <= as_of and (item.valid_to is None or item.valid_to >= as_of)), self._order_or_carried(key))
         return TaxSummary(tax_subject_id, tax_year, order, (), None, None, None, "unknown", self.data_revision)
 
     def _remove_tax_sources(self, import_ids):
