@@ -828,6 +828,22 @@ def test_exemption_order_change_is_a_tax_refund_notice_without_cash_4_57():
         Decimal("-0.72"), 2026, date(2026, 1, 3), date(2026, 12, 5))
 
 
+def test_tax_notice_without_depot_number_uses_the_customer_number_0_71_1():
+    head = "Kundennr. /BLZ Bezeichnung\nMax Muster\nMusterweg 1\n12345 Musterstadt\n----\n1234567\n200 411 33\n"
+    plugin = ComdirectPlugin()
+
+    def parse(text):
+        source = PdfDocument("fsa", "f" * 64, (PdfPage(1, text),))
+        return plugin.parse(source, plugin.detect(source)[0])
+
+    result = parse(FSA_CHANGE.replace("comdirect\n", "comdirect\n" + head, 1))
+    depot, = result.depots
+    assert depot.depot_number.value == "1234567"
+    assert result.events[0].tax_events[0].depot_id == depot.depot_id
+    assert not parse(FSA_CHANGE).depots
+    assert not parse(FSA_CHANGE.replace("comdirect\n", "comdirect\n" + head.replace("200 411 33", "Telefon"), 1)).depots
+
+
 # 4.58: Steuermitteilung zur Neuabrechnung („Geschäftsvorgang Nr. …“), z. B. nach Storno einer Dividende.
 BUSINESS_CASE = """comdirect
 Steuerliche Behandlung: Geschäftsvorgang Nr. 12ABC345DEF678 vom 13.06.2026

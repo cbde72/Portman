@@ -840,6 +840,12 @@ class ComdirectPlugin:
   if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland","verkauf_investmentfonds_steuer","einloesung_steuer","freistellungsauftrag_aenderung","geschaeftsvorgang_steuer","steuerkorrektur"}:
    # 4.58: „Steuerliche Behandlung: Geschäftsvorgang Nr. … vom …“ – Steuermitteilung zu einer Neuabrechnung (z. B. nach
    # Storno einer Dividende); Aufbau wie die übrigen Mitteilungen, Bezug über Wertpapier, Valuta und Referenz-Nr.
+   if depot_id is None:
+    customer=TAX_CUSTOMER.search(text)
+    if customer:
+     # Wie im Finanzreport: Ohne eigene Depotnummer ist die Kundennummer die Depotkennung.
+     number=customer.group(1); de=ev("depot_number",number,offset=customer.start(1)); depot_id=stable_id("depot","comdirect",number)
+     depots=(Depot(depot_id,bank_name=fv("comdirect",de),depot_number=fv(number,de),base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
    event_id=stable_id("event",doc.document_id,d.handler_id,isin); comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)] if m)
    # 4.22: Steuermitteilung zum (fiktiven) Fondsverkauf. Sie bewegt weder Geld noch Stücke; der Verkauf selbst
    # (bzw. bei der Investmentsteuerreform 2018 der fiktive Verkauf zum 31.12.2017) ist nur steuerlich wirksam.
@@ -1179,6 +1185,8 @@ def _one_line_position(match,page,offset,line):
          "cost":None,"profit":None,"rest":rest if len(rest)==2 else [],"require_name":True,"name_follows":True}
 
 FR_POSITION_ROW=re.compile(r"^([A-Z]{2}[A-Z0-9]{9}\d)\s+("+A+r")\s+("+A+r")\s+EUR\s+("+A+r")\s+EUR\s+("+D+r")$")
+# 0.71.1: Steuermitteilungen ohne Depotnummer nennen das Depot nur über „Kundennr.“ im Kopf; die Zeile vor der comdirect-BLZ.
+TAX_CUSTOMER=re.compile(r"Kundennr\.(?:[^\n]*\n){1,14}?[ \t]*(\d{7})[ \t]*\n[ \t]*200\s*411\s*\d{2}\b")
 FR_CUSTOMER=re.compile(r"Kundennummer:?\s*\d{3}\s+(\d+)")
 FR_INTEREST_HEAD=re.compile(r"AbschlussZinsenKto(\d+)EUR.*?von("+D+r")bis("+D+r").*?Habenzinsen",re.I)
 FR_INTEREST_CLOSING=re.compile(r"Abschlussrechnung("+A+r")EUR",re.I)
