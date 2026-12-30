@@ -55,14 +55,17 @@ def purchase_of(text, amount, currency, booked, value_date):
     return found if found and (found[0] == "crypto" or (value_date and value_date >= booked)) else None
 
 
-def _cancelled(connection):
+def _cancelled(connection, without_event=None):
     """V10-480: Geldpositionen von Belastungen, zu denen eine gleich hohe Gutschrift mit gleichem Papier und gleicher Stückzahl gehört.
 
     Das ist die Stornierung eines Kaufs oder der Storno eines Verkaufs; beides ändert den Bestand nicht. Jede Gutschrift
-    zählt für höchstens eine Belastung, zuerst für die letzte davor."""
-    credits, debits, result = [], {}, set()
+    zählt für höchstens eine Belastung, zuerst für die letzte davor. V10-481: Eine Gutschrift mit Verkaufsbeleg ist kein
+    Storno. Ergebnis: Geldposition → (Tag, Import) der Gutschrift; ``without_event`` lässt eine Gutschrift aus."""
+    credits, debits, result = [], {}, {}
     for row in connection.execute(
-            "SELECT DISTINCT p.position_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,e.purpose,e.original_text "
+            "SELECT DISTINCT p.position_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,e.purpose,e.original_text,"
+            "e.event_id,c.import_id,e.kind='CASH_BOOKING' AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=e.event_id "
+            "AND q.instrument_id IS NOT NULL) AS plain "
             "FROM import_job_documents d JOIN import_jobs j ON j.job_id=d.job_id JOIN imports i ON i.import_id=j.import_id AND i.status='committed' "
             "JOIN import_contributions c ON c.import_id=j.import_id AND c.document_id=d.document_id AND c.action='create' "
             "JOIN events e ON e.event_id=c.event_id JOIN positions p ON p.event_id=e.event_id AND c.field_name='position:'||p.position_id "
@@ -73,12 +76,12 @@ def _cancelled(connection):
             entry = (date.fromisoformat(row["effective_date"]), row["position_id"])
             if Decimal(row["amount_decimal"]) < 0:
                 debits.setdefault(key, []).append(entry)
-            else:
-                credits.append((key, entry[0]))
-    for key, day in credits:
+            elif row["plain"] and row["event_id"] != without_event:
+                credits.append((key, entry[0], row["import_id"]))
+    for key, day, origin in credits:
         near = [entry for entry in debits.get(key, ()) if abs((entry[0] - day).days) <= _DUPLICATE_DAYS and entry[1] not in result]
         if near:
-            result.add(min(near, key=lambda entry: (entry[0] > day, abs((entry[0] - day).days)))[1])
+            result[min(near, key=lambda entry: (entry[0] > day, abs((entry[0] - day).days)))[1]] = (day, origin)
     return result
 
 
@@ -113,16 +116,62 @@ def _release_cancelled(connection, cancelled, revision):
     return touched
 
 
-def loose_delivery(connection, account_id, instrument_id, quantity, day):
-    """V10-480: Tag einer von Hand erfassten Einlieferung derselben Stücke nahe ``day``, sonst None."""
+_NOTICE = "Mögliches Storno: "
+
+
+def _doubtful(connection, cancelled):
+    """V10-481: Käufe, deren Stücke ein Beleg trägt, obwohl eine gleich hohe Gutschrift vorliegt: Vorgang → (Tag, Import)."""
+    result = {}
+    for cash_id, origin in cancelled.items():
+        row = connection.execute("SELECT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='BUY' WHERE p.position_id=? "
+                                 "AND EXISTS (SELECT 1 FROM positions q WHERE q.event_id=e.event_id AND q.instrument_id IS NOT NULL)", (cash_id,)).fetchone()
+        if row:
+            result[row[0]] = origin
+    return result
+
+
+def doubtful_purchases(connection):
+    return _doubtful(connection, _cancelled(connection))
+
+
+def _note_doubtful(connection, cancelled):
+    """Hinweis am Vorgang statt stiller Korrektur; er entfällt, sobald die Gutschrift ein Verkauf ist oder zurückgenommen wird."""
+    wanted = {(event_id, f"{_NOTICE}Gutschrift in gleicher Höhe am {day:%d.%m.%Y}. Wurde der Kauf storniert, die Kaufabrechnung zurücknehmen "
+               "oder die Stücke als Auslieferung erfassen; bei einem Verkauf fehlt die Verkaufsabrechnung."): origin
+              for event_id, (day, origin) in _doubtful(connection, cancelled).items()}
+    for row in connection.execute("SELECT item_id,event_id,item_text FROM event_completeness_items WHERE item_kind='notice' AND item_text LIKE ?",
+                                  (_NOTICE + "%",)).fetchall():
+        if wanted.pop((row["event_id"], row["item_text"]), None) is None:
+            connection.execute("DELETE FROM event_completeness_items WHERE item_id=?", (row["item_id"],))
+    for (event_id, text), origin in wanted.items():
+        connection.execute("INSERT OR IGNORE INTO event_completeness_items(item_id,event_id,item_text,item_kind,source_import_id) "
+                           "VALUES(?,?,?,'notice',?)", (uuid4().hex, event_id, text, origin))
+
+
+def loose_delivery(connection, account_id, instrument_id, quantity, day, rivals=()):
+    """V10-480: Tag einer von Hand erfassten Einlieferung derselben Stücke nahe ``day``, sonst None.
+
+    V10-481: Jede Einlieferung steht für höchstens einen Kauf, den zeitlich nächsten; ``rivals`` sind die Handelstage der
+    anderen offenen Kaufabrechnungen über dieselben Stücke."""
     around = [(day + timedelta(days=offset)).isoformat() for offset in (-_DUPLICATE_DAYS, _DUPLICATE_DAYS)]
-    row = connection.execute(
-        "SELECT p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='DELIVERY_INBOUND' "
+    deliveries = [(row["position_id"], date.fromisoformat(row["effective_date"])) for row in connection.execute(
+        "SELECT p.position_id,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='DELIVERY_INBOUND' "
         "WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND p.effective_date BETWEEN ? AND ? "
         "AND NOT EXISTS (SELECT 1 FROM import_contributions c WHERE c.event_id=e.event_id AND c.source_kind='import') "
-        "ORDER BY abs(julianday(p.effective_date)-julianday(?)) LIMIT 1",
-        (account_id, instrument_id, quantity, *around, day.isoformat())).fetchone()
-    return date.fromisoformat(row[0]) if row else None
+        "ORDER BY p.position_id", (account_id, instrument_id, quantity, *around))]
+    # Der eigene Kauf hat Nummer 0; bei gleichem Abstand gilt der frühere Handelstag, dann der andere Beleg.
+    pairs = sorted((abs((delivered - traded).days), traded, -number, position_id, delivered)
+                   for number, traded in enumerate((day, *rivals)) for position_id, delivered in deliveries
+                   if abs((delivered - traded).days) <= _DUPLICATE_DAYS)
+    done, used = set(), set()
+    for _distance, _traded, number, position_id, delivered in pairs:
+        if number in done or position_id in used:
+            continue
+        if number == 0:
+            return delivered
+        done.add(number)
+        used.add(position_id)
+    return None
 
 
 def _target(store, connection, row, kind, name):
@@ -144,8 +193,27 @@ def _target(store, connection, row, kind, name):
     return (instruments[0][0], account) if account else None
 
 
-def book_online_purchases(store, connection, revision, now):
-    """Bucht alle eindeutigen, noch als Geldbuchung geführten Käufe; auch solche aus früheren Abrufen."""
+def book_online_purchases(store, connection, revision, now, *, sold_event=None):
+    """Bucht alle eindeutigen, noch als Geldbuchung geführten Käufe; auch solche aus früheren Abrufen.
+
+    V10-481: ``sold_event`` ist eine Gutschrift, die gerade ihren Verkaufsbeleg erhält. Dann wird nur der Kauf gebucht, den
+    sie bisher als vermeintliches Storno aufgehoben hat, damit der Verkauf dessen Tranche verbrauchen kann."""
+    cancelled = _cancelled(connection)
+    only = None
+    if sold_event is not None:
+        remaining = _cancelled(connection, sold_event)
+        only, cancelled = set(cancelled) - set(remaining), remaining
+        if not only:
+            return set()
+    else:
+        # Kauf ohne Stücke, dessen Vorgangsart kein Beleg mehr trägt (Abrechnung und Auszug zurückgenommen): wieder Geldbuchung.
+        connection.execute(
+            "UPDATE events SET kind='CASH_BOOKING',revision=revision+1 WHERE kind='BUY' "
+            "AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=events.event_id AND q.instrument_id IS NOT NULL) "
+            "AND NOT EXISTS (SELECT 1 FROM import_contributions k WHERE k.event_id=events.event_id AND k.field_name='kind') "
+            "AND EXISTS (SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
+            "JOIN import_jobs j ON j.import_id=c.import_id JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id "
+            "WHERE c.event_id=events.event_id AND c.field_name='event' AND c.action='create' AND d.plugin_id=?)", (PLUGIN,))
     rows = connection.execute(
         "SELECT DISTINCT e.event_id,e.original_text,e.purpose,e.booking_date,e.value_date,p.position_id,p.account_id,p.currency,"
         "p.amount_decimal,p.effective_date,c.import_id,c.document_id FROM events e "
@@ -156,8 +224,7 @@ def book_online_purchases(store, connection, revision, now):
         "JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id AND d.plugin_id=? "
         "WHERE e.kind='CASH_BOOKING' AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1 "
         "ORDER BY p.effective_date,e.event_id", (PLUGIN,)).fetchall()
-    cancelled = _cancelled(connection)
-    touched, matched = _release_cancelled(connection, cancelled, revision), set()
+    touched, matched = _release_cancelled(connection, cancelled, revision) if only is None else set(), set()
     for row in rows:
         if row["position_id"] in cancelled:
             continue
@@ -180,6 +247,8 @@ def book_online_purchases(store, connection, revision, now):
                 (account, instrument, quantity, *around, day, day)).fetchall() if value[0] not in matched), None)
         if delivery is not None:
             matched.add(delivery)
+            continue
+        if only is not None and row["position_id"] not in only:
             continue
         position_id = uuid4().hex
         connection.execute(
@@ -210,6 +279,8 @@ def book_online_purchases(store, connection, revision, now):
         connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id,source_import_id) VALUES(?,'transaction',?,?)",
                            (revision, event_id, origin))
         touched.add((account, f"INSTRUMENT:{instrument}", None, instrument))
+    if only is None:
+        _note_doubtful(connection, cancelled)
     return touched
 
 

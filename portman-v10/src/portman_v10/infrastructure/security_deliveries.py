@@ -387,6 +387,7 @@ def delete_security_delivery(store, delivery_id: str, expected_data_revision: in
             connection, {(account, f"INSTRUMENT:{delivery.instrument_id}", None, delivery.instrument_id)
                          for account in (delivery.account_id, delivery.destination_account_id) if account},
             new_revision)
+        store._sync_online_purchases(connection, new_revision, datetime.now().astimezone().isoformat())  # V10-481: der verdeckte Onlinekauf gilt jetzt
         store._record_manual_change(connection, new_revision, "security_delivery", delivery_id, "delete", {
             "kind": delivery.kind, "account_id": delivery.account_id, "destination_account_id": delivery.destination_account_id,
             "instrument_id": delivery.instrument_id, "quantity": delivery.quantity.text,

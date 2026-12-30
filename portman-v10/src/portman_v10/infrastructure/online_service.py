@@ -115,6 +115,9 @@ class OnlineServiceMixin:
                 raise OnlineBankingError("Bitte eine unterstützte Bank auswählen.")
             if values.get("history_auto") == "1":
                 values["_history_starts"] = {row["key"]: row["start"] for row in self._online_history_rows()}
+            known = self._known_online_documents("comdirect")
+            values["_known_documents"] = known
+            values["_connections"] = [(bank, {**entry, "_known_documents": known}) for bank, entry in values.get("_connections", ())]
             on_success = None
             if provider in PROVIDERS and values.get("remember_credentials") == "1":
                 with self._lock:
@@ -225,13 +228,16 @@ class OnlineServiceMixin:
         """Nach der Übernahme: stimmende Salden als Ausgangstag merken, Abweichungen als Warntexte liefern."""
         result = self.online_status(owner, identity).get("result") or {}
         checks = result.get("balance_checks", [])
+        doubtful = self.store.count_doubtful_purchases()
         matching = [check for check in checks if check["state"] == "ok"]
         if matching:
             try:
                 self._online_confirmations(matching)
             except OnlineBankingError:
                 pass  # Der Import ist bereits gebucht; ohne Vermerk gilt weiter der ältere Ausgangstag.
-        return [f"Saldo weicht ab: {check['account']} am {_german_day(date.fromisoformat(check['date']))} – Bank {check['bank']}, "
+        warnings = [f"{'Ein Kauf wurde' if doubtful == 1 else f'{doubtful} Käufe wurden'} möglicherweise storniert: Es gibt eine Gutschrift in gleicher "
+                    "Höhe, die Stücke sind aber durch einen Beleg gebucht. Hinweis an der Kaufbuchung beachten."] if doubtful else []
+        return warnings + [f"Saldo weicht ab: {check['account']} am {_german_day(date.fromisoformat(check['date']))} – Bank {check['bank']}, "
                 f"V10 {check['portman']}, Differenz {check['difference']}. {check['message']}"
                 for check in checks if check["state"] == "different"]
 
@@ -349,6 +355,30 @@ class OnlineServiceMixin:
                                         "Bestätigte Salden konnten nicht sicher gespeichert werden.")
             return values
 
+    def _online_documents(self, additions=None):
+        """V10-481: Bankkennung → Belegkennung je Bank, damit übernommene PDFs nicht erneut geladen werden."""
+        path = self.storage.root / "online-documents.json"
+        with self._lock:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                values = {bank: {str(key): str(value) for key, value in rows.items()} for bank, rows in raw.items()}
+            except (OSError, ValueError, TypeError, AttributeError):
+                values = {}  # nur eine Abkürzung: ohne lesbare Datei wird erneut geladen
+            if additions:
+                for bank, rows in additions.items():
+                    values.setdefault(bank, {}).update(rows)
+                try:
+                    self._write_online_json(path, values, "Belegkennungen konnten nicht gespeichert werden.")
+                except OnlineBankingError:
+                    pass  # Die Belege selbst sind abgelegt; der nächste Abruf lädt sie nur noch einmal.
+            return values
+
+    def _known_online_documents(self, bank):
+        """Kennungen der Belege, die übernommen sind oder zur Prüfung bereitliegen; nach einer Rücknahme wird neu geladen."""
+        rows = self._online_documents().get(bank, {})
+        stored = {row[0] for row in self.store.previous_imports_for_documents(tuple(rows.values()))}
+        return tuple(sorted(key for key, document_id in rows.items() if document_id in stored))
+
     @staticmethod
     def _write_online_json(path, values, message):
         temporary = path.with_name("." + path.stem + "-" + uuid4().hex + ".tmp")
@@ -443,7 +473,7 @@ class OnlineServiceMixin:
                 return self.get_job(job['import_job'])
             self._validate_online_assignments(owner, identity, assignments)
             entries = jobs.batches(owner,identity)
-            documents, known = [], False
+            documents, known, loaded = [], False, {}
             targets = {}
             for provider,batch in entries:
                 if batch.errors:
@@ -480,11 +510,14 @@ class OnlineServiceMixin:
                         continue
                     _,content = self.get_online_document(owner,identity,source_key(provider,item.external_id+item.account))
                     result = self.upload_document(DocumentUpload(item.title+'.pdf',content))
+                    loaded.setdefault(provider,{})[item.external_id] = result.document.document_id
                     # V10-479: Ein schon übernommener Beleg käme sonst bei jedem Abruf erneut zur Prüfung.
                     if not (result.identical_content_already_stored and self.store.previous_imports_for_documents((result.document.document_id,))):
                         documents.append(result.document.document_id)
                     else:
                         known = True
+            if loaded:
+                self._online_documents(loaded)
             if not documents and known:
                 raise OnlineBankingError('Alle abgerufenen PDFs sind bereits übernommen oder liegen zur Prüfung bereit; es gibt nichts Neues.')
             if not documents:

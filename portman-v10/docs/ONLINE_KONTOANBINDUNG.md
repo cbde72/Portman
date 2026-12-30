@@ -127,7 +127,8 @@ Der PDF-Abruf und die Aufnahme der PDFs in die Importvorschau sind vorausgewähl
 
 Für comdirect lädt die Option die PDF-Belege der PostBox ab dem frühesten Startdatum der Konten: ohne Werbung und HTML-Mitteilungen,
 neueste zuerst, höchstens 40 je Abruf. Wegen der Bankgrenze von zehn Anfragen je Minute dauert jedes PDF rund sechs Sekunden. Die Bank
-markiert abgerufene Dokumente als gelesen. Schon übernommene PDFs legt Portman nicht erneut vor.
+markiert abgerufene Dokumente als gelesen. Schon übernommene PDFs lädt Portman nicht erneut; ältere über der Grenze folgen beim
+nächsten Abruf. Nach drei Fehlern hintereinander endet der PDF-Abruf, Salden und Umsätze bleiben erhalten (V10-481).
 
 Die Option für ING lädt die über FinTS verfügbaren PDF-Kontoauszüge. Das ist
 kein vollständiger Postfachabruf. Einzeldokumente können sitzungsgebunden

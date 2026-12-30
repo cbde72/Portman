@@ -1512,6 +1512,7 @@ class AssignDocument:
     assignment_id: str
     event_id: str
     expected_revision: int
+    separate_purchase: bool = False  # V10-481: eigener Kauf trotz gleicher Einlieferung von Hand
 
     def __post_init__(self):
         _required(self.assignment_id, "assignment_id")
