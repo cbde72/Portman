@@ -7,7 +7,7 @@ from portman_v10.web.openings import OpeningFormError, date_from_text, exact_fro
 KIND_LABELS = {"inbound": "Einlieferung von extern", "outbound": "Auslieferung nach extern",
                "transfer": "Übertrag in eigenes Depot"}
 DELIVERY_FIELDS = ("delivery_id", "kind", "instrument_id", "quantity", "effective_date", "destination_account_id",
-                   "acquired_on", "acquisition_cost", "cost_currency", "note")
+                   "acquired_on", "acquisition_cost", "cost_currency", "note", "separate_from_purchase")
 
 
 def delivery_input_from_form(form, account_id: str, expected_revision: int) -> SecurityDeliveryInput:
@@ -26,6 +26,7 @@ def delivery_input_from_form(form, account_id: str, expected_revision: int) -> S
             acquisition_cost=cost,
             cost_currency=(form.get("cost_currency", "").strip().upper() or None) if cost is not None else None,
             note=form.get("note", "").strip() or None,
+            separate_from_purchase=form.get("separate_from_purchase") == "1",
         )
     except ValueError as error:
         raise OpeningFormError(str(error)) from error

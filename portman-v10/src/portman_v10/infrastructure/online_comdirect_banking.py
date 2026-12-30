@@ -321,6 +321,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
         raise Cancelled('Abruf abgebrochen.')
     cache_key = digest([str(Path(source_root).resolve()), user.strip(), pin, client_id.strip(),
                         client_secret.strip(), str(today), str(history_start), str(history_end), str(bool(fetch_documents)),
+                        ','.join(sorted(known_documents)),  # V10-483: nach einer Rücknahme fehlt der Beleg sonst bis zum Ablauf
                         *(f'{key}:{value}' for key, value in sorted((history_starts or {}).items()))])
     fetched_at = cache.clock() if cache is not None else None
     if cache is not None and refresh:

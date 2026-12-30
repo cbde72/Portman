@@ -132,6 +132,11 @@ class WebTaxTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("nicht gespeichert", response.get_data(as_text=True))
         self.assertIsNone(self.workflow.get_tax_summary(subject.tax_subject_id, 2026).order)
+        following = {"valid_from": "2027-01-01", "amount": "100", "expected_revision": ""}
+        response = self._post(f"/tax/{subject.tax_subject_id}/order", {**following, "tax_year": "2026"})
+        self.assertIn("Einen Auftrag für 2027", response.get_data(as_text=True))
+        self.assertEqual(self._post(f"/tax/{subject.tax_subject_id}/order", {**following, "tax_year": "2027"}).status_code, 303)
+        self.assertEqual(self.workflow.get_tax_summary(subject.tax_subject_id, 2027).order.amount.text, "100")
 
     def test_subject_needs_account_and_edit_checks_revision(self):
         empty = self._post("/tax", {"bank_owner_context": "Bank", "owner_label": "X"})

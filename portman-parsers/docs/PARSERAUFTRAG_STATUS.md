@@ -1,5 +1,10 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.71.1 (30. Dezember 2026) – comdirect: Depot einer Steuermitteilung ohne Depotnummer
+
+- Änderung des Freistellungsauftrags, Steuerkorrektur und einzelne Ausschüttungen von 2017 nennen keine Depotnummer. Die
+  Kundennummer im Kopf ist dann die Depotkennung, wie im Finanzreport. Mitteilungen mit Depotnummer bleiben unverändert.
+
 ## 0.71.0 (26. Dezember 2026) – ältere Kreditkarten- und Festgeldauszüge
 
 - Miles & More (Plugin 1.1): Abrechnung der Deutschen Kreditbank AG. H = Gutschrift, S = Belastung; Buchungsdatum aus der

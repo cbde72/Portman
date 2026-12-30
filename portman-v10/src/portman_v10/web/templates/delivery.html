@@ -31,6 +31,7 @@
     <div class="field"><label for="delivery-cost">Anschaffungskosten gesamt (nur Einlieferung, optional)</label><input id="delivery-cost" name="acquisition_cost" value="{{ delivery.acquisition_cost }}" inputmode="decimal" placeholder="leer = unbekannt"></div>
     <div class="field"><label for="delivery-cost-currency">Kostenwährung</label><input id="delivery-cost-currency" name="cost_currency" value="{{ delivery.cost_currency or 'EUR' }}" maxlength="3"></div>
     <div class="field"><label for="delivery-note">Notiz (optional)</label><input id="delivery-note" name="note" value="{{ delivery.note }}" maxlength="500"></div>
+    <div class="field"><label><input type="checkbox" name="separate_from_purchase" value="1"{% if delivery.separate_from_purchase %} checked{% endif %}> Eigener Zugang: Es gibt daneben einen gebuchten Kauf mit derselben Stückzahl</label></div>
     <button type="submit">Lieferung buchen</button>
   </form>
 {% endblock %}

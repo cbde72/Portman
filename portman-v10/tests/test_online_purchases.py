@@ -9,6 +9,7 @@ from portman_v10.application.contracts import (
     AccountInput, ApplicationError, AssignDocument, CashFlowClassificationInput, CommitImport, ConflictDecision, ExecuteRollback, InstrumentIdentifier, InstrumentInput, ReleaseDocumentAssignments, RollbackSelection,
     OpeningBalanceInput, SecurityDeliveryInput,
 )
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.online_banking_models import Balance, BankTransaction, ImportBatch, Position, Snapshot
 from portman_v10.infrastructure.online_jobs import source_key
@@ -411,6 +412,79 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(self._query("SELECT status,match_amount FROM document_assignments ORDER BY match_amount"), [("open", "-120"), ("assigned", "-121")])
         self.assertEqual(self._status()[0], Decimal("1.216"))
 
+    def test_second_copy_of_a_settlement_is_no_other_purchase(self, _link):
+        """V10-483: Einlieferung, Abruf und zwei Fassungen derselben Abrechnung ergeben die Stücke nur einmal."""
+        for order in ("DFST", "DSFT", "SDFT"):
+            with self.subTest(order):
+                self.setUp()
+                for step in order:
+                    {"D": lambda: self._deliver("inbound", "0.608", date(2026, 6, 3)), "F": lambda: self._fetch([cash("kauf", "-120.00", KAUF)]),
+                     "S": lambda: self._commit("s.pdf", SETTLEMENT), "T": lambda: self._commit("t.pdf", SETTLEMENT + "\n")}[step]()
+                self.assertEqual(self._status()[0], Decimal("0.608"))
+                self.workflow.refresh_document_assignments()
+                self.assertEqual(self._status()[0], Decimal("0.608"))
+
+    def test_fetch_and_settlements_give_the_delivery_to_the_same_purchase(self, _link):
+        """V10-483: zwei Käufe, eine Einlieferung nahe dem zweiten; in jeder Reihenfolge zwei Zugänge."""
+        for order in ("DTFS", "TDFS", "DFST", "STDF"):
+            with self.subTest(order):
+                self.setUp()
+                for step in order:
+                    {"D": lambda: self._deliver("inbound", "0.608", date(2026, 6, 8)),
+                     "F": lambda: self._fetch([cash("kauf", "-120.00", KAUF), cash("zweiter", "-121.00", KAUF, "2026-06-09", "2026-06-11")]),
+                     "S": lambda: self._commit("s.pdf", SETTLEMENT), "T": self._second_settlement}[step]()
+                self.assertEqual(self._status()[0], Decimal("1.216"))
+                self.assertEqual([row[3] for row in self._purchases()], ["-120"], "die Einlieferung gilt als der nähere Kauf")
+                self.assertEqual(self._query("SELECT e.purpose IS NOT NULL FROM events e JOIN event_completeness_items i ON i.event_id=e.event_id "
+                                             "WHERE i.item_text LIKE 'Stücke schon eingeliefert%'"), [(1,)], "wartender Kauf trägt einen Hinweis")
+                self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_delivery_of_an_already_booked_purchase_needs_a_confirmation(self, _link):
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        with self.assertRaisesRegex(ApplicationError, "schon als Kauf vom 02.06.2026 gebucht"):
+            self._deliver("inbound", "0.608", date(2026, 6, 3))
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput("eigen", "inbound", self.depot.account_id, self.instrument.instrument_id,
+                                                                     ExactValue("0.608"), date(2026, 6, 3), revision, separate_from_purchase=True))
+        self.assertEqual(self._status()[0], Decimal("1.216"))
+
+    def test_settlement_after_the_sale_still_completes_cost_and_result(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._fetch([cash("verkauf", "120.00", KAUF, "2026-06-05", "2026-06-09")])
+        sale = self._commit("verkauf.pdf", SALE.replace("02.06.2026", "05.06.2026").replace("04.06.2026", "09.06.2026"))
+        self.assertEqual(self._query("SELECT cost_rational,realized_result_rational FROM sale_lot_allocations"), [(None, None)])
+        settled = self._commit("abrechnung.pdf", SETTLEMENT)
+        self.assertEqual(self._lots(), [("0.608", "120", "EUR", "0", "EUR")])
+        (cost, result, currency, fee), = self._query("SELECT cost_rational,realized_result_rational,cost_currency,fee_rational FROM sale_lot_allocations")
+        zero = RationalAmount(0).to_storage_text()
+        self.assertEqual((cost, result, currency, fee), (RationalAmount(120).to_storage_text(), zero, "EUR", zero))
+        self.assertEqual(self._query("SELECT count(*) FROM sale_lot_reviews"), [(0,)])
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+        self._rollback(sale.import_id)
+        self._rollback(settled.import_id)
+        self.assertEqual(self._status()[0], Decimal(0), "ohne Belege hebt die Gutschrift den Kauf wieder auf")
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_cancellation_notice_ends_with_the_recorded_outbound_delivery(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self._fetch([cash("storno", "120.00", KAUF, "2026-06-03", "2026-06-03")])
+        self.assertEqual(self._status(), (Decimal("0.608"), 1))
+        self._deliver("outbound", "0.608", date(2026, 6, 4))
+        self.assertEqual(self._status(), (Decimal(0), 0))
+        self.assertEqual(self.workflow.confirm_online_balances("owner", self.fetched), [])
+
+    def test_all_assignments_are_released_in_one_run(self, _link):
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self._fetch([cash("kauf", "-120.00", KAUF), cash("einlage", "250.00", "Max Muster", "2026-06-01", "2026-06-01")])
+        self._commit("auszug.pdf", STATEMENT_WITH_QUANTITY)
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        released = self.workflow.release_document_assignments(ReleaseDocumentAssignments(revision, (), True))
+        self.assertEqual((len(released.released_assignment_ids), released.retained), (3, ()))
+        self.assertEqual(self._query("SELECT DISTINCT status FROM document_assignments"), [("open",)])
+
     def _status(self):
         shares = [Decimal(row[0]) for row in self._query("SELECT quantity_decimal FROM positions WHERE account_id=? AND quantity_decimal IS NOT NULL",
                                                          self.depot.account_id)]
@@ -501,6 +575,10 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertIn("0,2 Stück ohne Kaufpreis", page)
         self.assertIn("nur belegte Stücke", page)
         self.assertIn("Für einzelne Stücke fehlt noch der Kaufpreis", self._page("/neu/?date=2026-06-20"))
+        # V10-483: auch Wertpapierseite, alte Bestandsseite und CSV nennen die fehlenden Stücke.
+        for url in (f"/neu/wertpapier/{self.instrument.instrument_id}?date=2026-06-20", "/depot-bestand?date=2026-06-20", "/depots?date=2026-06-20"):
+            self.assertIn("0,2 Stück ohne Kaufpreis", self._page(url), url)
+        self.assertRegex(self._page("/neu/bestand/export.csv?date=2026-06-20"), r"EUR;0\.2\s")
         _view, split = value("2026-06-25", "4")
         self.assertEqual((split.purchase_value, split.gain_loss, split.uncovered_quantity), (None, None, None), "z. B. nicht gebuchter Split")
         _view, less = value("2026-06-28", "1.9")

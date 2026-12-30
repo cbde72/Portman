@@ -50,6 +50,7 @@
             </tbody>
           </table>
           </details>
+          {% if group.data.rows|selectattr("valuation")|selectattr("valuation.uncovered")|list %}<p><small class="check-point">Kaufwert und Gewinn enthalten nur Stücke mit belegtem Kaufpreis; bei einzelnen Stücken fehlt er noch.</small></p>{% endif %}
         {% endif %}
       {% else %}
         <p class="depot-empty">Kein Bestand laut Finanzreport oder Buchungen bis zu diesem Stichtag.</p>

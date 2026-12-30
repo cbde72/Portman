@@ -340,9 +340,6 @@ dd { margin: 0; }
 .import-tabs a[aria-current="page"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .import-search { align-items: end; margin: .75rem 0; }
 .import-search label { display: grid; gap: .15rem; color: var(--muted); font-size: .82rem; }
-.import-row-menu { position: relative; }
-.import-row-menu summary { cursor: pointer; color: var(--accent); }
-.import-row-menu a { display: inline-block; padding: .3rem 0; }
 .reparse-document { display: block; }
 .reparse-document small { color: var(--muted); }
 #import-pending-list { width: 100%; }
@@ -488,3 +485,19 @@ details.total-gaps li { white-space: normal; }
 .bank-group tr:target > td { background: var(--accent-soft); }
 /* Handy: breite Tabellen rollen im Inhalt, die Seite selbst bleibt so breit wie das Display (V10-434) */
 @media (max-width: 48rem) { .app-main { min-width: 0; max-width: 100vw; } .app-main > main { position: relative; min-width: 0; overflow-x: auto; } }
+
+/* Importe nach Ordnern (Nutzerwunsch 30.12.2026): Unterordner im Elternordner, Datum rechts */
+.import-folder { border-top: 1px solid var(--border); }
+.import-folder .import-folder { margin-left: 1.25rem; }
+.import-folder > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; padding: .45rem .25rem; color: var(--text); list-style: none; }
+.import-folder > summary::-webkit-details-marker { display: none; }
+.import-folder > summary::before { content: "▸"; color: var(--muted); }
+.import-folder[open] > summary::before { content: "▾"; }
+.import-folder > summary:hover { background: var(--surface-2); }
+.import-folder .folder-counts { color: var(--muted); font-size: .85rem; }
+.import-folder .folder-last { margin-left: auto; white-space: nowrap; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.import-folder .folder-files { margin: .25rem 0 .75rem 1.25rem; }
+#import-list td:nth-child(4), .folder-files td:first-child { overflow-wrap: anywhere; min-width: 11rem; }
+#import-list .import-date, #import-list td:last-child, .folder-files td + td { white-space: nowrap; }
+#bulk-import-actions form { margin-top: .75rem; }
+.page-head .toolbar a.button-link { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

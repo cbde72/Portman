@@ -52,7 +52,9 @@ def order_input_from_form(form, tax_subject_id: str) -> ExemptionOrderInput:
     except ValueError as error:
         raise TaxFormError("Steuerjahr oder Revision ungültig.") from error
     if valid_from.year != year or (valid_to and valid_to.year != year):
-        raise TaxFormError("Gültigkeitszeitraum muss im gewählten Steuerjahr liegen.")
+        other = valid_from.year if valid_from.year != year else valid_to.year
+        raise TaxFormError(f"Das Formular gilt für {year}, der Zeitraum enthält {other}. Einen Auftrag für {other} trägst du ein, "
+                           "indem du oben auf der Seite zu diesem Jahr wechselst.")
     try:
         return ExemptionOrderInput(tax_subject_id, year, valid_from, valid_to, amount, expected)
     except ValueError as error:
