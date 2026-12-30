@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 from portman_v10.application.contracts import (
     AccountInput, CommitImport, ConflictDecision, ExecuteRollback, InstrumentIdentifier, InstrumentInput, RollbackSelection,
-    SecurityDeliveryInput,
+    OpeningBalanceInput, SecurityDeliveryInput,
 )
 from portman_v10.domain.values import ExactValue
-from portman_v10.infrastructure.online_banking_models import BankTransaction, ImportBatch, Position, Snapshot
+from portman_v10.infrastructure.online_banking_models import Balance, BankTransaction, ImportBatch, Position, Snapshot
 from portman_v10.infrastructure.online_jobs import source_key
 from portman_v10.infrastructure.online_purchases import purchase_of
 from portman_v10.web.server import create_app
@@ -53,11 +53,13 @@ class OnlinePurchaseTests(unittest.TestCase):
     _query = test_baader_statement.BaaderStatementTest._query
     _lots = test_baader_statement.BaaderStatementTest._lots
 
-    def _fetch(self, transactions=(), quantities=None, day="2026-06-30"):
+    def _fetch(self, transactions=(), quantities=None, day="2026-06-30", balance=None):
         batches, targets = [], {}
         if transactions:
             batches.append(ImportBatch("konto.bank", "konto", source_sheet="Online Baader", account_names=[KONTO], transactions=list(transactions)))
             targets[source_key("baader", KONTO)] = self.cash.account_id
+            if balance is not None:
+                batches[0].balances = [Balance(day[:7], "Liquidität", KONTO, balance, f"Online Baader · {day}", 0)]
         if quantities is not None:
             positions = [Position(isin, name, isin=isin, quantity=quantity, value="100") for isin, (name, quantity) in quantities.items()]
             batches.append(ImportBatch("depot.bank", "depot" + day, source_sheet="Online Baader", account_names=[DEPOT],
@@ -68,6 +70,7 @@ class OnlinePurchaseTests(unittest.TestCase):
             identity = jobs.start("owner", VALUES)
             self.assertEqual(finished(jobs, identity)["state"], "completed")
         job = self.workflow.wait(self.workflow.start_online_import("owner", identity, targets).job_id, 10)
+        self.fetched = identity
         return self.workflow.automatically_commit_online_import(job)[0]
 
     def _commit(self, name, text):
@@ -234,6 +237,24 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(self._holding("2026-06-30"), ("1.108", "210.00", False), "nach der Buchung derselbe Einstand, nur einmal")
         self.assertEqual(self.workflow.list_pending_purchases(self.depot.account_id, date(2026, 6, 30)), ())
         self.assertNotIn("laut Abrechnung", self._tile())
+
+    def test_bank_balance_already_reduced_by_the_announced_purchase_is_explained(self, _link):
+        def check():
+            return self.workflow.online_status("owner", self.fetched)["result"]["balance_checks"][0]
+        self.store.record_opening(OpeningBalanceInput("eröffnung", self.cash.account_id, date(2026, 5, 31), "EUR", ExactValue("1000")))
+        deposit = cash("einlage", "10.00", "Max Muster", "2026-06-01", "2026-06-01")
+        self._fetch([deposit], day="2026-06-03", balance="990")
+        self.assertEqual((check()["state"], check()["difference"]), ("different", "120,00 €"), "ohne Abrechnung nicht erklärt")
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self._fetch([deposit], day="2026-06-04", balance="990")
+        self.assertEqual((check()["state"], check()["difference"]), ("explained", "120,00 €"))
+        self.assertIn("einen angekündigten Kauf", check()["message"])
+        self.assertEqual(self.workflow.confirm_online_balances("owner", self.fetched), [])
+        self.assertEqual(self.store.online_cash_balance(self.cash.account_id, "EUR", date(2026, 6, 4)), "1110", "keine Buchung")
+        self._fetch([deposit], day="2026-06-05", balance="989.99")
+        self.assertEqual(check()["state"], "different", "ein Cent daneben ist nicht erklärt")
+        self._fetch([deposit, cash("kauf", "-120.00", KAUF)], day="2026-06-08", balance="990")
+        self.assertEqual(check()["state"], "ok")
 
     def test_waiting_settlement_not_yet_in_the_depot_report_is_only_noted(self, _link):
         self._earlier_purchase()

@@ -11307,6 +11307,15 @@ class SQLiteStore:
         finally:
             connection.close()
 
+    def announced_purchase_debits(self, cash_account_id: str, currency: str, day: date) -> tuple[ExactValue, ...]:
+        """V10-476: Belastungen offener Kaufabrechnungen eines Geldkontos, die die Bank noch nicht als Umsatz geliefert hat."""
+        connection = self.connect()
+        try:
+            return tuple(item.amount for item in pending_purchases(self, connection, day)
+                         if item.cash_account_id == cash_account_id and item.currency == currency)
+        finally:
+            connection.close()
+
     def list_pending_purchases(self, account_id: str, as_of: date):
         """V10-475: Kürzliche Käufe laut Abrechnung, deren Belastung noch nicht gebucht ist."""
         from portman_v10.infrastructure.online_purchases import CHANGE_WINDOW_DAYS

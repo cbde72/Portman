@@ -1781,6 +1781,7 @@ class PendingPurchase:
     cost: ExactValue | None  # Einstand nach der Regel der späteren Buchung
     fee: ExactValue | None
     document_id: str
+    cash_account_id: str | None = None  # Konto der angekündigten Belastung
 
 
 @dataclass(frozen=True, slots=True)

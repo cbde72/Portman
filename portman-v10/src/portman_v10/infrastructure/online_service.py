@@ -198,6 +198,11 @@ class OnlineServiceMixin:
                     check.update(state="ok", message="Saldo stimmt überein.")
                 elif not imported:
                     check.update(state="pending", message="Umsätze dieses Abrufs sind noch nicht übernommen.")
+                elif (debits := self.store.announced_purchase_debits(account.account_id, account.currency, day)) and (
+                        difference == -sum(Decimal(value.text) for value in debits)):
+                    # V10-476: Die Bank zieht die Käufe schon vom Saldo ab, liefert sie aber noch nicht als Umsatz.
+                    count = "einen angekündigten Kauf" if len(debits) == 1 else f"{len(debits)} angekündigte Käufe"
+                    check.update(state="explained", message=f"Erklärt durch {count}: Die Abrechnung liegt vor, der Umsatz der Bank fehlt noch.")
                 else:
                     today = date.today()
                     verified, _last = self.store.online_cash_anchor(
