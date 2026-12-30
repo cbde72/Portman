@@ -250,16 +250,20 @@ def parse_transactions(rows, source, start, end):
     return result
 
 
-def _fetch_documents(client, batch, start, end, progress):
+def _fetch_documents(client, batch, start, end, progress, known=frozenset()):
     """V10-479: PDF-Belege aus der PostBox, neueste zuerst; ein Fehler hier hält Salden und Umsätze nicht auf.
 
-    Laut Schnittstellenbeschreibung markiert der Abruf ein Dokument in der PostBox als gelesen."""
+    Laut Schnittstellenbeschreibung markiert der Abruf ein Dokument in der PostBox als gelesen. V10-481: ``known`` sind
+    Kennungen bereits übernommener Belege; sie werden nicht erneut geladen. Ergebnis: Wurde alles Neue geladen?"""
     progress('comdirect-PostBox wird gelesen …')
-    loaded = failed = size = 0
+    loaded = failed = in_row = size = 0
+    aborted = False
     try:
         rows = [row for row in client.collection(DOCUMENTS, params={'paging-count': 1000})
                 if row.get('mimeType') == 'application/pdf' and row.get('advertisement') is not True
                 and start.isoformat() <= str(row.get('dateCreation') or '')[:10] <= end.isoformat()]
+        found = len(rows)
+        rows = [row for row in rows if digest(str(row.get('documentId') or ''))[:24] not in known]
         rows.sort(key=lambda row: str(row['dateCreation']), reverse=True)
         for row in rows[:MAX_DOCUMENTS]:
             if size > MAX_DOCUMENT_BYTES:
@@ -274,30 +278,38 @@ def _fetch_documents(client, batch, start, end, progress):
             except Cancelled:
                 raise
             except BankingError:
-                failed += 1
-                if failed >= 3 and not loaded:
-                    break  # Zugriff offenbar nicht freigegeben; nicht jedes Dokument einzeln versuchen
+                failed, in_row = failed + 1, in_row + 1
+                if in_row >= 3:
+                    aborted = True
+                    break  # Zugriff nicht freigegeben oder Sitzung abgelaufen; nicht jedes Dokument einzeln versuchen
                 continue
-            size, loaded = size + len(content), loaded + 1
+            size, loaded, in_row = size + len(content), loaded + 1, 0
             title = re.sub(r'[\\/:*?"<>|\s]+', ' ', str(row.get('name') or 'comdirect Dokument'))[:80].strip()
             batch.documents.append(BankDocument(batch.account_names[0], digest(key)[:24], title, str(row['dateCreation'])[:10],
                                                 base64.b64encode(content).decode('ascii'), whole_customer=True))
         batch.notices.append(f'{loaded} PDF-Belege aus der PostBox geladen (Eingang ab {start:%d.%m.%Y}).')
-        if failed:
+        if found > len(rows):
+            batch.notices.append(f'{found - len(rows)} bereits übernommene PDF-Belege wurden übersprungen.')
+        rest = len(rows) - loaded - failed
+        if aborted:
+            batch.notices.append(f'PDF-Abruf nach drei Fehlern hintereinander beendet; {failed + rest} PDF-Belege fehlen. Bitte später erneut abrufen.')
+        elif failed:
             batch.notices.append(f'{failed} PDF-Belege konnten nicht geladen werden; bitte später erneut abrufen.')
-        if len(rows) > loaded + failed:
-            batch.notices.append(f'{len(rows) - loaded - failed} weitere PDF-Belege wurden ausgelassen; dafür einen kürzeren Zeitraum wählen.')
+        if rest and not aborted:
+            batch.notices.append(f'{rest} ältere PDF-Belege folgen beim nächsten Abruf, sobald die geladenen übernommen sind.')
+        return not failed and not rest
     except Cancelled:
         raise
     except BankingError as error:
         batch.notices.append(f'comdirect-PostBox nicht vollständig gelesen: {error}')
+        return False
 
 
 def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                     cancelled=lambda: False, progress=lambda message: None,
                     challenge=lambda auth: None, client_factory=ComdirectClient,
                     today=None, history_start=None, history_end=None, history_starts=None,
-                    cache=FETCH_CACHE, refresh=False, fetch_documents=False):
+                    cache=FETCH_CACHE, refresh=False, fetch_documents=False, known_documents=frozenset()):
     """Build import previews; never write bank responses or portfolio data."""
     today = today or date.today()
     history_end = history_end or today
@@ -417,15 +429,17 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
                 batch.notices.append('Bestand zum Abrufdatum; Einstandswerte werden nur übernommen, wenn comdirect sie in EUR liefert.')
             fill(batch, holdings)
         client.check()
+        documents_complete = True
         if fetch_documents and history_start is not None and batches:
             # Belege ab dem frühesten Startdatum der eigenen Konten; jede Datei kostet wegen des Abruflimits rund sechs Sekunden.
             from .online_jobs import source_key
             planned = [(history_starts or {}).get(source_key('comdirect', name), history_start)
                        for name in {name for batch in batches if batch.balances for name in batch.account_names}]
-            _fetch_documents(client, batches[0], min(planned, default=history_start), history_end, progress)
+            documents_complete = _fetch_documents(client, batches[0], min(planned, default=history_start), history_end, progress, known_documents)
         if not batches:
             raise BankingError('comdirect hat keine Konten oder Depots geliefert.')
-        if cache is not None and not any(batch.errors for batch in batches):
+        # V10-481: Fehlen Belege, muss ein neuer Versuch die Bank wieder fragen statt fünf Minuten dasselbe Ergebnis zu liefern.
+        if cache is not None and documents_complete and not any(batch.errors for batch in batches):
             cache.put(cache_key, batches, acquired_at=fetched_at)
         return batches
     except BankingError:

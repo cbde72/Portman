@@ -284,7 +284,7 @@ class ComdirectDocumentTests(unittest.TestCase):
                         raise failure
                     return rows
                 return []
-        return fetch_comdirect('u','pin','id','secret',source_root='synthetic',client_factory=Fake,cache=None,today=date(2026,6,30),
+        return fetch_comdirect('u','pin','id','secret',source_root='synthetic',client_factory=Fake,cache=options.pop('cache',None),today=date(2026,6,30),
             **{'history_start':date(2026,6,1),'fetch_documents':True,**options})
 
     @staticmethod
@@ -313,10 +313,29 @@ class ComdirectDocumentTests(unittest.TestCase):
         from portman_v10.infrastructure.online_ing_banking import BankingError
         result=self.fetch([self.row(str(number)) for number in range(45)])
         self.assertEqual(len(result[0].documents),40)
-        self.assertTrue(any(value.startswith('5 weitere PDF-Belege') for value in result[0].notices))
+        self.assertTrue(any(value.startswith('5 ältere PDF-Belege') for value in result[0].notices))
+        known=frozenset(value.external_id for value in result[0].documents)
+        result=self.fetch([self.row(str(number)) for number in range(45)],known_documents=known)
+        self.assertEqual((len(result[0].documents),len(self.requested)),(5,5),'V10-481: übernommene Belege werden nicht erneut geladen')
+        self.assertTrue(any(value.startswith('40 bereits übernommene') for value in result[0].notices))
         result=self.fetch([],failure=BankingError('nicht freigegeben'))
         self.assertEqual(result[0].balances[0].value,'1')
         self.assertFalse(any(value.errors for value in result))
+
+
+class ComdirectDocumentRetryTests(ComdirectDocumentTests):
+    """V10-481: abgelaufene Sitzung und erneuter Versuch."""
+    def test_expired_session_stops_and_a_retry_asks_the_bank_again(self):
+        from portman_v10.infrastructure.online_comdirect_banking import FETCH_CACHE
+        cache=type(FETCH_CACHE)()
+        rows=[self.row('a','2026-06-30'),*(self.row('fehlt') for _ in range(20))]
+        result=self.fetch(rows,cache=cache)
+        self.assertEqual(self.requested,['a','fehlt','fehlt','fehlt'])
+        self.assertTrue(any('nach drei Fehlern' in value and '20 PDF-Belege fehlen' in value for value in result[0].notices))
+        self.fetch([self.row('a')],cache=cache)
+        self.assertEqual(self.requested,['a'],'unvollständiger Abruf bleibt nicht im Zwischenspeicher')
+        self.fetch([self.row('a')],cache=cache)
+        self.assertEqual(self.requested,[],'vollständiger Abruf schon')
 
 
 class HistoryStartTests(unittest.TestCase):
@@ -796,7 +815,11 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(documents(first),0,'Konto des Belegs ist nicht zugeordnet')
         self.assertEqual(documents(first,whole_customer=True),1)
         self.assertGreater(self.connection_count(),0,'Buchungen trotz unlesbarem PDF automatisch übernommen')
+        self.assertEqual(self.workflow._known_online_documents('ing'),('synthetic-document',),'V10-481: beim nächsten Abruf überspringen')
+        self.assertEqual(self.workflow._known_online_documents('comdirect'),())
         self.assertEqual(documents(first,whole_customer=True),0,'liegt schon zur Prüfung bereit')
+        (self.workflow.storage.root/'online-documents.json').write_text('[]',encoding='utf-8')
+        self.assertEqual(self.workflow._known_online_documents('ing'),(),'unlesbare Merkliste: nur erneut laden')
 
     def connection_count(self):
         connection=self.workflow.store.connect()

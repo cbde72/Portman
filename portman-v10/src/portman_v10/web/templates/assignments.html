@@ -68,6 +68,10 @@
                           <span class="check-point">{{ {"exact": "exakt", "text": "Buchungstext", "nearby": "nahe", "tax": "Ertrag", "manual": "manuell wählen"}[suggestion.match] }}</span>
                         </label><br>
                       {% endfor %}
+                      {% if item.kind == "BUY" %}
+                        <label class="suggestion" title="Nur nötig, wenn dieselbe Stückzahl um denselben Tag auch von Hand eingeliefert wurde und das ein anderer Zugang war.">
+                          <input type="checkbox" name="separate_purchase" value="1"> Eigener Kauf, zusätzlich zu einer Einlieferung von Hand</label><br>
+                      {% endif %}
                       <button type="submit">Zuordnen</button>
                     </form>
                   {% else %}

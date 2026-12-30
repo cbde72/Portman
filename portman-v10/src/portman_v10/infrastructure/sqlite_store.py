@@ -1926,6 +1926,7 @@ class SQLiteStore:
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Verknüpfungsentscheidung benötigt ein Zielereignis")
 
             created, linked, created_instruments, report_snapshot_ids, parked = [], [], [], [], []
+            held_back = []  # Kaufabrechnungen, deren Stücke schon von Hand eingeliefert sind
             now = datetime.now().astimezone().isoformat()
             # V10-355: automatisch ignorierte Dubletten festhalten, damit der Import sie weiter als „Ignoriert“ zeigt.
             connection.executemany(
@@ -2194,7 +2195,9 @@ class SQLiteStore:
                         raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Verknüpfungsziel fehlt oder hat einen anderen Vorgangstyp")
                     loose = replace(item, conflicts=())
                     if self._delivered_by_hand(connection, item, event_id) and self._can_park_document_candidate(loose):
-                        parked.append(self._park_document_candidate(connection, loose, command.import_id, now))
+                        assignment = self._park_document_candidate(connection, loose, command.import_id, now)
+                        parked.append(assignment)
+                        held_back.append((assignment, item, event_id, automatic_notice))
                         continue
                     self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
                     linked.append(event_id)
@@ -2226,6 +2229,14 @@ class SQLiteStore:
                             (uuid4().hex, event_id, "Bankreferenz ist mehrfach vergeben (verschiedene Beträge oder Buchungstage); "
                              "sie wird nicht zur Dublettenerkennung genutzt", command.import_id))
                     created.append(event_id)
+
+            for assignment, item, event_id, automatic_notice in held_back:
+                # V10-481: Ein später gelesener Beleg desselben Imports kann besser zur Einlieferung passen; dann ist dieser ein eigener Kauf.
+                if self._delivered_by_hand(connection, item, event_id) is None:
+                    connection.execute("DELETE FROM document_assignments WHERE assignment_id=?", (assignment,))
+                    parked.remove(assignment)
+                    self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
+                    linked.append(event_id)
 
             self._persist_tax_consumption(connection, tuple(preview_items.values()), command.import_id)
             self._persist_tax_year_states(connection, tuple(preview_items.values()), command.import_id, now)
@@ -2295,7 +2306,7 @@ class SQLiteStore:
             # Parserauftrag 4.68: Ex-post-Kostenausweis atomar mit der Übernahme speichern (reine Information).
             from portman_v10.infrastructure.cost_reports import record_cost_reports
             record_cost_reports(connection, command.import_id, preview.items)
-            if any(item.plugin_id == "online.baader" for item in preview.items):
+            if any(item.plugin_id in {"online.baader", "baader.pdf"} or item.kind in {"BUY", "SELL"} for item in preview.items):
                 from portman_v10.infrastructure.online_purchases import book_online_purchases
                 online_touched = book_online_purchases(self, connection, revision, now)
                 if online_touched:
@@ -4405,6 +4416,35 @@ class SQLiteStore:
                      "Rücknahme fehlt die Buchung ganz; diesen Beleg danach erneut einlesen." for name, count in sorted(found.items()))
 
     @staticmethod
+    def _settlement_lots_to_open(connection, contributions, import_ids, remove_position_ids):
+        """V10-481: Tranchen, deren Einstand allein aus einer zurückgenommenen Baader-Abrechnung stammt, während die Stücke
+        bleiben (Kontoauszug oder Einordnung von Hand). Der Einstand ist danach wieder offen."""
+        marks = ",".join("?" for _ in import_ids)
+        lots, effects = {}, []
+        for row in contributions:
+            field = row["field_name"]
+            if row["action"] != "create" or not field.startswith("position:") or field.split(":", 1)[1] in remove_position_ids:
+                continue
+            settlement = connection.execute(
+                "SELECT 1 FROM import_jobs j JOIN import_job_documents d ON d.job_id=j.job_id WHERE j.import_id=? AND d.document_id=? "
+                "AND d.plugin_id='baader.pdf' AND d.handler_id='wertpapierabrechnung'", (row["import_id"], row["document_id"])).fetchone()
+            if settlement is None or connection.execute(
+                    f"SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
+                    f"JOIN import_jobs j ON j.import_id=c.import_id JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id "
+                    f"WHERE c.event_id=? AND c.field_name=? AND c.import_id NOT IN ({marks}) "
+                    f"AND NOT ((d.plugin_id='baader.pdf' AND d.handler_id='periodenkontoauszug') OR d.plugin_id='online.baader') LIMIT 1",
+                    (row["event_id"], field, *import_ids)).fetchone():
+                continue
+            for lot in connection.execute("SELECT l.*,i.name AS instrument_name,a.name AS account_name FROM acquisition_lots l "
+                                          "JOIN instruments i ON i.instrument_id=l.instrument_id JOIN accounts a ON a.account_id=l.account_id "
+                                          "WHERE l.origin_position_id=? AND l.original_cost_decimal IS NOT NULL",
+                                          (field.split(":", 1)[1],)):
+                if lot["lot_id"] not in lots:
+                    lots[lot["lot_id"]] = lot
+                    effects.append(f"{SQLiteStore._lot_label(lot)}: Einstand {lot['original_cost_decimal']} {lot['cost_currency']} → unbekannt")
+        return tuple(lots.values()), tuple(effects)
+
+    @staticmethod
     def _rollback_impact(connection, import_ids):
         marks = ",".join("?" for _ in import_ids)
         contributions = connection.execute(
@@ -4493,6 +4533,15 @@ class SQLiteStore:
                 # vorhandene, die der Beleg nur bestätigt hat (V10-447: sonst bliebe ein Vorgang ohne Betrag).
                 if manual_classification and (selected_event_creation or contribution["action"] == "link"):
                     continue
+                # V10-481: Ist der anlegende Import schon vorher zurückgenommen und dies der letzte Beleg, gilt dasselbe wie bei
+                # einer gemeinsamen Rücknahme: Der von Hand eingeordnete Vorgang bleibt samt Stücken erhalten.
+                if manual_classification and connection.execute(
+                        "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? AND c.target_type='event' "
+                        "AND c.field_name='event' AND c.action='create' AND i.status='rolled_back' LIMIT 1", (contribution["event_id"],)).fetchone() \
+                        and connection.execute(
+                            f"SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=? "
+                            f"AND c.import_id NOT IN ({marks}) AND i.status='committed' LIMIT 1", (contribution["event_id"], *import_ids)).fetchone() is None:
+                    continue
                 # V10-447: Kein Import hat Vorgang oder Position angelegt (z. B. von Hand gebucht); der Beleg hat sie nur bestätigt.
                 if contribution["action"] == "link" and connection.execute(
                         "SELECT 1 FROM import_contributions WHERE event_id=? AND target_type='event' AND source_kind='import' "
@@ -4566,6 +4615,10 @@ class SQLiteStore:
             if not other_position_support and not manual_position_support:
                 remove_position_ids.update(row[0] for row in connection.execute("SELECT position_id FROM positions WHERE event_id=?", (event_id,)))
 
+        open_lots, open_effects = SQLiteStore._settlement_lots_to_open(connection, contributions, import_ids, remove_position_ids)
+        dependencies.extend(f"{SQLiteStore._lot_label(lot)}: Einstand laut Abrechnung wird bereits von Verkauf, Umbuchung oder Kapitalmaßnahme "
+                            "verwendet; diese zuerst zurücknehmen" for lot in open_lots if SQLiteStore._lot_in_use(connection, lot["lot_id"]))
+
         # Nur instrumenteigenständige Herkunftsbeiträge markieren. Die tatsächliche Löschfreigabe
         # prüft beim Ausführen zusätzlich Revision und jede Fremdreferenz unter BEGIN IMMEDIATE.
         instruments = {row["instrument_id"] for row in contributions if row["target_type"] == "instrument" and row["instrument_id"]}
@@ -4636,7 +4689,8 @@ class SQLiteStore:
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
                 "retained_reasons": tuple(sorted(set(retained_reasons))),
-                "cost_basis_changes": SQLiteStore._lot_cost_rollback_effects(connection, contributions),
+                "cost_basis_changes": SQLiteStore._lot_cost_rollback_effects(connection, contributions) + open_effects,
+                "open_lot_ids": tuple(lot["lot_id"] for lot in open_lots),
                 "remove_position_ids": tuple(sorted(remove_position_ids)),
                 "contributions": tuple(row["contribution_id"] for row in contributions),
                 "contribution_details": tuple({"contribution_id": row["contribution_id"], "import_id": row["import_id"],
@@ -4824,6 +4878,9 @@ class SQLiteStore:
                     connection.execute(
                         f"UPDATE document_assignments SET status='open',assigned_by=NULL,assigned_event_id=NULL,revision=revision+1 "
                         f"WHERE assigned_event_id IN ({','.join('?' for _ in removed_events)})", tuple(sorted(removed_events)))
+                for lot_id in details["open_lot_ids"]:
+                    connection.execute("UPDATE acquisition_lots SET original_cost_decimal=NULL,cost_currency=NULL,fee_decimal=NULL,fee_currency=NULL "
+                                       "WHERE lot_id=?", (lot_id,))
                 for position_id in details["remove_position_ids"]:
                     connection.execute("DELETE FROM positions WHERE position_id=?", (position_id,))
                 for event_id in sorted(removed_events):
@@ -6062,7 +6119,7 @@ class SQLiteStore:
             "SELECT p.* FROM positions p WHERE p.event_id=? AND p.instrument_id IS NOT NULL "
             "AND EXISTS (SELECT 1 FROM import_contributions c JOIN import_job_documents j "
             "ON j.document_id=c.document_id JOIN import_jobs ij ON ij.job_id=j.job_id AND ij.import_id=c.import_id "
-            "WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id AND c.action='create' "
+            "WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id AND c.action IN ('create','link') "
             "AND ((j.plugin_id='baader.pdf' AND j.handler_id='periodenkontoauszug') "
             "OR (j.plugin_id='online.baader' AND j.handler_id='transactions')))", (event_id,)).fetchall()
         return rows[0] if len(rows) == 1 else None
@@ -6236,7 +6293,7 @@ class SQLiteStore:
                 item = text_aligned if text_aligned is not item else self._align_cash_movement_to_target(connection, item, command.event_id)
                 if target["kind"] != item.kind and not self._can_link_finanzreport_evidence(connection, item, command.event_id, target["kind"]):
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Beleg passt nicht zur gewählten Buchung (Konto, Währung oder Betrag weichen ab)")
-                self._link_complement(connection, item, command.event_id, row["import_id"], now)
+                self._link_complement(connection, item, command.event_id, row["import_id"], now, separate_purchase=command.separate_purchase)
             connection.execute(
                 "UPDATE document_assignments SET status='assigned', assigned_by='manual', assigned_event_id=?, revision=revision+1, updated_at=? WHERE assignment_id=?",
                 (command.event_id, now, command.assignment_id),
@@ -6247,6 +6304,7 @@ class SQLiteStore:
             self._refresh_open_instrument_depots(connection, self._event_instruments(connection, (command.event_id,)))
             revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
             self._refresh_touched_balance_index(connection, ((item, "link", command.event_id),), (), revision)
+            self._sync_online_purchases(connection, revision, now)
             self._refresh_unknown_purchase_series(connection, unknown_purchases_before, revision)
             self._record_manual_change(connection, revision, "document_assignment", command.assignment_id, "update",
                                        {"status": "open"}, {"status": "assigned", "event_id": command.event_id})
@@ -6442,6 +6500,12 @@ class SQLiteStore:
         self._refresh_event_completeness(connection, event_id)
         connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
 
+    def _sync_online_purchases(self, connection, revision, now):
+        from portman_v10.infrastructure.online_purchases import book_online_purchases
+        touched = book_online_purchases(self, connection, revision, now)
+        if touched:
+            self._refresh_balance_index_assets(connection, touched, revision)
+
     def release_document_assignments(self, command):
         """V10-126: Zuordnung ausgewählter oder aller Zweitbelege atomar lösen; die Belege werden wieder offen.
 
@@ -6481,6 +6545,7 @@ class SQLiteStore:
             if released:
                 revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
                 self._rebuild_balance_index(connection, revision)
+                self._sync_online_purchases(connection, revision, now)  # V10-481: ohne den Beleg gilt wieder der Kauf laut Onlineabruf
                 for row in released:
                     connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id,source_import_id) VALUES(?, 'transaction', ?, ?)",
                                        (revision, row["assigned_event_id"], row["import_id"]))
@@ -8045,6 +8110,19 @@ class SQLiteStore:
         return cost, fee_total
 
     @staticmethod
+    def _open_settlement_days(connection, item, account_id, instrument_id, quantity):
+        """Handelstage der anderen offenen Kaufabrechnungen über dieselben Stücke."""
+        days = []
+        for row in connection.execute("SELECT document_id,candidate_id,candidate_json FROM document_assignments WHERE status='open' AND kind='BUY' "
+                                      "ORDER BY assignment_id"):
+            if (row["document_id"], row["candidate_id"]) == (item.document_id, item.candidate_id):
+                continue
+            days.extend(movement.date for movement in SQLiteStore._decode_assignment_item(row["candidate_json"]).movements
+                        if movement.movement_type == "quantity" and movement.account_id == account_id and movement.instrument_id == instrument_id
+                        and movement.date and movement.amount is not None and compare_decimal_text(movement.amount.text, quantity) == 0)
+        return tuple(days)
+
+    @staticmethod
     def _delivered_by_hand(connection, item, event_id):
         """V10-480: Tag der Einlieferung von Hand, die die Stücke dieser Kaufabrechnung schon enthält, sonst None.
 
@@ -8057,7 +8135,8 @@ class SQLiteStore:
         for movement in item.movements:
             if (movement.movement_type == "quantity" and movement.account_id and movement.instrument_id and movement.date
                     and movement.amount is not None and compare_decimal_text(movement.amount.text, "0") > 0):
-                found = loose_delivery(connection, movement.account_id, movement.instrument_id, movement.amount.text, movement.date)
+                stock = (movement.account_id, movement.instrument_id, movement.amount.text)
+                found = loose_delivery(connection, *stock, movement.date, SQLiteStore._open_settlement_days(connection, item, *stock))
                 if found is not None:
                     return found
         return None
@@ -8244,7 +8323,7 @@ class SQLiteStore:
              origin_position_id, self._decimal(fee_total), cash_currency if fee_total else None),
         )
 
-    def _link_complement(self, connection, item, event_id, import_id, now, automatic_notice=None, assignment_item=None):
+    def _link_complement(self, connection, item, event_id, import_id, now, automatic_notice=None, assignment_item=None, separate_purchase=False):
         from portman_v10.application.contracts import ApplicationError, ErrorCode
 
         event = connection.execute("SELECT * FROM events WHERE event_id=?", (event_id,)).fetchone()
@@ -8253,6 +8332,11 @@ class SQLiteStore:
             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg passt nicht zum vorhandenen Vorgang")
         from .online_precedence import guard_online_link, pair as online_pdf_pair, has_pdf, capture, promote
         guard_online_link(connection,item,event_id)
+        if item.kind == "SELL":
+            # V10-481: Die Gutschrift ist ein Verkauf, kein Storno; der bisher aufgehobene Kauf muss vor dem Tranchenverbrauch stehen.
+            from portman_v10.infrastructure.online_purchases import book_online_purchases
+            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+            book_online_purchases(self, connection, revision + 1, now, sold_event=event_id)
         item = self._align_income_to_booked_cash(connection, item, event)
         from portman_v10.infrastructure.card_settlement import settlement_credit_targets
         if any(row["event_id"] == event_id for row in settlement_credit_targets(connection, item)):
@@ -8459,11 +8543,13 @@ class SQLiteStore:
                     and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS):
                 # V10-447: Eine Kontozeile von einem anderen Tag würde den Betrag am selben Vorgang ein zweites Mal zählen.
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Die Zeile nennt einen anderen Buchungstag; Zuordnen würde den Betrag doppelt zählen")
-            delivered = self._delivered_by_hand(connection, item, event_id) if movement.movement_type == "quantity" else None
+            delivered = (self._delivered_by_hand(connection, item, event_id)
+                         if movement.movement_type == "quantity" and not separate_purchase else None)
             if delivered is not None:
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
                                        f"Dieselben Stücke sind schon als Einlieferung vom {delivered:%d.%m.%Y} von Hand erfasst. "
-                                       "Diese Einlieferung zuerst löschen, sonst zählen die Stücke doppelt")
+                                       "Ist es derselbe Zugang, die Einlieferung zuerst löschen; ist es ein eigener Kauf, "
+                                       "beim Zuordnen „Eigener Kauf“ ankreuzen")
             position_id = uuid4().hex
             connection.execute("INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date,depot_booked_on) VALUES(?,?,?,?,?,?,?,?,?)",
                                (position_id, event_id, account_id, signature[1], signature[2], signature[3], signature[4], signature[5],
@@ -11385,6 +11471,16 @@ class SQLiteStore:
         try:
             return tuple(item for item in pending_purchases(self, connection, day)
                          if item.cash_account_id == cash_account_id and item.currency == currency)
+        finally:
+            connection.close()
+
+    def count_doubtful_purchases(self) -> int:
+        """V10-481: Käufe mit Stücken laut Beleg, zu denen eine gleich hohe Gutschrift ohne Verkaufsbeleg vorliegt."""
+        from portman_v10.infrastructure.online_purchases import doubtful_purchases
+
+        connection = self.connect()
+        try:
+            return len(doubtful_purchases(connection))
         finally:
             connection.close()
 

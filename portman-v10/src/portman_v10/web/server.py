@@ -8810,7 +8810,8 @@ def create_app(
         event_id = request.form.get("event_id", "").strip()
         try:
             expected = int(request.form["expected_revision"])
-            workflow.assign_document(AssignDocument(assignment_id, event_id, expected))
+            workflow.assign_document(AssignDocument(assignment_id, event_id, expected,
+                                                    separate_purchase=request.form.get("separate_purchase") == "1"))
         except (KeyError, ValueError):
             return render_assignments(error="Beleg nicht zugeordnet: Zielbuchung oder Revision fehlt.", http_status=400)
         except ApplicationError as failure:

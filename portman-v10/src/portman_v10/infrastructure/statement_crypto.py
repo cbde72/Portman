@@ -56,9 +56,15 @@ def _event_of(connection, import_id, item, movement, bank_reference=None):
                 and canonical_decimal(signature["amount"]) == amount):
             matches.add(row["event_id"])
     if bank_reference:
-        matches = {event_id for event_id in matches if connection.execute(
+        named = {event_id for event_id in matches if connection.execute(
             "SELECT 1 FROM events WHERE event_id=? AND bank_reference=? AND reference_context=?",
             (event_id, bank_reference, movement.account_id)).fetchone() is not None}
+        # V10-481: Nach Abruf und Abrechnung trägt der Kauf deren Referenz. Ist er der einzige Treffer dieses Auszugs und hat
+        # schon Stücke, bestätigt der Auszug ihn trotzdem; sonst fehlte dieser Nachweis nach einer Rücknahme der beiden.
+        if named or len(matches) != 1 or connection.execute(
+                "SELECT 1 FROM events e JOIN positions p ON p.event_id=e.event_id AND p.instrument_id IS NOT NULL "
+                "WHERE e.event_id=? AND e.kind='BUY'", tuple(matches)).fetchone() is None:
+            matches = named
     if len(matches) > 1 and item.purpose:
         # Am selben Tag können mehrere gleich hohe Lastschriften aus dem Auszug stammen.
         # Der übereinstimmende Buchungstext muss genau eine davon identifizieren.
