@@ -406,6 +406,45 @@ class TaxStoreTests(unittest.TestCase):
         self.assertIn("(Differenz -20)", checks[0].message)
         self.assertEqual(checks[0].document_ids, ("tax-doc-3", "tax-doc-4"))
 
+    def test_changed_exemption_order_is_no_missing_notice(self):
+        """V10-486: Rückwirkend geänderter Freistellungsauftrag (Stand zum 2. Januar, gebucht im Dezember) erstattet Steuer.
+        Er setzt die Kette fort; ohne ihn bleibt die Lücke, und eine andere Abweichung vom Freibetrag bleibt gemeldet."""
+        subject = self._subject()
+        self._bank_state("s1", "tax-doc-1", "2026-12-10", "0", "0", cgt=("10", "30"))
+        self._bank_state("s2", "tax-doc-2", "2026-12-11", "0", "0", cgt=("15", "20"))
+        checks = self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks
+        self.assertEqual([check.kind for check in checks], ["gap"])
+        self._bank_state("s3", "tax-doc-3", "2026-01-02", "60", "0", cgt=("30", "15"))
+        overview = self.store.get_tax_year_overview(2026, subject.tax_subject_id)
+        self.assertEqual((overview.checks, overview.checked_states), ((), 3))
+        self._bank_state("s4", "tax-doc-4", "2026-12-15", "5", "0", cgt=("20", "25"))
+        self.assertEqual([check.kind for check in self.store.get_tax_year_overview(2026, subject.tax_subject_id).checks], ["gap"])
+
+    def test_year_state_without_account_is_assigned_by_a_later_reading(self):
+        from types import SimpleNamespace
+        from portman_v10.application.contracts import PreviewComponent
+
+        self._bank_state("s1", "tax-doc-1", "2026-12-10", "0", "0")
+
+        def read(account):
+            with self.store.transaction() as connection:
+                component = PreviewComponent("tax_state", "capital_gains_tax_after", ExactValue("7"), "EUR", "explanatory", False,
+                                             "s1", 2026, account, (), date(2026, 12, 10))
+                self.store._persist_tax_year_states(connection, (SimpleNamespace(document_id="tax-doc-1", components=(component,)),),
+                                                    "state-import", "2026-12-30")
+                return tuple(connection.execute("SELECT tax_account_id,values_json FROM tax_year_states").fetchall()[0])
+
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE tax_year_states SET tax_account_id=NULL")
+        self.assertIsNone(read(None)[0])
+        account, values = read("depot-a")
+        self.assertEqual(account, "depot-a")
+        self.assertNotIn('"7"', values, "gespeicherte Werte bleiben unverändert")
+        with self.store.transaction() as connection:
+            other = connection.execute("SELECT account_id FROM accounts WHERE account_id<>'depot-a'").fetchone()
+        if other:
+            self.assertEqual(read(other[0])[0], "depot-a", "ein vorhandenes Konto bleibt")
+
     def test_foreign_tax_pot_chain_is_checked_like_bank_year_states(self):
         """Banken ohne kumulierte Jahresstände (Baader): Kette des Quellensteuertopfs vor/nach je Mitteilung. Beginn bei null,
         gleicher Tag in ungünstiger Reihenfolge ohne Fehlalarm, fehlende Mitteilung als Lücke mit beiden Belegen."""

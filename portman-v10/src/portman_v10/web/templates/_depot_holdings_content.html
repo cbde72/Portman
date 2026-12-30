@@ -42,7 +42,7 @@
             <td class="amount">{{ amount(row.entry_price) }}{% if row.entry_price and row.entry_price_source %}<br><small>{{ "Beleg" if row.entry_price_source == "reported" else "berechnet" }}</small>{% endif %}{% if row.entry_basis %}<br><small>{% if row.entry_document_url %}<a href="{{ row.entry_document_url }}">{{ row.entry_basis }}</a>{% else %}{{ row.entry_basis }}{% endif %}</small>{% endif %}</td>
             <td class="amount">{% if row.document_entry_price %}{{ amount(row.document_entry_price) }}<br><small>Differenz {{ amount(row.entry_price_difference) }}</small>{% elif row.entry_price and row.entry_price_source == "reported" %}<span class="muted" title="Kosten einer Tranche unbekannt, keine Kaufbelege oder Stückzahl am Bezugstag abweichend">nicht vergleichbar</span>{% else %}<span class="muted">–</span>{% endif %}</td>
             <td class="amount">{{ row.quantity or "Unbekannt" }}</td>
-            <td class="amount">{{ amount(row.gain_loss) }}</td>
+            <td class="amount">{{ amount(row.gain_loss) }}{% if row.gain_loss and row.uncovered %}<br><small class="check-point" title="Gewinn nur für die Stücke mit belegtem Kaufpreis">{{ row.uncovered }} Stück ohne Kaufpreis</small>{% endif %}</td>
           </tr>{% endfor %}
         </tbody>
       </table>

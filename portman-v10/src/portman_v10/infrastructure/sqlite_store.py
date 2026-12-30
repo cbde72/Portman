@@ -2588,6 +2588,11 @@ class SQLiteStore:
                      first.tax_year, first.tax_as_of.isoformat() if first.tax_as_of else None, first.currency or "EUR",
                      json.dumps({component.kind: component.amount.text for component in components}, sort_keys=True),
                      json.dumps(sorted({value for component in components for value in component.source_evidence_ids})), now))
+                if account_ok:
+                    # V10-486: Stand ohne Steuerkonto aus einem früheren Einlesen nachträglich zuordnen; ein Konto bleibt.
+                    connection.execute(
+                        "UPDATE tax_year_states SET tax_account_id=? WHERE import_id=? AND document_id=? AND source_event_key=? "
+                        "AND tax_account_id IS NULL", (first.tax_account_id, import_id, item.document_id, source_event_key))
 
     # --- Nachträgliches Einlesen (Parser 0.10.8): nur fehlende Werte ergänzen, nie neue Buchungen -------------------
 
@@ -6533,17 +6538,22 @@ class SQLiteStore:
                     if row["status"] != "assigned":
                         raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Nur zugeordnete Belege können aufgelöst werden")
                     rows.append(row)
-            released, retained = [], []
-            for row in rows:
-                blocker = self._complement_release_blocker(connection, row["import_id"], row["document_id"], row["assigned_event_id"])
-                if blocker:
-                    retained.append((row["assignment_id"], blocker))
-                    continue
-                self._release_complement(connection, row["import_id"], row["document_id"], row["assigned_event_id"])
-                connection.execute(
-                    "UPDATE document_assignments SET status='open',assigned_by=NULL,assigned_event_id=NULL,revision=revision+1,updated_at=? WHERE assignment_id=?",
-                    (now, row["assignment_id"]))
-                released.append(row)
+            released, retained, waiting = [], [], rows
+            # V10-483: Ein Beleg kann erst frei werden, wenn ein anderer der Auswahl gelöst ist; so lange wiederholen, bis nichts mehr geht.
+            while waiting:
+                retained, before = [], len(released)
+                for row in waiting:
+                    blocker = self._complement_release_blocker(connection, row["import_id"], row["document_id"], row["assigned_event_id"])
+                    if blocker:
+                        retained.append((row, blocker))
+                        continue
+                    self._release_complement(connection, row["import_id"], row["document_id"], row["assigned_event_id"])
+                    connection.execute(
+                        "UPDATE document_assignments SET status='open',assigned_by=NULL,assigned_event_id=NULL,revision=revision+1,updated_at=? WHERE assignment_id=?",
+                        (now, row["assignment_id"]))
+                    released.append(row)
+                waiting = [row for row, _blocker in retained] if len(released) > before else ()
+            retained = [(row["assignment_id"], blocker) for row, blocker in retained]
             revision = current
             if released:
                 revision = self._bump_metadata_revision(connection, refresh_index_revision=False)
@@ -7532,6 +7542,22 @@ class SQLiteStore:
             return tuple(canonical_decimal(values[f"{key}_{side}"]) if values.get(f"{key}_{side}") is not None else None
                          for key, _label in SQLiteStore._STATE_CHAIN)
 
+        def order_change(values):
+            """V10-486: Nachträglich geänderter Freistellungsauftrag: Freibetrag wird verbraucht, Steuer erstattet, die
+            Verrechnungstöpfe bleiben. Sein Freibetrag „vor“ ist der neue Auftrag, nicht der Stand der vorigen Mitteilung."""
+            def moved(name):
+                before, after = values.get(f"{name}_before"), values.get(f"{name}_after")
+                return None if before is None or after is None else compare_decimal_text(after, before)
+            return (moved("exemption_available") == -1 and moved("capital_gains_tax") == -1
+                    and moved("other_balance") == 0 and moved("stock_balance") == 0)
+
+        def follows(values, after_key):
+            before = key_of(values, "before")
+            return before == after_key or (order_change(values) and before[1:] == after_key[1:])
+
+        def has_predecessor(values, afters):
+            return any(follows(values, after_key) for after_key in afters)
+
         for states in groups.values():
             remaining = list(states)
             after_keys = {key_of(values, "after") for _row, values in remaining}
@@ -7540,14 +7566,15 @@ class SQLiteStore:
                 if current is None:
                     # Anfang: Mitteilung, deren Stand „vor“ keiner anderen als „nach“ folgt. Die Bank verarbeitet nicht in der
                     # Reihenfolge des Zuflusses (Vorabpauschalen mit Zufluss 02.01. nach einer Ausschüttung vom 15.01.).
-                    chosen = next((entry for entry in remaining if key_of(entry[1], "before") not in after_keys), remaining[0])
+                    chosen = next((entry for entry in remaining if not has_predecessor(entry[1], after_keys)), remaining[0])
                 else:
                     wanted = key_of(current[1], "after")
-                    chosen = next((entry for entry in remaining if key_of(entry[1], "before") == wanted), None)
+                    chosen = (next((entry for entry in remaining if key_of(entry[1], "before") == wanted), None)
+                              or next((entry for entry in remaining if follows(entry[1], wanted)), None))
                     if chosen is None:
                         # Keine Fortsetzung: nächste Mitteilung nach Datum, die selbst keinen Vorgänger in der Restmenge hat.
                         rest_after = {key_of(values, "after") for _row, values in remaining}
-                        chosen = next((entry for entry in remaining if key_of(entry[1], "before") not in rest_after), remaining[0])
+                        chosen = next((entry for entry in remaining if not has_predecessor(entry[1], rest_after)), remaining[0])
                         differences = [(label, current[1].get(f"{key}_after"), chosen[1].get(f"{key}_before"))
                                        for key, label in SQLiteStore._STATE_CHAIN
                                        if current[1].get(f"{key}_after") is not None and chosen[1].get(f"{key}_before") is not None
@@ -8113,33 +8140,71 @@ class SQLiteStore:
         return cost, fee_total
 
     @staticmethod
-    def _open_settlement_days(connection, item, account_id, instrument_id, quantity):
-        """Handelstage der anderen offenen Kaufabrechnungen über dieselben Stücke."""
+    def _other_purchases(connection, item, stock, waiting, event_id):
+        """V10-483: Handelstage der anderen Käufe über dieselben Stücke, die noch keine Stücke haben.
+
+        Das sind offene Kaufabrechnungen und wartende Onlinekäufe, jeder Kauf nur einmal. Nicht dazu gehören weitere Fassungen
+        dieser Abrechnung und Abrechnungen, deren Kauf schon Stücke hat. Im Zweifel zählt eine Abrechnung nicht als eigener
+        Kauf; der Beleg wartet dann auf die Zuordnung, statt die Stücke doppelt zu buchen."""
+        def facts(value):
+            cash = next((move.amount.text for move in value.movements if move.movement_type == "cash" and move.amount is not None), None)
+            references = dict(value.references)
+            return cash, references.get("bank_reference") if references.get("bank_reference_status") == "RECOGNIZED" else None
+
+        def same(day, cash, number, other):
+            if number and other[2]:
+                return number == other[2]
+            return abs((day - other[0]).days) <= 4 and (cash is None or other[1] is None or compare_decimal_text(cash, other[1]) == 0)
+
+        def own_day(value):
+            return next((move.date for move in value.movements if move.movement_type == "quantity" and move.date and move.amount is not None
+                         and (move.account_id, move.instrument_id) == stock[:2] and compare_decimal_text(move.amount.text, stock[2]) == 0), None)
+
+        known = [(own_day(item), *facts(item))]
+        booked = [(date.fromisoformat(row["effective_date"]), row["amount_decimal"], None) for row in connection.execute(
+            "SELECT c.effective_date,c.amount_decimal FROM events e JOIN positions q ON q.event_id=e.event_id AND q.account_id=? "
+            "AND q.instrument_id=? AND q.quantity_decimal=? COLLATE PORTMAN_DECIMAL JOIN positions c ON c.event_id=e.event_id "
+            "AND c.amount_decimal IS NOT NULL WHERE e.kind='BUY'", stock)]
         days = []
         for row in connection.execute("SELECT document_id,candidate_id,candidate_json FROM document_assignments WHERE status='open' AND kind='BUY' "
                                       "ORDER BY assignment_id"):
             if (row["document_id"], row["candidate_id"]) == (item.document_id, item.candidate_id):
                 continue
-            days.extend(movement.date for movement in SQLiteStore._decode_assignment_item(row["candidate_json"]).movements
-                        if movement.movement_type == "quantity" and movement.account_id == account_id and movement.instrument_id == instrument_id
-                        and movement.date and movement.amount is not None and compare_decimal_text(movement.amount.text, quantity) == 0)
+            other = SQLiteStore._decode_assignment_item(row["candidate_json"])
+            day = own_day(other)
+            if day is None or any(same(day, *facts(other), value) for value in (*known, *booked)):
+                continue
+            known.append((day, *facts(other)))
+            days.append(day)
+        for other_id, (_delivered, *held, day, amount) in waiting.items():
+            if other_id != event_id and tuple(held) == stock and not any(same(day, amount, None, value) for value in known):
+                known.append((day, amount, None))
+                days.append(day)
         return tuple(days)
 
-    @staticmethod
-    def _delivered_by_hand(connection, item, event_id):
+    def _delivered_by_hand(self, connection, item, event_id):
         """V10-480: Tag der Einlieferung von Hand, die die Stücke dieser Kaufabrechnung schon enthält, sonst None.
 
-        Trägt die Buchung selbst schon Stücke, entsteht durch die Abrechnung keine weitere Stückposition."""
-        from portman_v10.infrastructure.online_purchases import loose_delivery
+        Trägt die Buchung selbst schon Stücke, entsteht durch die Abrechnung keine weitere Stückposition. V10-483: Für einen
+        Onlinekauf gilt dieselbe Zuordnung wie beim Abruf; beide Wege dürfen dieselbe Einlieferung nicht verschieden vergeben."""
+        from portman_v10.infrastructure.online_purchases import loose_delivery, waiting_purchases
 
         if item.kind != "BUY" or connection.execute(
                 "SELECT 1 FROM positions WHERE event_id=? AND instrument_id IS NOT NULL LIMIT 1", (event_id,)).fetchone():
             return None
+        waiting = None
         for movement in item.movements:
             if (movement.movement_type == "quantity" and movement.account_id and movement.instrument_id and movement.date
                     and movement.amount is not None and compare_decimal_text(movement.amount.text, "0") > 0):
                 stock = (movement.account_id, movement.instrument_id, movement.amount.text)
-                found = loose_delivery(connection, *stock, movement.date, SQLiteStore._open_settlement_days(connection, item, *stock))
+                if loose_delivery(connection, *stock, movement.date) is None:
+                    continue
+                if waiting is None:
+                    waiting = waiting_purchases(self, connection)
+                if event_id in waiting:
+                    return waiting[event_id][0]
+                stock = (*stock[:2], canonical_decimal(stock[2]))
+                found = loose_delivery(connection, *stock, movement.date, self._other_purchases(connection, item, stock, waiting, event_id))
                 if found is not None:
                     return found
         return None
@@ -8259,6 +8324,8 @@ class SQLiteStore:
         Kapitalmaßnahme), wurden ihre Kosten dort mit „unbekannt“ übernommen bzw. anteilig gespeichert. Die Ergänzung
         unterbleibt dann; der Einstand bleibt überall gleich „unbekannt“ statt nur an der Ursprungstranche bekannt.
 
+        V10-483: Ein reiner Verkauf sperrt nicht mehr; seine Kosten, Gebühren und sein Ergebnis werden mit der Tranche ergänzt.
+
         Prüfbefund 4.69 T3: Ergänzt wird je Feld – fehlt nur Einstand oder nur Gebühr, wird nur dieses ergänzt; ein
         bekannter Wert bleibt. Der Beitrag speichert den vorherigen Stand (``previous_value_text``); die Rücknahme stellt
         ihn wieder her. Ältere Beiträge ohne vorherigen Stand setzen wie bisher alles auf „unbekannt“ zurück."""
@@ -8266,9 +8333,9 @@ class SQLiteStore:
             "SELECT lot_id,original_cost_decimal,cost_currency,fee_decimal,fee_currency,original_cost_rational,fee_rational "
             "FROM acquisition_lots l WHERE origin_position_id=? "
             "AND ((original_cost_decimal IS NULL AND original_cost_rational IS NULL) OR (fee_decimal IS NULL AND fee_rational IS NULL)) "
-            "AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations s WHERE s.lot_id=l.lot_id) "
             "AND NOT EXISTS (SELECT 1 FROM lot_quantity_consumptions q JOIN events e ON e.event_id=q.event_id "
-            "WHERE q.lot_id=l.lot_id AND e.kind<>'DELIVERY_OUTBOUND') "
+            "WHERE q.lot_id=l.lot_id AND e.kind<>'DELIVERY_OUTBOUND' AND NOT EXISTS (SELECT 1 FROM sale_lot_allocations s "
+            "WHERE s.lot_id=q.lot_id AND s.position_id=q.position_id)) "
             "AND NOT EXISTS (SELECT 1 FROM lot_allocations a WHERE a.lot_id=l.lot_id) "
             "AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources c WHERE c.lot_id=l.lot_id)", (position_id,)).fetchall()
         cash_rows = connection.execute(
@@ -8288,13 +8355,37 @@ class SQLiteStore:
         )
         if values == previous:
             return
+        sales = connection.execute("SELECT * FROM sale_lot_allocations WHERE lot_id=? ORDER BY position_id,allocation_order", (lot["lot_id"],)).fetchall()
+        connection.execute("DELETE FROM sale_lot_allocations WHERE lot_id=?", (lot["lot_id"],))
         connection.execute("UPDATE acquisition_lots SET original_cost_decimal=?,cost_currency=?,fee_decimal=?,fee_currency=? WHERE lot_id=?",
                            (*values, lot["lot_id"]))
+        self._restore_sale_allocations(connection, lot["lot_id"], sales)
         connection.execute(
             "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
             "VALUES(?,?,?,?,'import','event',?,'set',?,?,?)",
             (uuid4().hex, import_id, event_id, item.document_id, f"lot_cost:{lot['lot_id']}", json.dumps(list(previous)),
              json.dumps(values), now))
+
+    @staticmethod
+    def _restore_sale_allocations(connection, lot_id, sales):
+        """V10-483: Verkaufsanteile einer Tranche mit deren jetzt belegtem Einstand wieder anlegen; Stückzahl und Erlös bleiben."""
+        lot = connection.execute("SELECT * FROM acquisition_lots WHERE lot_id=?", (lot_id,)).fetchone()
+        total, basis, lot_fee = RationalAmount.from_decimal(lot["original_quantity_decimal"]), SQLiteStore._lot_cost(lot), SQLiteStore._lot_fee(lot)
+        for sale in sales:
+            row, share = dict(sale), RationalAmount.from_decimal(sale["quantity_decimal"]) / total
+            currencies = [value[0] for value in connection.execute(
+                "SELECT currency FROM positions WHERE event_id=? AND instrument_id IS NULL AND amount_decimal IS NOT NULL "
+                "AND amount_decimal NOT LIKE '-%'", (sale["event_id"],))]
+            if row["cost_rational"] is None and basis is not None and currencies == [SQLiteStore._lot_cost_currency(lot)]:
+                cost = basis * share
+                row.update(cost_rational=cost.to_storage_text(), cost_currency=currencies[0])
+                if row["proceeds_rational"] is not None:
+                    row["realized_result_rational"] = (RationalAmount.from_storage_text(row["proceeds_rational"]) - cost).to_storage_text()
+            if row["fee_rational"] is None and lot_fee is not None and lot["fee_currency"]:
+                row["fee_rational"] = (lot_fee * share).to_storage_text()
+            connection.execute(f"INSERT INTO sale_lot_allocations({','.join(row)}) VALUES({','.join('?' for _ in row)})", tuple(row.values()))
+            connection.execute("DELETE FROM sale_lot_reviews WHERE position_id=? AND status='unknown_costs' AND NOT EXISTS "
+                               "(SELECT 1 FROM sale_lot_allocations WHERE position_id=? AND cost_rational IS NULL)", (row["position_id"],) * 2)
 
     def _insert_purchase_lot(self, connection, item, quantity, origin_position_id, cash_amount_text, cash_currency):
         """Anschaffungstranche eines Kaufs: Kosten = tatsächliche Belastung, Gebühren aus dem Kaufbeleg.

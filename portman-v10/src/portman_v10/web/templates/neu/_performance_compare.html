@@ -6,9 +6,14 @@
     <small>{{ dash.perf.base_text }}</small></li>
   {% for item in compare.chips %}
   <li class="db-compare-chip db-cmp-{{ item.slot }}{% if item.error %} is-missing{% endif %}">
+    {% set detail = [item.quote, item.note]|select|join(" · ") %}
+    {% if detail and not item.pending and not item.error %}
+    <details class="db-compare-detail"><summary title="{{ item.name }}: {{ detail }}"><span class="db-compare-name">{{ item.name }}</span> <small>{{ item.text }}</small></summary>
+      <small>{{ detail }}</small></details>
+    {% else %}
     <span class="db-compare-name" title="{{ item.name }}">{{ item.name }}</span>
-    <small>{% if item.pending %}wird berechnet …{% elif item.error %}{{ item.error }}{% else %}{{ item.text }}{% if item.quote %} · {{ item.quote }}{% endif %}{% endif %}</small>
-    {% if item.note %}<small>{{ item.note }}</small>{% endif %}
+    <small>{% if item.pending %}wird berechnet …{% elif item.error %}{{ item.error }}{% else %}{{ item.text }}{% endif %}</small>
+    {% endif %}
     <a class="db-compare-remove" href="{{ item.remove_url }}" aria-label="{{ item.name }} aus dem Vergleich entfernen" title="Entfernen">×</a></li>
   {% endfor %}
 </ul>

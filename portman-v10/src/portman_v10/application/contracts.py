@@ -3225,6 +3225,7 @@ class SecurityDeliveryInput:
     acquisition_cost: ExactValue | None = None
     cost_currency: str | None = None
     note: str | None = None
+    separate_from_purchase: bool = False  # V10-483: Zugang neben einem schon gebuchten gleichen Kauf ausdrücklich bestätigt
 
     def __post_init__(self):
         _required(self.delivery_id, "delivery_id")

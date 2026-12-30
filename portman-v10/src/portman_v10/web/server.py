@@ -538,6 +538,8 @@ def _valuation_view(item) -> dict | None:
             "purchase_source": getattr(value, "purchase_source", None),
             "uncovered": (neu_view.quantity_text(_quantity_text(value.uncovered_quantity))
                           if getattr(value, "uncovered_quantity", None) is not None else None),
+            "uncovered_exact": (_quantity_text(value.uncovered_quantity)
+                                if getattr(value, "uncovered_quantity", None) is not None else None),
             "purchase_report_dates": tuple(day.strftime("%d.%m.%Y") for day in getattr(value, "purchase_report_dates", ())),
             "fx_rate": (_quantity_text(value.price / value.unit_value)
                         if value.price is not None and value.unit_value is not None and value.unit_value.numerator != 0
@@ -2822,6 +2824,8 @@ def create_app(
 
     FOLDER_FILE_LIMIT = 50
 
+    RECENT_IMPORTS = 10
+
     def folder_view(open_folder=None):
         """V10-130: Ordner mit Zählern aus list_import_folders; aufgeklappte Ordner zeigen die erste Dateiseite."""
         page = workflow.list_import_folders()
@@ -2851,7 +2855,36 @@ def create_app(
                 } for value in files.items) if files else (),
                 "more_url": url_for("import_folder_page", path=key, cursor=files.next_cursor) if files and files.next_cursor else None,
             })
-        return tuple(folders)
+        # Nutzerwunsch 30.12.2026: Unterordner stecken im Elternordner, je Ebene der zuletzt benutzte Ordner zuerst.
+        for number, folder in enumerate(sorted(folders, key=lambda value: value["last"], reverse=True), 1):
+            folder["number"], folder["children"] = number, []
+        by_key = {folder["key"]: folder for folder in folders if folder["key"]}
+        roots = []
+        for folder in sorted(folders, key=lambda value: value["number"]):
+            parent = by_key.get(folder["key"].rpartition("/")[0]) if folder["key"] else None
+            (roots if parent is None else parent["children"]).append(folder)
+        return tuple(roots)
+
+    def import_rows(items):
+        return tuple({
+            "import_id": item.import_id,
+            "can_roll_back": item.import_status == "committed",
+            "can_discard": item.import_status == "preview",
+            "job_id": item.job_id,
+            "started_at": item.started_at.replace("T", " ")[:19],
+            "duration": _duration_text(item.read_seconds),
+            "filenames": item.filenames,
+            "import_status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
+            "import_status_code": item.import_status,
+            "job_status": STATUS_LABELS.get(item.job_status, item.job_status),
+            "job_status_code": item.job_status,
+            "candidates": item.candidate_count,
+            "rolled_back": item.import_status == "rolled_back",
+            "can_delete": item.import_status in DELETABLE_IMPORT_STATUSES,
+            "bank": item.bank,
+            "import_label": (f"{len(item.filenames)} Belege" if len(item.filenames) > 1 else item.filenames[0] if item.filenames else "keine Datei"),
+            "reason": item.error_code,
+        } for item in items)
 
     REPARSE_STATUS = {"running": "läuft", "completed": "abgeschlossen", "failed": "fehlgeschlagen", "interrupted": "unterbrochen"}
 
@@ -2962,7 +2995,8 @@ def create_app(
         if view == "folders" and hasattr(workflow, "list_import_folders"):
             try:
                 context["folders"] = folder_view(request.args.get("open"))
-                page = workflow.list_imports(None, 1)
+                page = workflow.search_imports(limit=RECENT_IMPORTS) if hasattr(workflow, "search_imports") else workflow.list_imports(None, RECENT_IMPORTS)
+                context["recent"] = import_rows(page.items)
                 g.open_imports = getattr(page, "open_count", None)
             except ApplicationError as error:
                 context["error"] = error.message
@@ -3019,25 +3053,7 @@ def create_app(
         except ApplicationError as error:
             context["error"] = "Importliste hat sich geändert; bitte von vorn laden." if error.code == ErrorCode.STALE_REVISION else error.message
             return render_template("imports.html", **context), 409 if error.code == ErrorCode.STALE_REVISION else 400
-        context["rows"] = tuple({
-            "import_id": item.import_id,
-            "can_roll_back": item.import_status == "committed",
-            "can_discard": item.import_status == "preview",
-            "job_id": item.job_id,
-            "started_at": item.started_at.replace("T", " ")[:19],
-            "duration": _duration_text(item.read_seconds),
-            "filenames": item.filenames,
-            "import_status": IMPORT_STATUS_LABELS.get(item.import_status, item.import_status),
-            "import_status_code": item.import_status,
-            "job_status": STATUS_LABELS.get(item.job_status, item.job_status),
-            "job_status_code": item.job_status,
-            "candidates": item.candidate_count,
-            "rolled_back": item.import_status == "rolled_back",
-            "can_delete": item.import_status in DELETABLE_IMPORT_STATUSES,
-            "bank": item.bank,
-            "import_label": (f"{len(item.filenames)} Belege" if len(item.filenames) > 1 else item.filenames[0] if item.filenames else "keine Datei"),
-            "reason": item.error_code,
-        } for item in items)
+        context["rows"] = import_rows(items)
         context["next_cursor"] = page.next_cursor
         if page.next_cursor:
             context["next_url"] = url_for("imports_page", view="imports", tab=tab, cursor=page.next_cursor,
@@ -4552,6 +4568,7 @@ def create_app(
                 "document_entry_price": row["document_entry_price"], "entry_price_difference": row["entry_price_difference"],
                 "quantity": None if quantity == "Unbekannt" else quantity,
                 "gain_loss": row["valuation"]["gain_loss"] if row.get("valuation") else row["gain_loss"],
+                "uncovered": row["valuation"]["uncovered"] if row.get("valuation") else None,
             })
         response = make_response(render_template(
             "_depot_holdings_content.html" if partial else "depot_holdings.html", active="depot_holdings_page", nav=(),
@@ -4685,7 +4702,8 @@ def create_app(
                 "pending": pending_purchase_views(held_items.get(instrument_id, ())),
                 "price": neu_view.money(price),
                 # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
-                "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": price},
+                "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": price,
+                           "uncovered": valuation.get("uncovered_exact") if valuation else None},
                 # Datum des angezeigten Kurses laut Report (DepotHolding.price_date); eine Kurszeit liefert der Kern nicht.
                 "price_date": (date.fromisoformat(price_date).strftime("%d.%m.%Y") if price and price_date else None),
                 "price_date_sort": price_date if price and price_date else "",
@@ -5249,12 +5267,12 @@ def create_app(
             return (value["text"], value["currency"]) if value else (missing, "")
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
-        writer.writerow(("ISIN", "WKN", "Name", "Stückzahl", "Kaufwert", "Währung Kaufwert", "Kurs", "Währung Kurs"))
+        writer.writerow(("ISIN", "WKN", "Name", "Stückzahl", "Kaufwert", "Währung Kaufwert", "Kurs", "Währung Kurs", "Stück ohne Kaufpreis"))
         for row in view["rows"]:
             export = row["export"]
             quantity = export["quantity"] if export["quantity"] not in (None, "", "Unbekannt") else missing
             writer.writerow((row["isin"] or "", row["wkn"] or "", row["name"], quantity,
-                             *money_columns(export["purchase_value"]), *money_columns(export["price"])))
+                             *money_columns(export["purchase_value"]), *money_columns(export["price"]), export["uncovered"] or ""))
         name = f"depotbestand_{as_of.isoformat()}{'_' + requested_depot if requested_depot else ''}.csv"
         return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})

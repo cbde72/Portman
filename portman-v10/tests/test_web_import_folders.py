@@ -174,6 +174,8 @@ class ImportFolderTests(unittest.TestCase):
         self.assertIn("a.pdf", folder[:folder.index("</details>")])
         self.assertIn('href="/imports?view=imports&tab=pending"', html)
         self.assertNotIn('id="rollback-selection"', html, "Aktionen nur in der Ansicht nach Import")
+        self.assertIn('id="recent-imports"', html)
+        self.assertLess(html.index('data-folder="Import"'), html.index('data-folder="Import/Finanzreports"'), "Unterordner im Elternordner")
 
         by_import = unescape(self.client.get("/imports?view=imports&tab=pending", base_url=BASE_URL).get_data(as_text=True))
         self.assertIn('id="import-pending-list"', by_import)

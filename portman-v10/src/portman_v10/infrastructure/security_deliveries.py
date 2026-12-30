@@ -201,7 +201,15 @@ def record_security_delivery(store, value: SecurityDeliveryInput) -> SecurityDel
         revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
         if revision != value.expected_data_revision:
             raise ApplicationError(ErrorCode.STALE_REVISION, "Daten wurden geändert; Lieferung neu prüfen")
+        if value.kind == "inbound" and not value.separate_from_purchase:
+            from portman_v10.infrastructure.online_purchases import booked_purchase_day
+            bought = booked_purchase_day(connection, value.account_id, value.instrument_id, value.quantity.text, value.effective_date)
+            if bought is not None:
+                raise ApplicationError(ErrorCode.POSSIBLE_DUPLICATE,
+                                       f"Dieselbe Stückzahl ist schon als Kauf vom {bought:%d.%m.%Y} gebucht; die Stücke würden doppelt zählen. "
+                                       "Ist es ein weiterer Zugang, bitte „Eigener Zugang“ ankreuzen")
         new_revision = write_delivery(connection, store, value)
+        store._sync_online_purchases(connection, new_revision, datetime.now().astimezone().isoformat())  # V10-483: Hinweise und wartende Käufe
         return _delivery(connection, store, value.delivery_id, new_revision)
 
 
