@@ -1769,6 +1769,21 @@ class DepotValuation:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingPurchase:
+    """V10-475: Kauf laut Abrechnung, dessen Belastung noch nicht gebucht ist (offener Beleg, keine Buchung)."""
+
+    depot_account_id: str
+    instrument_id: str
+    trade_date: date
+    quantity: ExactValue
+    amount: ExactValue  # angekündigte Belastung (negativ)
+    currency: str
+    cost: ExactValue | None  # Einstand nach der Regel der späteren Buchung
+    fee: ExactValue | None
+    document_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class DepotHolding:
     account_id: str
     instrument_id: str
@@ -1864,6 +1879,10 @@ class DepotHolding:
     # nur bei einer Währung; None = unbekannt. Gefüllt von der Anwendungsschnittstelle (get_depot_holdings).
     report_return_ratio: RationalAmount | None = None
     valuation: DepotValuation | None = None
+    # V10-475: Käufe laut Abrechnung ohne gebuchte Belastung. pending_in_cost: Ihre Stücke stehen schon im Bestand laut
+    # Bank und ihr Einstand ist in fifo_cost_basis enthalten; sonst sind sie weder in Stückzahl noch Kaufwert enthalten.
+    pending_purchases: tuple[PendingPurchase, ...] = ()
+    pending_in_cost: bool = False
 
 
 @dataclass(frozen=True, slots=True)

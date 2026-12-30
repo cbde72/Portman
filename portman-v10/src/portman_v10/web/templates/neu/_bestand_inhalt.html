@@ -126,10 +126,12 @@
               </span>
             </div></th>
             <td class="r" data-label="Stücke" data-sort-value="{{ row.quantity_sort }}"><span class="num{% if not row.quantity_known %} unknown{% endif %}">{{ row.quantity if row.quantity_known else "unbekannt" }}</span>
-              {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}</td>
+              {% if row.status_code != "reported" %}<span class="sub" title="Stand des Reports: {{ row.report_as_of }}">{{ row.status }}</span>{% endif %}
+              {% for item in row.pending if not item.included %}<span class="sub" title="Kauf vom {{ item.date }} laut Abrechnung. Die Bank hat ihn noch nicht gebucht; Stückzahl und Kaufwert enthalten ihn noch nicht.">+ {{ item.quantity }} noch nicht gebucht</span>{% endfor %}</td>
             <td class="r" data-label="Kaufwert" data-sort-value="{{ row.purchase_value.sort if row.purchase_value else '' }}">{{ amount(row.purchase_value) }}
               {% if row.purchase_value %}
                  {% if row.purchase_source in ("report", "mixed") %}<span class="sub" title="Kaufwert des letzten Finanzreports bei passender Stückzahl und unvollständiger FIFO-Kostenbasis">{{ "FIFO + Finanzreport" if row.purchase_source == "mixed" else "aus Finanzreport" }}{% if row.purchase_report_dates %} · {{ row.purchase_report_dates|join(", ") }}{% endif %}</span>
+                 {% elif row.pending|selectattr("included")|list %}<span class="sub" title="FIFO-Einstand der gebuchten Stücke und Kaufkosten laut Abrechnung. Die Bank hat den Kauf noch nicht gebucht.">Buchungen + Abrechnung</span>
                  {% else %}<span class="sub" title="FIFO-Einstand der angezeigten Stückzahl">aus Buchungen (FIFO)</span>{% endif %}
                {% endif %}
               <span class="sub" title="Kaufkurs (Bank): Einstandskurs je Stück">Kaufkurs {{ amount(row.entry_price) }}</span>

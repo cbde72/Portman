@@ -189,6 +189,66 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(change.quantity.text, "-1.108")
         self.assertIn("Abgang laut Bank", self._tile("2026-06-20"))
 
+    def _earlier_purchase(self):
+        """Erster, vollständig gebuchter Kauf (0,5 Stück zu 90 EUR) und Depotbestand davor, mit und nach dem zweiten."""
+        self._fetch([cash("erster", "-90.00", KAUF.replace("0,608", "0,5"), "2026-05-04", "2026-05-06")])
+        self._commit("erster.pdf", TRADE.replace("STK 2  BASF SE  EUR 60,00", "STK 0,5  BASF SE  EUR 180,00").replace("120,00", "90,00")
+                     .replace("04.06.2026", "06.05.2026").replace("02.06.2026", "04.05.2026").replace("55555", "44444"))
+        self._fetch(quantities={ISIN: ("BASF SE", "0.5")}, day="2026-05-29")
+        self._fetch(quantities={ISIN: ("BASF SE", "1.108")}, day="2026-06-03")
+
+    def _holding(self, day):
+        item, = self.workflow.get_depot_holdings(date.fromisoformat(day), (self.depot.account_id,)).items
+        cost = item.fifo_cost_basis
+        return item.current_quantity.display(3), cost.display(2) if cost is not None else None, item.pending_in_cost
+
+    def _page(self, url):
+        return create_app(self.workflow, profile="test-web").test_client().get(
+            url, base_url="http://127.0.0.1:8765").get_data(as_text=True)
+
+    def test_waiting_settlement_shows_purchase_and_cost_before_the_booking(self, _link):
+        self._earlier_purchase()
+        self.assertEqual(self._holding("2026-06-30"), ("1.108", None, False), "ohne Abrechnung bleibt der Einstand offen")
+        self.assertIn("Zugang laut Bank", self._tile())
+        settled = self._commit("abrechnung.pdf", SETTLEMENT)
+        self.assertEqual(len(self._purchases()), 1, "die Abrechnung allein bucht nichts")
+        pending, = self.workflow.list_pending_purchases(self.depot.account_id, date(2026, 6, 30))
+        self.assertEqual((pending.trade_date, pending.quantity.text, pending.amount.text, pending.cost.text, pending.fee.text),
+                         (date(2026, 6, 2), "0.608", "-120", "120", "0"))
+        self.assertEqual(self.workflow.list_pending_purchases(self.depot.account_id, date(2026, 6, 1)), ())
+        self.assertEqual(self._holding("2026-06-30"), ("1.108", "210.00", True))
+        self.assertEqual(self._holding("2026-05-30"), ("0.500", "90.00", False), "vor dem Kauf unverändert")
+        tile = self._tile()
+        self.assertNotIn("laut Bank", tile)
+        self.assertEqual(tile.count("Kauf laut Abrechnung"), 1)
+        self.assertIn("120,00", tile)
+        page = self._page("/neu/bestand?date=2026-06-30")
+        self.assertIn("Buchungen + Abrechnung", page)
+        self.assertNotIn("noch nicht gebucht</span>", page)
+        self.assertIn("im Bestand und Kaufwert enthalten", self._page(
+            f"/neu/bestand?date=2026-06-30&pos={self.instrument.instrument_id}"))
+        self._rollback(settled.import_id)
+        self.assertEqual(self._holding("2026-06-30"), ("1.108", None, False))
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._holding("2026-06-30"), ("1.108", "210.00", False), "nach der Buchung derselbe Einstand, nur einmal")
+        self.assertEqual(self.workflow.list_pending_purchases(self.depot.account_id, date(2026, 6, 30)), ())
+        self.assertNotIn("laut Abrechnung", self._tile())
+
+    def test_waiting_settlement_not_yet_in_the_depot_report_is_only_noted(self, _link):
+        self._earlier_purchase()
+        self._fetch(quantities={ISIN: ("BASF SE", "0.5")}, day="2026-06-04")
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self.assertEqual(self._holding("2026-06-30"), ("0.500", "90.00", False))
+        self.assertIn("+ 0,608 noch nicht gebucht", self._page("/neu/bestand?date=2026-06-30"))
+
+    def test_other_unexplained_stock_keeps_the_cost_open(self, _link):
+        self._earlier_purchase()
+        self._fetch(quantities={ISIN: ("BASF SE", "2")}, day="2026-06-04")
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self.assertEqual(self._holding("2026-06-30"), ("2.000", None, False))
+        self.assertIn("Zugang laut Bank", self._tile())
+
 
 if __name__ == "__main__":
     unittest.main()

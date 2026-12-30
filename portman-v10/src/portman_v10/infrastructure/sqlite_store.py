@@ -24,6 +24,7 @@ from portman_v10.infrastructure.connection_reuse import BUSY_TIMEOUT_SECONDS, Co
 from portman_v10.infrastructure.duplicate_evidence import NEEDS_DECISION, OWN_BOOKING
 from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX as MANUAL_CASH_PREFIX
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
+from portman_v10.infrastructure.pending_purchases import pending_purchases, recent, with_pending_cost, without_pending
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
 from portman_v10.infrastructure.sqlite_decimal import register_decimal_collation, register_rational_collation
@@ -11296,11 +11297,23 @@ class SQLiteStore:
         return self._list_activities(None, account_id, kinds, cursor, limit, as_of=as_of)
 
     def list_unbooked_stock_changes(self, account_id: str, as_of: date):
+        """V10-474; seit V10-475 ohne Zugänge, die eine offene Abrechnung erklärt (list_pending_purchases)."""
         from portman_v10.infrastructure.online_purchases import unbooked_stock_changes
 
         connection = self.connect()
         try:
-            return unbooked_stock_changes(connection, account_id, as_of)
+            return without_pending(unbooked_stock_changes(connection, account_id, as_of),
+                                   pending_purchases(self, connection, as_of, (account_id,)))
+        finally:
+            connection.close()
+
+    def list_pending_purchases(self, account_id: str, as_of: date):
+        """V10-475: Kürzliche Käufe laut Abrechnung, deren Belastung noch nicht gebucht ist."""
+        from portman_v10.infrastructure.online_purchases import CHANGE_WINDOW_DAYS
+
+        connection = self.connect()
+        try:
+            return recent(pending_purchases(self, connection, as_of, (account_id,)), as_of, CHANGE_WINDOW_DAYS)
         finally:
             connection.close()
 
@@ -12087,6 +12100,10 @@ class SQLiteStore:
             reconciliations = {(row[0], row[1]): row[2] for row in connection.execute(
                 "SELECT report_id,instrument_id,expected_quantity_decimal FROM depot_report_reconciliations")} \
                 if include_market_data else {}
+            pending_by_key: dict[tuple[str, str], list] = {}
+            if include_costs:
+                for purchase in pending_purchases(self, connection, as_of, tuple(account_ids or ())):
+                    pending_by_key.setdefault((purchase.depot_account_id, purchase.instrument_id), []).append(purchase)
             for (account_id, instrument_id), report in sorted(keys.items()):
                 fifo_cost_basis, fifo_cost_currency, fifo_cost_status, fifo_fees, fifo_fee_currency = (
                     self._fifo_cost_basis(connection, account_id, instrument_id, as_of) if include_costs
@@ -12096,6 +12113,14 @@ class SQLiteStore:
                     (account_id, f"INSTRUMENT:{instrument_id}", as_of.isoformat()),
                 ).fetchone()
                 current_index = self._index_quantity(current_row)
+                pending, pending_in_cost = tuple(pending_by_key.get((account_id, instrument_id), ())), False
+                if pending and report is not None and fifo_cost_status != "known":
+                    # V10-475: Der Bankbestand enthält den Kauf schon; sein Einstand kommt aus der wartenden Abrechnung.
+                    known = with_pending_cost(self, connection, account_id, instrument_id, as_of, current_index, pending)
+                    if known is not None:
+                        fifo_cost_basis, fifo_cost_currency, fifo_fees = known
+                        fifo_cost_status, pending_in_cost = "known", True
+                        fifo_fee_currency = fifo_cost_currency if fifo_fees is not None else None
                 fifo_entry = self._fifo_entry_price(fifo_cost_basis, fifo_cost_currency, fifo_cost_status, current_index)
                 if report is None:
                     status = "bookings_only" if current_index is not None else "unknown"
@@ -12124,7 +12149,7 @@ class SQLiteStore:
                                               last_trade_price_currency=last_trade[1] if last_trade else None,
                                               last_trade_price_date=last_trade[2] if last_trade else None,
                                               last_trade_event_id=last_trade[3] if last_trade else None,
-                                              calculated_market_value=valued))
+                                              calculated_market_value=valued, pending_purchases=pending))
                     continue
                 report_day = date.fromisoformat(report["as_of"])
                 closing = latest_complete.get(account_id)
@@ -12262,7 +12287,8 @@ class SQLiteStore:
                                           calculated_purchase_value=calculated[0] if calculated else None,
                                           calculated_gain_loss=calculated[1] if calculated else None,
                                           calculated_return_ratio=calculated[2] if calculated else None,
-                                          calculated_value_currency=calculated[3] if calculated else None))
+                                          calculated_value_currency=calculated[3] if calculated else None,
+                                          pending_purchases=pending, pending_in_cost=pending_in_cost))
             if include_market_data:
                 splits = SplitPriceAdjuster(connection)
                 items = [replace(item, valuation=self._current_valuation(connection, item, splits)) for item in items]

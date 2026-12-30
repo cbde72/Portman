@@ -4678,6 +4678,7 @@ def create_app(
                 "gain_loss": neu_view.money(gain_loss, signed=True), "gain_from_bookings": gain_from_bookings,
                 "gain_loss_percent": neu_view.percent_view(return_ratio),
                 "day": day_change_view(held_items.get(instrument_id, ())),
+                "pending": pending_purchase_views(held_items.get(instrument_id, ())),
                 "price": neu_view.money(price),
                 # CSV-Export: Kernwerte unverändert (exakter Dezimaltext, fehlend bleibt None).
                 "export": {"quantity": row["current"], "purchase_value": purchase_value, "price": price},
@@ -6889,7 +6890,7 @@ def create_app(
         names = {depot.account_id: depot.name for depot in scoped}
         banks = {depot.account_id: depot.institution for depot in scoped}
         allocation = {"klasse": [], "depot": []}
-        movers, activities, unbooked = [], [], []
+        movers, activities, unbooked, pending = [], [], [], []
         overview = {"allocation": allocation, "winners": [], "losers": [], "activities": [], "day": None, "day_movers": [],
                     "missing_movers": 0, "unvalued": 0, "error": None}
         if weighting is None:
@@ -6950,6 +6951,7 @@ def create_app(
             for depot in scoped:
                 page = workflow.list_depot_activities(depot.account_id, limit=DASHBOARD_LIST_ROWS, as_of=as_of)
                 activities.extend(page.items)
+                pending.extend(getattr(workflow, "list_pending_purchases", lambda *_args: ())(depot.account_id, as_of))
                 unbooked.extend(getattr(workflow, "list_unbooked_stock_changes", lambda *_args: ())(depot.account_id, as_of))
             unique = {item.event_id: item for item in activities}
             recent = sorted(unique.values(), key=lambda item: (item.booking_date, item.event_id), reverse=True)[:DASHBOARD_LIST_ROWS]
@@ -6959,6 +6961,10 @@ def create_app(
                 rows.append((item.booking_date, {**security(item.instrument_id), "kind": view["kind"],
                     "date": neu_view.german_date(item.booking_date), "amount": neu_view.money(view["amount"]),
                     "url": url_for("transaction_detail", event_id=item.event_id)}))
+            for item in pending:  # V10-475: Abrechnung liegt vor, die Belastung ist noch nicht gebucht
+                rows.append((item.trade_date, {**security(item.instrument_id), "kind": "Kauf laut Abrechnung",
+                    "date": neu_view.german_date(item.trade_date), "amount": neu_view.money(_money_view(item.amount, item.currency)),
+                    "title": "Die Bank hat den Kauf noch nicht gebucht. Der Betrag stammt aus der Abrechnung."}))
             for change in unbooked:  # V10-474: steht schon im Depotbestand, die Bank hat die Buchung noch nicht geliefert
                 outflow = change.quantity.text.startswith("-")
                 rows.append((change.as_of, {**security(change.instrument_id), "kind": "Abgang laut Bank" if outflow else "Zugang laut Bank",
@@ -6974,6 +6980,13 @@ def create_app(
                          ("3m", "3 Monate"), ("6m", "6 Monate"), ("1y", "1 Jahr"),
                          ("3y", "3 Jahre"), ("5y", "5 Jahre"), ("mtd", "MTD"),
                          ("ytd", "YTD"), ("all", "Seit Kauf"), ("custom", "Benutzerdefiniert"))
+
+    def pending_purchase_views(holdings):
+        """V10-475: Käufe laut Abrechnung, deren Belastung noch nicht gebucht ist, je Position der Bestandsliste."""
+        return tuple({"date": neu_view.german_date(item.trade_date), "quantity": neu_view.quantity_text(item.quantity.text),
+                      "amount": neu_view.money(_money_view(ExactValue(item.amount.text.removeprefix("-")), item.currency)),
+                      "included": holding.pending_in_cost, "document_url": url_for("open_document", document_id=item.document_id)}
+                     for holding in holdings for item in getattr(holding, "pending_purchases", ()))
 
     def dashboard_period_start(period, as_of):
         if period == "today":
