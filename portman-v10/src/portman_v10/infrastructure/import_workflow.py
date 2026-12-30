@@ -2293,6 +2293,10 @@ class ImportWorkflow(OnlineServiceMixin):
         """V10-180: Zeitleiste aller Vorgänge eines Depots, neueste zuerst."""
         return self.store.list_depot_activities(account_id, kinds, cursor, limit, as_of=as_of)
 
+    def list_unbooked_stock_changes(self, account_id, as_of):
+        """V10-474: Zu- und Abgänge laut Depotbestand der Bank ohne passende Buchung."""
+        return self.store.list_unbooked_stock_changes(account_id, as_of)
+
     def get_income_overview(self, as_of):
         """V10-179: Erträge brutto/netto je Jahr, Depot und Wertpapier samt Summen bis zum Stichtag."""
         return self.store.get_income_overview(as_of)

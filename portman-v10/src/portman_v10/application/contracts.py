@@ -2090,6 +2090,16 @@ class InstrumentActivityPage:
 
 
 @dataclass(frozen=True, slots=True)
+class UnbookedStockChange:
+    """V10-474: Stückänderung laut Depotbestand der Bank, zu der noch keine Buchung vorliegt (nur Anzeige)."""
+
+    depot_account_id: str
+    instrument_id: str
+    as_of: date  # erster Depotbestand mit der Änderung
+    quantity: ExactValue
+
+
+@dataclass(frozen=True, slots=True)
 class InstrumentReportPoint:
     """V10-178: belegter Stand eines Wertpapiers je Depot am Finanzreport-Stichtag; Rendite = G/V ÷ Kaufwert laut Report."""
 

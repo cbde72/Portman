@@ -31,6 +31,16 @@ def has_online(connection, event_id):
         'WHERE ed.event_id=? AND d.media_type=? LIMIT 1',(event_id,MEDIA)).fetchone() is not None
 
 
+def replaceable(connection, row):
+    """Geldbuchung des Onlineabrufs, auch wenn Portman sie schon selbst zum Kauf ergänzt hat (V10-456, V10-474)."""
+    if row['kind']=='CASH_BOOKING':
+        return True
+    return row['kind']=='BUY' and connection.execute(
+        "SELECT 1 FROM positions p JOIN import_contributions c ON c.event_id=p.event_id AND c.field_name='position:'||p.position_id "
+        "AND c.action='create' JOIN documents d ON d.document_id=c.document_id AND d.media_type=? "
+        "WHERE p.event_id=? AND p.instrument_id IS NOT NULL LIMIT 1",(MEDIA,row['event_id'])).fetchone() is not None
+
+
 def cash(item):
     values=[m for m in item.movements if m.movement_type=='cash']
     return values[0] if len(values)==1 and values[0].account_id and values[0].amount and values[0].date else None
@@ -127,7 +137,7 @@ def classify(connection,item,items=()):
                 return replace(item,disposition='conflict',review_status='needs_review',missing_fields=('PDF-/Online-Zuordnung prüfen',),
                     missing_codes=('SOURCE_CONFLICT',),conflicts=(Conflict(ErrorCode.SOURCE_CONFLICT,'Mögliche PDF-Buchung in derselben Vorschau; Online-Umsatz nicht zusätzlich buchen.',item.candidate_id),))
     elif item.kind=='CASH_BOOKING' and (item.plugin_id,item.handler_id) in STATEMENT_CASH_HANDLERS and pdf(connection,item.document_id):
-        targets=[row for row in matches(connection,item) if row['kind']=='CASH_BOOKING' and has_online(connection,row['event_id']) and not has_pdf(connection,row['event_id'])]
+        targets=[row for row in matches(connection,item) if replaceable(connection,row) and has_online(connection,row['event_id']) and not has_pdf(connection,row['event_id'])]
         opening=covering_opening(item,items)
         # Stimmt der Alte Saldo desselben Tages schon mit der Online-Buchung überein, kann die Zeile eine weitere Zahlung sein.
         ask=bool(targets) and opening is not None and opening==cash(item).date
@@ -144,7 +154,7 @@ def pair(connection,item,event_id):
         return False
     if not has_online(connection,event_id):
         return False
-    target=next((row for row in matches(connection,item) if row['event_id']==event_id and row['kind']=='CASH_BOOKING'),None)
+    target=next((row for row in matches(connection,item) if row['event_id']==event_id and replaceable(connection,row)),None)
     if target is None:
         return False
     ref=online_bank_reference(dict(item.references).get('bank_reference'))

@@ -2290,6 +2290,11 @@ class SQLiteStore:
             # Parserauftrag 4.68: Ex-post-Kostenausweis atomar mit der Übernahme speichern (reine Information).
             from portman_v10.infrastructure.cost_reports import record_cost_reports
             record_cost_reports(connection, command.import_id, preview.items)
+            if any(item.plugin_id == "online.baader" for item in preview.items):
+                from portman_v10.infrastructure.online_purchases import book_online_purchases
+                online_touched = book_online_purchases(self, connection, revision, now)
+                if online_touched:
+                    self._refresh_balance_index_assets(connection, online_touched, revision)
             if any(item.report_snapshot is not None or item.kind == "DIVIDEND"
                    or ((item.plugin_id or "").startswith("online.") and item.kind == "CASH_BOOKING")
                    or any(movement.direction in {"SECURITY_BUY", "DIVIDEND_CREDIT"} for movement in item.movements)
@@ -6031,7 +6036,7 @@ class SQLiteStore:
 
     @staticmethod
     def _baader_statement_purchase_position(connection, item, event_id):
-        """Stückposition, die bereits aus einem Baader-Periodenauszug gebucht wurde."""
+        """Stückposition, die bereits aus einem Baader-Periodenauszug oder Onlineabruf (V10-474) gebucht wurde."""
         if (item.plugin_id, item.handler_id, item.kind) != ("baader.pdf", "wertpapierabrechnung", "BUY"):
             return None
         rows = connection.execute(
@@ -6039,7 +6044,8 @@ class SQLiteStore:
             "AND EXISTS (SELECT 1 FROM import_contributions c JOIN import_job_documents j "
             "ON j.document_id=c.document_id JOIN import_jobs ij ON ij.job_id=j.job_id AND ij.import_id=c.import_id "
             "WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id AND c.action='create' "
-            "AND j.plugin_id='baader.pdf' AND j.handler_id='periodenkontoauszug')", (event_id,)).fetchall()
+            "AND ((j.plugin_id='baader.pdf' AND j.handler_id='periodenkontoauszug') "
+            "OR (j.plugin_id='online.baader' AND j.handler_id='transactions')))", (event_id,)).fetchall()
         return rows[0] if len(rows) == 1 else None
 
     def purchase_instrument_targets(self, item) -> tuple[str, ...]:
@@ -8695,7 +8701,8 @@ class SQLiteStore:
                     "WHERE ed.event_id=? AND ((jd.plugin_id='user.comdirect-ertraege' AND jd.handler_id=?) "
                     "OR (jd.plugin_id='baader.pdf' AND jd.handler_id IN ('wertpapierabrechnung','kryptoabrechnung'))"
                     # 4.71: Krypto-Kauf, dessen Stücke schon aus dem Perioden-Kontoauszug gebucht sind.
-                    " OR (? AND jd.plugin_id='baader.pdf' AND jd.handler_id='periodenkontoauszug')) LIMIT 1",
+                    " OR (? AND ((jd.plugin_id='baader.pdf' AND jd.handler_id='periodenkontoauszug') "
+                    "OR (jd.plugin_id='online.baader' AND jd.handler_id='transactions')))) LIMIT 1",
                     (event_id, source_handler, (item.plugin_id, item.handler_id, item.kind) in _CRYPTO_TRADE_KEYS
                      or SQLiteStore._baader_statement_purchase_position(connection, item, event_id) is not None),
                 ).fetchone()
@@ -11287,6 +11294,15 @@ class SQLiteStore:
                               limit: int = 50, *, as_of: date | None = None):
         """V10-180: Zeitleiste eines Depots – Vorgänge mit Stückposition im Depot oder Wertpapierzuordnung zum Depot."""
         return self._list_activities(None, account_id, kinds, cursor, limit, as_of=as_of)
+
+    def list_unbooked_stock_changes(self, account_id: str, as_of: date):
+        from portman_v10.infrastructure.online_purchases import unbooked_stock_changes
+
+        connection = self.connect()
+        try:
+            return unbooked_stock_changes(connection, account_id, as_of)
+        finally:
+            connection.close()
 
     def list_instrument_activities(self, instrument_id: str, kinds: tuple[str, ...] = (), cursor: str | None = None,
                                    limit: int = 50):
