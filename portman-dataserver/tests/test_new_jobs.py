@@ -23,6 +23,7 @@ import leeway_scheduler  # noqa: E402
 import price_coverage  # noqa: E402
 import server  # noqa: E402
 import yahoo_added  # noqa: E402
+import yahoo_daily_scheduler  # noqa: E402
 
 TODAY = date(2026, 12, 18)
 SHARE, OTHER, THIRD = "US0378331005", "DE0007164600", "DE0007236101"
@@ -72,6 +73,30 @@ class NewSecurityTests(FolderCase):
         self.assertEqual(yahoo_added.run(TODAY + timedelta(days=5), self.entry)["due"], 0)
         self.assertEqual(yahoo_added.run(TODAY + timedelta(days=30), self.entry)["due"], 1, "erfolglose Suche nach 30 Tagen erneut")
         self.assertEqual({row["isin"]: row["result"] for row in yahoo_added.overview(self.folder)}, {OTHER: "added", THIRD: "not_found"})
+
+    def test_issuer_certificates_never_get_the_issuers_share(self):
+        """Zertifikate des Emittenten Lang & Schwarz: Die Anbietersuche nennt dafür dessen Aktie."""
+        certificate = next(f"DE000LS9XXX{digit}" for digit in range(10) if depot_securities.valid_isin(f"DE000LS9XXX{digit}"))
+        depot_securities.remember_request(self.folder, certificate, TODAY)
+        self.assertEqual(depot_securities.requested(self.folder), {})
+        depot_securities.remember(self.folder, [{"isin": certificate, "name": "LANG & SCHWARZ AG"}], TODAY)
+        self.assertEqual(yahoo_added.run(TODAY, self.entry)["due"], 0)
+        self.assertEqual(yahoo_added.add_one(certificate, TODAY, self.entry), "excluded")
+        document = {"securities": [{"isin": certificate, "symbol": "AKTIE.DE", "quotes": [{"date": "2026-12-17", "close": 1}]},
+                                   {"isin": OTHER, "symbol": "SAP.DE", "quotes": [{"date": "2026-12-17", "close": 1}]}]}
+        self.write("kurse.json", document)
+        self.assertEqual(list(server.load_provider_data(self.folder / "kurse.json")), [OTHER], "gespeicherte Aktienkurse werden nicht ausgegeben")
+        with patch.object(server, "DATA_FILE", self.folder / "kurse.json"):
+            self.assertEqual(list(server.load_yahoo_data()), [OTHER])
+        fetched = []
+        with (patch.object(yahoo_daily_scheduler, "BASE_FILE", self.folder / "kurse.json"), patch.object(yahoo_daily_scheduler, "ADDED_FILE", self.folder / "x"),
+              patch.object(yahoo_daily_scheduler, "BITCOIN_FILE", self.folder / "x"), patch.object(yahoo_daily_scheduler, "UPDATES_FILE", self.folder / "neu.json"),
+              patch.object(yahoo_daily_scheduler, "fetch", side_effect=lambda symbol, start: fetched.append(symbol) or [])):
+            yahoo_daily_scheduler.main()
+        self.assertEqual(fetched, ["SAP.DE"])
+        with patch.object(depot_securities, "config_section", return_value=[THIRD]):
+            self.assertTrue(depot_securities.without_price(THIRD))
+        self.assertFalse(depot_securities.without_price(THIRD))
 
     def test_yahoo_outage_is_retried_without_pause(self):
         depot_securities.remember_request(self.folder, OTHER, TODAY)

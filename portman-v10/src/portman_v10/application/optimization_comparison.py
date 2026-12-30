@@ -14,6 +14,9 @@ def market_symbol(instrument):
                    if item.identifier_type == "ticker" and item.provider == "manual" and item.value.strip()}
         if len(tickers) == 1:
             return tickers.pop() + "-USD"
+    if (instrument.isin or "").startswith("DE000LS9"):
+        # V10-477: wikifolio-Zertifikate kennt kein Anbieter; dort lag stattdessen die Aktie des Emittenten im Cache.
+        return None
     return instrument.isin
 
 

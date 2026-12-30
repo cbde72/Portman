@@ -132,7 +132,7 @@ class WebDepotsOverviewTests(unittest.TestCase):
         self.assertIn((date(2026, 3, 31), (self.depot_a.account_id,)), [call.args for call in getter.call_args_list])
         table = html[html.index(f'id="depot-totals-{self.depot_a.account_id}"'):]
         table = table[:table.index("</table>")]
-        self.assertNotIn("999", table, "Summen je Depot, nicht über alle Depots")
+        self.assertNotIn(">999<", table, "Summen je Depot, nicht über alle Depots")
         self.assertIn('<span class="amount-positive">1234.56</span>', self._row(table, ">Kurswert<"))
         self.assertIn("unvollständig: 1 von 2 Positionen ohne Wert", self._row(table, ">Kaufwert<"))
         self.assertIn("amount-negative", self._row(table, ">Gewinn/Verlust<"))

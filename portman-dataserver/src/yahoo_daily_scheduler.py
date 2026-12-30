@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from depot_securities import without_price
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PORTMAN_DATA_DIR", ROOT / "data"))
@@ -72,6 +73,7 @@ def main() -> None:
     new_total = updated = unchanged = errors = 0
     today = datetime.now(UTC).date()
     securities = [item for item in base.get("securities", []) if item.get("symbol") and item.get("quotes")]
+    securities = [item for item in securities if not without_price(item["isin"])]
     known_isins = {item["isin"] for item in securities}
     for path in (BITCOIN_FILE, ADDED_FILE):
         if path.is_file():

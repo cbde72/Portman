@@ -130,6 +130,49 @@ class DepotReportReconciliationTests(unittest.TestCase):
         self.assertEqual((holding(date(2026, 4, 3)).valuation.source, holding(date(2026, 4, 3)).valuation.market_value),
                          ("api", R(2250)))
 
+    def test_issuer_certificate_has_no_cached_price_series(self):
+        from types import SimpleNamespace
+        from portman_v10.application.optimization_comparison import market_symbol
+        self.assertIsNone(market_symbol(SimpleNamespace(asset_type="certificate", isin="DE000LS9XXX0")))
+        self.assertEqual(market_symbol(SimpleNamespace(asset_type="stock", isin="US0378331005")), "US0378331005")
+
+    def test_bank_value_without_price_gives_calculated_price(self):
+        """V10-477: Der Onlinebestand nennt nur Stückzahl und Kurswert; daraus folgt der Kurs, bis ein neuerer vorliegt."""
+        fund, stock = self.fixture.fund.instrument_id, self.fixture.stock.instrument_id
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE depot_report_positions SET price_decimal=NULL,price_currency=NULL,price_date=NULL,"
+                               "market_value_decimal='361' WHERE report_id='rep-2' AND instrument_id=?", (stock,))
+
+        def valuation(day, instrument=stock):
+            return next(item for item in self.store.get_depot_holdings(day).items if item.instrument_id == instrument).valuation
+
+        value = valuation(date(2026, 7, 5))
+        self.assertEqual((value.source, value.price, value.price_date, value.market_value),
+                         ("report_value", R(361) / R(3), date(2026, 6, 30), R(361)))
+        from portman_v10.infrastructure.import_workflow import ImportWorkflow
+        from portman_v10.web.server import create_app
+        workflow = ImportWorkflow(self.store, self.fixture.root)
+        self.addCleanup(workflow.close)
+        html = create_app(workflow, profile="test-web").test_client().get(
+            f"/neu/bestand?date=2026-07-05&pos={stock}", base_url="http://127.0.0.1:8765").get_data(as_text=True)
+        self.assertIn("Kurswert der Bank geteilt durch die Stückzahl", html)
+        self.assertIn("Kurswert laut Bank vom 30.06.2026", html)
+        self.assertEqual(valuation(date(2026, 6, 29)).source, "report", "vorher gilt der ältere Reportkurs")
+        self.assertEqual(valuation(date(2026, 7, 5), fund).source, "report")
+        # Ein Schlusskurs bis sieben Tage davor geht vor, ein älterer nicht.
+        for day, expected in ((date(2026, 6, 22), "report_value"), (date(2026, 6, 23), "api")):
+            self.store.save_market_price(MarketPriceInput(stock, day, ExactValue("121"), "EUR", "kurs-api:test",
+                                                          "2026-07-01T00:00:00+00:00", "complete"))
+            self.assertEqual(valuation(date(2026, 7, 5)).source, expected)
+        # Neuere Abrechnung geht vor; Kurswert in Fremdwährung wird nicht umgedeutet.
+        self.fixture._event("stock-buy", "BUY", date(2026, 7, 2), "-125", "1", (("trade_value", "125", "price"),),
+                            instrument=self.fixture.stock)
+        self.assertEqual((valuation(date(2026, 7, 5)).source, valuation(date(2026, 7, 5)).price), ("trade", R(125)))
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE depot_report_positions SET market_value_currency='USD' WHERE report_id='rep-2' AND instrument_id=?", (stock,))
+            connection.execute("DELETE FROM market_prices")
+        self.assertNotEqual(valuation(date(2026, 7, 1)).source, "report_value")
+
     def test_foreign_report_price_is_valued_in_euro_with_stored_reference_rate(self):
         stock = self.fixture.stock.instrument_id
         with self.store.transaction() as connection:

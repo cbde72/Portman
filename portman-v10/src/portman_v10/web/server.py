@@ -4671,6 +4671,7 @@ def create_app(
                 "quantity_known": row["current"] != "Unbekannt",
                 "quantity_sort": neu_view.sort_value(None if row["current"] == "Unbekannt" else row["current"]),
                 "market_value": neu_view.money(market_value), "valued_by_last_trade": bool(last_trade),
+                "valued_by_bank_value": bool(valuation and valuation["source"] == "report_value"),
                 "purchase_value": neu_view.money(_cent_view(purchase_value)),
                 "purchase_source": purchase_source, "purchase_report_dates": purchase_report_dates,
                 "entry_price": neu_view.money(row["entry_price"]), "entry_price_source": row["entry_price_source"],

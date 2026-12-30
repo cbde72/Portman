@@ -1757,7 +1757,7 @@ class DepotValuation:
     price: RationalAmount | None = None
     price_currency: str | None = None
     price_date: date | None = None
-    source: Literal["report", "trade", "api"] | None = None
+    source: Literal["report", "report_value", "trade", "api"] | None = None  # report_value: Kurswert ÷ Stück laut Bank
     unit_value: RationalAmount | None = None  # Bewertungskurs in der Bewertungswährung (ggf. umgerechnet)
     currency: str | None = None
     market_value: RationalAmount | None = None

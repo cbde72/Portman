@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
+from portfolio_config import config_section
+
 FILE_NAME = "depot_securities.json"
 REQUESTED_NAME = "requested_securities.json"
 MAX_REQUESTED = 500
@@ -64,6 +66,17 @@ def valid_isin(value: Any) -> bool:
     return sum(sum(divmod(int(digit) * (1 + position % 2), 10)) for position, digit in enumerate(reversed(digits))) % 10 == 0
 
 
+# Zertifikate ohne Börsenkurs bei den Anbietern: Deren Suche liefert unter dem Namen des Emittenten dessen Aktie.
+# DE000LS9…: wikifolio-Zertifikate von Lang & Schwarz.
+NO_PRICE_PREFIXES = ("DE000LS9",)
+
+
+def without_price(isin: Any) -> bool:
+    """Ob für die ISIN bewusst keine Kurse geholt oder ausgegeben werden (feste Regel oder ``price_exclude``)."""
+    text = str(isin or "").strip().upper()
+    return text.startswith(NO_PRICE_PREFIXES) or text in config_section("price_exclude", [])
+
+
 def requested(data_dir: Path) -> dict[str, str]:
     """ISINs, nach deren Kursen vergeblich gefragt wurde, mit dem Tag der letzten Anfrage."""
     try:
@@ -76,7 +89,7 @@ def requested(data_dir: Path) -> dict[str, str]:
 def remember_request(data_dir: Path, isin: str, today: date | None = None) -> None:
     """Merkt eine unbekannte ISIN für die automatische Aufnahme; höchstens ein Schreibvorgang je ISIN und Tag."""
     today = today or date.today()
-    if not valid_isin(isin):
+    if not valid_isin(isin) or without_price(isin):
         return
     with _LOCK:
         known = requested(data_dir)
