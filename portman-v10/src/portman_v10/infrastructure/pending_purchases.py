@@ -40,7 +40,7 @@ def pending_purchases(store, connection, as_of, account_ids=()):
         seen.add(key)
         cost, fee = store._purchase_lot_cost(item, cash.amount.text, cash.currency)
         result.append(PendingPurchase(stock.account_id, stock.instrument_id, stock.date, stock.amount, cash.amount,
-                                      cash.currency, cost, fee, row["document_id"]))
+                                      cash.currency, cost, fee, row["document_id"], cash.account_id))
     return tuple(result)
 
 
