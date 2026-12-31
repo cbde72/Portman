@@ -351,6 +351,36 @@ class OnlinePurchaseTests(unittest.TestCase):
         self._fetch([cash("kauf", "-120.00", KAUF)])
         self.assertEqual((len(self._purchases()), len(self._lots())), (1, 1))
 
+    def _orphaned_purchase(self):
+        """Kauf, der nach der Rücknahme seines Abrufs wegen einer Einordnung von Hand stehen bleibt."""
+        fetched = self._fetch([cash("kauf", "-120.00", KAUF)])
+        (event_id,), = self._query("SELECT event_id FROM events WHERE kind='BUY'")
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "expense", revision))
+        self._rollback(fetched.import_id)
+        return event_id
+
+    def test_new_fetch_supports_a_purchase_left_without_evidence(self, _link):
+        """V10-496: Der neue Abruf belegt Geld und Stücke; ein Storno danach nimmt die Stücke heraus."""
+        event_id = self._orphaned_purchase()
+        self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", event_id)[0][0], 0)
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", event_id)[0][0], 1)
+        self.assertEqual((len(self._purchases()), len(self._lots())), (1, 1))
+        self._fetch([cash("kauf", "-120.00", KAUF), cash("storno", "120.00", KAUF, "2026-06-03", "2026-06-04")])
+        self.assertEqual((self._purchases(), self._lots()), ([], []))
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_repeated_rollback_leaves_no_stale_evidence(self, _link):
+        """V10-496: Die Herkunftsmarke eines zurückgenommenen Abrufs hält keinen Beleglink am Leben."""
+        event_id = self._orphaned_purchase()
+        for _round in range(2):
+            fetched = self._fetch([cash("kauf", "-120.00", KAUF)])
+            self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", event_id)[0][0], 1)
+            self._rollback(fetched.import_id)
+            self.assertEqual(self._query("SELECT count(*) FROM event_documents WHERE event_id=?", event_id)[0][0], 0)
+            self.assertEqual(len(self._purchases()), 1)
+
     def test_second_equal_purchase_within_ten_days_is_pending(self, _link):
         self._commit("abrechnung.pdf", SETTLEMENT)
         self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")

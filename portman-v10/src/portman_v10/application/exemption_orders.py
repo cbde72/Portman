@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, timedelta
 
 from portman_v10.application.contracts import EXEMPTION_CARRY_FROM_YEAR, ExemptionOrder
 
@@ -47,21 +47,33 @@ def order_on(orders: Iterable[ExemptionOrder], day: date) -> ExemptionOrder | No
     return carried if carried is not None and (carried.valid_to is None or day <= carried.valid_to) else None
 
 
-def planned_order(service, tax_subject_id: str, tax_year: int) -> tuple[ExemptionOrder | None, tuple[str, ...]]:
-    """V10-493: Auftrag, mit dem Simulator und Jahresvorschau ein künftiges Jahr rechnen, und die Hinweise dazu.
+def planned_order(orders: Iterable[ExemptionOrder], tax_year: int) -> tuple[ExemptionOrder | None, tuple[str, ...]]:
+    """V10-493/V10-495: Auftrag, mit dem Simulator, Jahresvorschau und Vorabpauschalen-Prognose ein künftiges Jahr rechnen.
 
-    Es gilt der Stand am Jahresbeginn, ohne ihn der am Jahresende (Auftrag beginnt erst im Lauf des Jahres)."""
-    first = service.get_tax_summary(tax_subject_id, tax_year, date(tax_year, 1, 1)).order
-    last = service.get_tax_summary(tax_subject_id, tax_year).order
-    order, reasons = first or last, []
-    if order is None and tax_year < EXEMPTION_CARRY_FROM_YEAR:
+    Es gilt der Stand am Zuflusstag der Vorabpauschale (2. Januar), ohne ihn der am Jahresende. Dazu die Hinweise."""
+    orders, reasons = tuple(orders), []
+    first_day, last_day = date(tax_year, 1, 2), date(tax_year, 12, 31)
+    first = order_on(orders, first_day)
+    order = first or order_on(orders, last_day)
+    if order is None and tax_year < EXEMPTION_CARRY_FROM_YEAR and all(item.tax_year != tax_year for item in orders):
         # Vor 2027 kennt der Kern keine Übernahme; die Vorschau schreibt den zuletzt erfassten Auftrag fort.
-        previous = service.get_latest_exemption_order(tax_subject_id, tax_year - 1)
-        if previous is not None and (previous.valid_to is None or previous.valid_to >= date(tax_year, 1, 1)):
-            order, last = previous, previous
-            reasons.append(CARRIED_REASON)
-    if order is not None and order.carried_from is not None:
+        order = previous_order(orders, tax_year)
+        if order is not None and order.valid_to is not None and order.valid_to < first_day:
+            order = None
+        changes = order is not None and order.valid_to is not None and order.valid_to < last_day
+    else:
+        days = {first_day, last_day}
+        for item in orders:
+            days.update(day for day in (item.valid_from, item.valid_to + timedelta(days=1) if item.valid_to else None)
+                        if day is not None and first_day <= day <= last_day)
+        states = [order_on(orders, day) for day in days]
+        changes = len({state.amount if state is not None else None for state in states}) > 1
+    if order is None:
+        return None, ()
+    if order.carried_from is not None:
         reasons.append(CARRIED_REASON)
-    if order is not None and (first is None or last is None or first.amount != last.amount) and order is not last:
+    if first is None and order.carried_from is None:
+        reasons.append(f"Freistellungsauftrag beginnt erst am {order.valid_from:%d.%m.%Y}; angesetzt ist der volle Betrag")
+    elif changes:
         reasons.append("Freistellungsauftrag ändert sich im Lauf des Jahres; gerechnet wird mit dem Stand am Jahresbeginn")
     return order, tuple(reasons)

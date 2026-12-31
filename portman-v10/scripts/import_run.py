@@ -22,7 +22,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 
@@ -66,10 +65,11 @@ def all_pages(list_page):
 def seed_master_data(workflow, seed_profile: Path, scratch: Path) -> dict[str, int]:
     """Konten (mit IDs, Kennungen, Referenzkonto) und Instrumente aus einer Kopie des Seed-Profils übernehmen."""
     from portman_v10.application.contracts import AccountInput, InstrumentInput
+    from portman_v10.infrastructure.server_sync_profile import copy_database
     from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
     copy = scratch / "seed.sqlite"
-    shutil.copyfile(seed_profile / "v10.sqlite", copy)
+    copy_database(seed_profile / "v10.sqlite", copy)  # V10-495: im WAL-Modus nie die Datei allein kopieren
     source = SQLiteStore(copy)
     source.migrate()
     accounts = all_pages(source.list_accounts)

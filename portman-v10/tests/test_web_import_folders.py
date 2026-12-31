@@ -1,4 +1,5 @@
 """V10-130: Importübersicht nach Ordnern – relativer Ordner je Beleg, Zähler im Kern, aufklappbare Dateien im Web."""
+from concurrent.futures import Future
 from html import unescape
 from io import BytesIO
 from pathlib import Path
@@ -239,8 +240,10 @@ class ImportFolderTests(unittest.TestCase):
         self.assertIn("5 von 10 Belegen (50 %)", html)
         self.assertIn("Nachauswertung läuft …", html)
         self.assertNotIn('id="reparse-box"', html)
+        finished, self.workflow._reparse_future = self.workflow._reparse_future, Future()  # Lauf ist wirklich noch unterwegs
         start(_csrf_token=self.token)
         self.assertIn("läuft bereits", page())
+        self.workflow._reparse_future = finished
 
     def test_delete_blocked_by_remaining_bookings_offers_rollback_of_the_rest(self):
         job = self._import({self._document(9, "9,00"): "Import/Finanzreports"}, commit=True)

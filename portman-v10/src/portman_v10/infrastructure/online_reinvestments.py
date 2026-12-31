@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from portman_v10.application.online_banking import ing_security_movement
 from portman_v10.domain.values import canonical_decimal
+from portman_v10.infrastructure.online_purchases import CARRIES
 
 
 def _open_online_trades(store, connection):
@@ -18,7 +19,7 @@ def _open_online_trades(store, connection):
         "p.amount_decimal,p.effective_date,c.import_id,c.document_id "
         "FROM events e JOIN positions p ON p.event_id=e.event_id AND p.currency IS NOT NULL "
         "JOIN import_contributions c ON c.event_id=e.event_id AND c.field_name='position:'||p.position_id "
-        "AND c.action='create' JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
+        "AND " + CARRIES + " JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
         "JOIN documents d ON d.document_id=c.document_id "
         "WHERE e.kind='CASH_BOOKING' AND d.media_type='application/vnd.portman.online+json' "
         "AND d.original_name='ING-Onlineabruf.bank.json' "
@@ -26,7 +27,7 @@ def _open_online_trades(store, connection):
         "AND (e.original_text LIKE '%WP.ABRECHNUNG%' OR e.purpose LIKE '%WP.ABRECHNUNG%')"
     ).fetchall()
     result = []
-    for row in rows:
+    for row in {row["position_id"]: row for row in rows}.values():  # mehrere Abrufe derselben Zeile zählen einmal
         kind, isin = ing_security_movement(row["original_text"] or row["purpose"])
         if kind not in {"SECURITY_BUY", "SECURITY_SELL"}:
             continue
@@ -110,9 +111,10 @@ def _typed_open_purchases(store, connection):
         sources = connection.execute(
             "SELECT DISTINCT p.position_id,c.import_id,c.document_id FROM positions p JOIN events e ON e.event_id=p.event_id "
             "JOIN import_contributions c ON c.event_id=p.event_id AND c.field_name='position:'||p.position_id "
-            "AND c.action='create' JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
+            "AND " + CARRIES + " JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
             "WHERE p.event_id=? AND e.kind='CASH_BOOKING' AND p.currency IS NOT NULL AND c.document_id IS NOT NULL",
             (row["event_id"],)).fetchall()
+        sources = tuple({source["position_id"]: source for source in sources}.values())
         if len(sources) == 1:
             source = sources[0]
             result.append(dict(row, position_id=source["position_id"], import_id=source["import_id"],

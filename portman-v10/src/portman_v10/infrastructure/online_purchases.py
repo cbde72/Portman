@@ -30,7 +30,7 @@ _REPORT_LAG_DAYS = 4     # so spät kann der Depotbestand einen gebuchten Kauf e
 
 # V10-493: Der Import einer Belastung oder Gutschrift ist auch der Abruf, der eine nach der Rücknahme stehen gebliebene
 # (von Hand eingeordnete) Buchung wieder belegt.
-_CARRIES = ("(c.action='create' OR c.action='link' AND EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id "
+CARRIES = ("(c.action='create' OR c.action='link' AND EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id "
             "AND r.status='rolled_back' WHERE o.event_id=c.event_id AND o.field_name='event' AND o.action='create') "
             "AND NOT EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id AND r.status='committed' "
             "WHERE o.event_id=c.event_id AND o.action='create' AND o.field_name IN ('event',c.field_name)))")
@@ -75,7 +75,7 @@ def _cancelled(connection, without_event=None):
             "e.event_id,c.import_id,e.kind='CASH_BOOKING' AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=e.event_id "
             "AND q.instrument_id IS NOT NULL) AS plain "
             "FROM import_job_documents d JOIN import_jobs j ON j.job_id=d.job_id JOIN imports i ON i.import_id=j.import_id AND i.status='committed' "
-            "JOIN import_contributions c ON c.import_id=j.import_id AND c.document_id=d.document_id AND " + _CARRIES + " "
+            "JOIN import_contributions c ON c.import_id=j.import_id AND c.document_id=d.document_id AND " + CARRIES + " "
             "JOIN events e ON e.event_id=c.event_id JOIN positions p ON p.event_id=e.event_id AND c.field_name='position:'||p.position_id "
             "AND p.currency IS NOT NULL WHERE d.plugin_id=? ORDER BY p.effective_date,p.position_id", (PLUGIN,)):
         found = _security_or_coin(row["purpose"] or row["original_text"], row["amount_decimal"], row["currency"])
@@ -278,7 +278,7 @@ def _open_purchases(store, connection, cancelled):
         "SELECT DISTINCT e.event_id,e.original_text,e.purpose,e.booking_date,e.value_date,p.position_id,p.account_id,p.currency,"
         "p.amount_decimal,p.effective_date,c.import_id,c.document_id FROM events e "
         "JOIN positions p ON p.event_id=e.event_id AND p.currency IS NOT NULL AND p.amount_decimal LIKE '-%' "
-        "JOIN import_contributions c ON c.event_id=e.event_id AND c.field_name='position:'||p.position_id AND " + _CARRIES + " "
+        "JOIN import_contributions c ON c.event_id=e.event_id AND c.field_name='position:'||p.position_id AND " + CARRIES + " "
         "JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
         "JOIN import_jobs j ON j.import_id=c.import_id "
         "JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id AND d.plugin_id=? "
@@ -382,7 +382,7 @@ def book_online_purchases(store, connection, revision, now, *, sold_event=None):
             "AND EXISTS (SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
             "JOIN import_jobs j ON j.import_id=c.import_id JOIN import_job_documents d ON d.job_id=j.job_id AND d.document_id=c.document_id "
             "WHERE c.event_id=events.event_id AND (c.field_name='event' AND c.action='create' OR c.field_name LIKE 'position:%' "
-            "AND c.action='link' AND " + _CARRIES + ") AND d.plugin_id=?)", (PLUGIN,))
+            "AND c.action='link' AND " + CARRIES + ") AND d.plugin_id=?)", (PLUGIN,))
     touched = _release_cancelled(connection, cancelled, revision) if only is None else set()
     purchases = _open_purchases(store, connection, cancelled)
     covered = _covered(connection, purchases)

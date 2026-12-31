@@ -61,6 +61,7 @@ class ProfileBackup:
             target_snapshot = sqlite3.connect(snapshot)
             try:
                 source.backup(target_snapshot)
+                target_snapshot.execute("PRAGMA journal_mode=DELETE")  # eine einzelne Datei, auch von schreibgeschützten Datenträgern lesbar
             finally:
                 target_snapshot.close()
                 source.close()

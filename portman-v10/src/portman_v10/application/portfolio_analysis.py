@@ -96,6 +96,8 @@ def performance_map(holdings: DepotHoldings, asset_types: dict[str, str | None],
 def _monthly_ratio(month, include_income: bool):
     if include_income:
         return month.ratio
+    if month.ratio_without_income is not None:
+        return month.ratio_without_income
     gain = month.gain_without_income
     return gain / month.capital if month.ratio is not None and gain is not None and month.capital is not None and ZERO < month.capital else None
 

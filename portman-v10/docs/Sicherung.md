@@ -14,6 +14,10 @@ Rechenstand, Kurscache, Logos, `hintergrund.json` und die Angaben des
 Onlineabrufs (`online-*.json`). Eine Sicherung schlägt fehl, wenn ein referenzierter
 Beleg fehlt oder sein Inhalt nicht zum Datenbank-Hash passt.
 
+Im Betrieb liegen neben `v10.sqlite` die Dateien `v10.sqlite-wal` und `v10.sqlite-shm` (V10-495). Solange Portman läuft, die
+Datenbank deshalb nie als einzelne Datei kopieren: Die letzten Änderungen fehlten. Die Sicherung selbst ist eine einzelne,
+vollständige Datei.
+
 ```python
 from portman_v10.infrastructure.backup import ProfileBackup
 from portman_v10.infrastructure.sqlite_store import SQLiteStore

@@ -1730,6 +1730,10 @@ class FakeService(OfflineOnlineService):
             raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
         return self.orders.get((tax_subject_id, tax_year))
 
+    def get_planned_exemption_order(self, tax_subject_id: str, tax_year: int) -> tuple[ExemptionOrder | None, tuple[str, ...]]:
+        from portman_v10.application.exemption_orders import planned_order
+        return planned_order((order for key, history in self.order_history.items() if key[0] == tax_subject_id for order in history), tax_year)
+
     def save_tax_subject(self, value: TaxSubjectInput) -> TaxSubject:
         if any(account_id not in self.accounts for account_id in value.account_ids):
             raise ApplicationError(ErrorCode.NOT_FOUND, "Mindestens ein zugeordnetes Konto wurde nicht gefunden")

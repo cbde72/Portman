@@ -48,6 +48,7 @@ class ExemptionOrderTests(unittest.TestCase):
             service = AnnualForecastTests().service()
             service.forecast_advance_tax.return_value.lines = service.forecast_advance_tax.return_value.subjects = ()
             service.get_tax_summary.side_effect = lambda _subject, *args: self.store.get_tax_summary(self.subject, *args)
+            service.get_planned_exemption_order.side_effect = lambda _subject, year: self.store.get_planned_exemption_order(self.subject, year)
             row, = build_annual_forecast(service, today).tax_subjects
             self.assertEqual(row.exemption, RationalAmount(800), today)
             self.assertIn("Freistellungsauftrag aus Vorjahr fortgeschrieben", row.reasons)
@@ -65,6 +66,7 @@ class ExemptionOrderTests(unittest.TestCase):
             service = AnnualForecastTests().service()
             service.forecast_advance_tax.return_value.lines = service.forecast_advance_tax.return_value.subjects = ()
             service.get_tax_summary.side_effect = lambda _subject, *args: self.store.get_tax_summary(self.subject, *args)
+            service.get_planned_exemption_order.side_effect = lambda _subject, year: self.store.get_planned_exemption_order(self.subject, year)
             row, = build_annual_forecast(service, date(2026, 12, 31)).tax_subjects
             self.assertEqual(state.next_exemption, row.exemption)
             return row
@@ -134,6 +136,24 @@ class AdvanceTaxOrderTests(AdvanceTaxForecastTest):
 for name in dir(AdvanceTaxForecastTest):
     if name.startswith("test_"):
         setattr(AdvanceTaxOrderTests, name, None)  # geerbte Prüfungen laufen in test_advance_tax
+
+    def test_planned_order_looks_at_the_first_working_day_and_names_changes(self):
+        """V10-495: Die Vorabpauschale fließt am ersten Werktag zu; ein späterer Wechsel wird genannt."""
+        planned = lambda: self.store.get_planned_exemption_order(self.subject, 2027)  # noqa: E731
+        enter(self.store, self.subject, 2026, "800")
+        self.assertEqual((planned()[0].amount.text, len(planned()[1])), ("800", 1))
+        enter(self.store, self.subject, 2027, "500", date(2027, 1, 2))
+        self.assertEqual(planned()[0].amount.text, "500", "gilt ab dem 2. Januar")
+        enter(self.store, self.subject, 2027, "300", date(2027, 7, 1))
+        order, notes = planned()
+        self.assertEqual(order.amount.text, "500")
+        self.assertTrue(any("im Lauf des Jahres" in note for note in notes), notes)
+
+    def test_planned_order_starting_in_july_is_marked(self):
+        enter(self.store, self.subject, 2027, "300", date(2027, 7, 1))
+        order, notes = self.store.get_planned_exemption_order(self.subject, 2027)
+        self.assertEqual(order.amount.text, "300")
+        self.assertTrue(any("beginnt erst am 01.07.2027" in note for note in notes), notes)
 
 
 if __name__ == "__main__":

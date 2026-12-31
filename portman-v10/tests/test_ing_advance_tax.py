@@ -12,6 +12,7 @@ from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput, TaxSubjectInput,
 )
 from portman_v10.domain.values import ExactValue
+from portman_v10.infrastructure.background import LOCK_RETRY_DELAYS
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from synthetic_pdf import make_text_pdf
@@ -148,6 +149,47 @@ class IngAdvanceTaxTest(unittest.TestCase):
                     run = self.workflow.wait_reparse(60)
                 self.assertEqual(run.status, "failed")
                 self.assertIn(expected, run.message)
+
+    def test_locked_receipt_is_repeated_at_the_end_or_reported(self):
+        """V10-495: Eine Sperre beim Lesen gilt nicht als unlesbarer Beleg."""
+        self._import()
+        self.workflow._reparse_sleep = lambda _seconds: None
+        original = self.workflow.storage.internal_path
+        for failures, status in ((len(LOCK_RETRY_DELAYS) + 1, "completed"), (10 ** 6, "failed")):
+            with self.subTest(status):
+                left = [failures]
+
+                def locked(document_id):
+                    if left[0]:
+                        left[0] -= 1
+                        raise sqlite3.OperationalError("database is locked")
+                    return original(document_id)
+
+                with patch.object(self.workflow.storage, "internal_path", side_effect=locked):
+                    self.workflow.start_reparse()
+                    run = self.workflow.wait_reparse(60)
+                self.assertEqual(run.status, status)
+                self.assertNotIn("nicht lesbar", dict(run.counts))
+                if status == "failed":
+                    self.assertIn("wegen gesperrter Datenbank ausgelassen", run.message)
+
+    def test_run_left_running_does_not_block_the_next_one(self):
+        self._import()
+        self.store.create_reparse_run("alt", "0", 1)
+        self.workflow.start_reparse()
+        self.assertEqual(self.workflow.wait_reparse(60).status, "completed")
+
+    def test_reader_does_not_block_a_writer(self):
+        """V10-495: Mit WAL darf während einer langen Leseabfrage geschrieben werden."""
+        reader = self.store.connect()
+        try:
+            self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM accounts").fetchone()
+            with self.store.transaction() as connection:
+                connection.execute("UPDATE app_state SET data_revision=data_revision+1")
+        finally:
+            reader.close()
 
     def test_reparse_replaces_undated_consumption_with_dated_one(self):
         """Ein undatierter Verbrauch (älterer Parser) wird ersetzt, statt neben dem datierten als Widerspruch zu stehen."""

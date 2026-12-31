@@ -1,6 +1,6 @@
 """V10-473: je Befund der unabhängigen Prüfung „Bestand und Rendite“ (30.12.2026) mindestens ein Test."""
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -8,7 +8,7 @@ from portman_v10.application.contracts import (
     ApplicationError, ErrorCode, AccountInput, CapitalActionInput, ExchangeRateInput, InstrumentInput, MarketPriceInput, OpeningBalanceInput,
     SecurityDeliveryInput)
 from portman_v10.domain.rational import RationalAmount as R
-from portman_v10.domain.values import ExactValue
+from portman_v10.domain.values import ExactValue, canonical_decimal
 from portman_v10.infrastructure import performance_bridge as bridge_module
 from portman_v10.infrastructure.performance_bridge import build_performance_bridge, build_period_returns
 from portman_v10.infrastructure.realized_gains import get_realized_gains
@@ -288,6 +288,111 @@ class StockReturnFindingsTest(unittest.TestCase):
                                                         "2026-04-01T00:00:00+00:00"))
         self.assertNotIn("fx_rate_stale", self._bridge(date(2024, 12, 31), date(2025, 1, 31))[1])
         self.assertIn("fx_rate_stale", self._bridge(date(2025, 1, 31), date(2025, 2, 28))[1])
+
+    # --- V10-497: Prüfung vom 31.12.2026 ------------------------------------------------------------------------------
+    @staticmethod
+    def _february(day):
+        """Kurs 100, im Februar gleichmäßig auf 112."""
+        return 100 if day < date(2025, 2, 1) else 100 + 3 * day.day / 7 if day < date(2025, 3, 1) else 112
+
+    def _rising(self):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 2), "-1000", "10")
+        self._prices(self.a, *((date(2025, 1, 1) + timedelta(days=index), canonical_decimal(f"{self._february(date(2025, 1, 1) + timedelta(days=index)):.4f}"))
+                               for index in range(90)))
+
+    def _return(self, month):
+        status, ratio = self._months(date(2025, 2, 28))[month - 1]
+        self.assertEqual(status, "complete")
+        return float(ratio.numerator / ratio.denominator)
+
+    def test_large_purchase_near_the_end_keeps_the_return_of_the_month(self):
+        self._rising()
+        self._trade("k2", "BUY", date(2025, 2, 27), "-2231.4", "20")
+        self.assertAlmostEqual(self._return(2), 0.12, delta=0.002)
+
+    def test_large_sale_near_the_start_keeps_the_return_of_the_month(self):
+        self._rising()
+        self._trade("s", "SELL", date(2025, 2, 3), "607.7142", "-6")
+        self.assertAlmostEqual(self._return(2), 0.12, delta=0.002)
+
+    def test_full_sale_near_the_start_does_not_blow_up(self):
+        self._rising()
+        self._trade("s", "SELL", date(2025, 2, 3), "1012.857", "-10")
+        self.assertAlmostEqual(self._return(2), 0.0129, delta=0.001)
+
+    def test_return_without_income_follows_the_split_month(self):
+        self._rising()
+        self._trade("k2", "BUY", date(2025, 2, 27), "-2231.4", "20")
+        month = build_period_returns(self.store, date(2025, 2, 28), (self.depot,)).months[1]
+        self.assertEqual(month.ratio_without_income, month.ratio)
+
+    def _named_until_january(self):
+        self._empty_report()
+        self._lot("l", date(2025, 1, 10), "40", "800")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+
+    def test_savings_plan_before_the_report_belongs_to_the_shown_merger(self):
+        self._named_until_january()
+        self._trade("n", "BUY", date(2025, 2, 10), "-120", "6")
+        self._report(date(2025, 2, 28), (self.b, "23", "40"))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "46", "23")
+        self.assertEqual((self._index(self.a, date(2025, 3, 3)), self._index(self.b, date(2025, 3, 3))), (("0", "complete"), ("23", "complete")))
+
+    def test_counterpart_counts_until_a_report_names_it(self):
+        self._named_until_january()
+        self._report(date(2025, 2, 28))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+        self.assertEqual((self._index(self.a, date(2025, 3, 3)), self._index(self.b, date(2025, 3, 3))), (("0", "complete"), ("20", "complete")))
+
+    def test_position_named_with_zero_is_no_longer_held(self):
+        self._named_until_january()
+        self._report(date(2025, 2, 28), (self.a, "0", "20"))
+        self._trade("s", "SELL", date(2025, 3, 3), "800", "-40")
+        self.assertEqual(self._index(self.a, date(2025, 3, 3)), ("0", "complete"))
+
+    def test_booking_entered_later_renews_the_counterpart_series(self):
+        self._named_until_january()
+        self._report(date(2025, 2, 14))
+        self._report(date(2025, 2, 28), (self.b, "20", "40"))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+        self._trade("n", "BUY", date(2025, 2, 20), "-100", "5")
+        before = (self._index(self.a, date(2025, 3, 3)), self._index(self.b, date(2025, 3, 3)))
+        with self.store.transaction() as connection:
+            SQLiteStore._rebuild_balance_index(connection, self._revision())
+        self.assertEqual(before, (self._index(self.a, date(2025, 3, 3)), self._index(self.b, date(2025, 3, 3))))
+
+    def test_months_do_not_depend_on_the_order_of_calculation(self):
+        self._named_until_january()
+        self._prices(self.a, (date(2025, 1, 31), "20"), (date(2025, 2, 28), "20"), (date(2025, 3, 31), "20"))
+        self._report(date(2025, 2, 28), feed=True)
+        self._months(date(2025, 3, 31))
+        self._trade("s", "SELL", date(2025, 3, 20), "800", "-40")
+        with self.store.transaction() as connection:
+            revision, = connection.execute("SELECT data_revision FROM app_state").fetchone()
+            connection.execute("INSERT INTO change_feed(data_revision,entity_type,entity_id) SELECT ?,'transaction','s' "
+                               "WHERE NOT EXISTS (SELECT 1 FROM change_feed WHERE data_revision=?)", (revision, revision))
+        kept = self._months(date(2025, 3, 31))
+        with bridge_module._CACHE_LOCK:
+            bridge_module._CACHE.clear()
+            bridge_module._MONTH_CACHE.clear()
+        self.assertEqual(kept, self._months(date(2025, 3, 31)))
+
+    def test_second_split_after_an_additional_purchase(self):
+        self._empty_report()
+        self._lot("l", date(2025, 1, 10), "10", "100")
+        self._action("s1", "split", date(2025, 2, 3), self.a, self.a, "10", "20")
+        self._trade("n", "BUY", date(2025, 3, 3), "-50", "5")
+        self._action("s2", "split", date(2025, 4, 3), self.a, self.a, "25", "50")
+        self.assertEqual((self._index(self.a, date(2025, 4, 3)), self._cost(date(2025, 4, 30))), (("50", "complete"), R(150)))
+
+    def test_opening_with_zero_does_not_replace_sold_lots(self):
+        self._empty_report()
+        self._lot("l", date(2025, 1, 10), "20", "400")
+        self._trade("s", "SELL", date(2025, 8, 1), "500", "-20")
+        with self.assertRaises(ApplicationError) as error:
+            self.store.record_opening(OpeningBalanceInput("o", self.depot, date(2025, 3, 1), quantity=ExactValue("0"), instrument_id=self.a))
+        self.assertEqual(error.exception.code, ErrorCode.DEPENDENCY_CONFLICT)
 
 
 if __name__ == "__main__":
