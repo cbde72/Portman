@@ -25,7 +25,7 @@ from portman_v10.application.contracts import (AssignCashFlowCategory,
     ReprocessingDocument, ReprocessingDocumentOptions, ReprocessingDocumentPage, ImportRejection,
 )
 from portman_v10.infrastructure.cash_movement_types import fill_cash_movement_types
-from portman_v10.infrastructure.statement_crypto import book_statement_purchases
+from portman_v10.infrastructure.statement_crypto import HELD_COUNT, book_statement_purchases
 from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
@@ -2060,12 +2060,15 @@ class ImportWorkflow(OnlineServiceMixin):
                         filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
                         # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug nachtragen (nur offene Geldbuchungen).
                         now = datetime.now().astimezone().isoformat()
-                        crypto_counts, crypto_touched = book_statement_purchases(connection, import_id, tuple(items), now)
+                        crypto_counts, crypto_touched = book_statement_purchases(self.store, connection, import_id, tuple(items), now)
                         security_counts, security_touched = book_statement_purchases(
-                            connection, import_id, tuple(items), now, securities=True)
+                            self.store, connection, import_id, tuple(items), now, securities=True)
                         if security_touched or crypto_touched:
                             revision = self.store._bump_metadata_revision(connection)
                             self.store._refresh_balance_index_assets(connection, security_touched | crypto_touched, revision)
+                        if any(HELD_COUNT in key for key in (*crypto_counts, *security_counts)):
+                            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+                            self.store._sync_online_purchases(connection, revision, now)  # V10-492: Hinweis am wartenden Kauf
                         filled = {**filled, **crypto_counts, **security_counts}
                         # FNZ-VL-Kauf und Wiederanlage (7. Dezember 2026): fehlende Tranchen nachtragen.
                         filled = {**filled, **self.store.backfill_printed_settlement_lots(connection, document_id, tuple(items))}
@@ -2653,7 +2656,7 @@ class ImportWorkflow(OnlineServiceMixin):
             jobs.append(lambda: self.get_dividend_calendar(as_of))
             jobs += [lambda: self.get_tax_analysis(as_of.year, None), lambda: self.get_tax_analysis(as_of.year - 1, None),
                      lambda: self.forecast_advance_tax(as_of),
-                     lambda: self.get_net_efficiency(as_of)]  # füllt die Jahresbausteine der Reiter „Kosten“ und „Steuern“ (V10-387)
+                     lambda: self.get_net_efficiency(as_of)]  # füllt die Jahresbausteine der Reiter „Gebühren“ und „Steuern“ (V10-387)
             for year in range(self.first_loss_pot_reference_year(as_of.year), as_of.year + 1):
                 jobs += [lambda year=year: self.list_loss_offsets(year), lambda year=year: self.list_loss_pot_activity(year)]
         elif as_of.month == 12:

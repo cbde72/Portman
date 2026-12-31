@@ -73,17 +73,17 @@ def record_loss_offsets(connection, import_id: str, items, *, enrich: bool = Fal
         count += inserted.rowcount
         if enrich and not inserted.rowcount:
             row = connection.execute(
-                "SELECT record_id,pots_json,value_date,evidence_ids_json FROM loss_offset_statements "
+                "SELECT record_id,pots_json,value_date,evidence_ids_json,account_id,depot_account_id FROM loss_offset_statements "
                 "WHERE import_id=? AND document_id=? AND statement_id=? AND bank=? AND source=? AND tax_year=? AND as_of=? AND currency=?",
                 (import_id, item.document_id, data["statement_id"], data["bank"], data["source"],
                  int(data["tax_year"]), data["as_of"], data.get("currency") or "EUR"),
             ).fetchone()
-            if row is not None and _enrich_loss_offset(connection, row, data):
+            if row is not None and _enrich_loss_offset(connection, row, data, accounts):
                 count += 1
     return count
 
 
-def _enrich_loss_offset(connection, row, data) -> bool:
+def _enrich_loss_offset(connection, row, data, accounts) -> bool:
     """Bewahrt bekannte Referenzwerte und ergänzt nur fehlende Felder desselben Bankstands."""
     pots = {pot["pot"]: pot for pot in json.loads(row["pots_json"])}
     original = json.dumps(list(pots.values()), sort_keys=True)
@@ -97,11 +97,13 @@ def _enrich_loss_offset(connection, row, data) -> bool:
                 pot[field] = incoming.get(field)
     updated = json.dumps(list(pots.values()), sort_keys=True)
     value_date = row["value_date"] or data.get("value_date")
-    if updated == original and value_date == row["value_date"]:
+    # V10-492: Konto und Depot, die erst ein neuerer Parser erkennt, werden nachgetragen; vorhandene bleiben.
+    owners = tuple(row[key] or (data.get(key) if data.get(key) in accounts else None) for key in ("account_id", "depot_account_id"))
+    if updated == original and value_date == row["value_date"] and owners == (row["account_id"], row["depot_account_id"]):
         return False
     sources = tuple(dict.fromkeys((*json.loads(row["evidence_ids_json"]), *data.get("evidence_ids", ()))))
-    connection.execute("UPDATE loss_offset_statements SET pots_json=?,value_date=?,evidence_ids_json=? WHERE record_id=?",
-                       (updated, value_date, json.dumps(sources), row["record_id"]))
+    connection.execute("UPDATE loss_offset_statements SET pots_json=?,value_date=?,evidence_ids_json=?,account_id=?,depot_account_id=? WHERE record_id=?",
+                       (updated, value_date, json.dumps(sources), *owners, row["record_id"]))
     return True
 
 

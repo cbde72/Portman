@@ -5,6 +5,10 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.71.2
+
+- `user.comdirect-ertraege`: Stammt die Depotkennung einer Steuermitteilung aus der Kundennummer, steht das im Attribut `depot_number_source` (`CUSTOMER_NUMBER`).
+
 ## Version 0.71.1
 
 - `user.comdirect-ertraege`: Steuermitteilungen ohne Depotnummer verwenden die Kundennummer als Depotkennung, wie der Finanzreport.

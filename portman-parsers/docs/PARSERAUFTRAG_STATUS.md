@@ -1,5 +1,10 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.71.2 (31. Dezember 2026) – comdirect: Herkunft der Depotkennung
+
+- Die Kundennummer gilt für alle Depots eines Kunden. Das Attribut `depot_number_source` = `CUSTOMER_NUMBER` macht das für
+  die aufrufende Anwendung erkennbar; alle übrigen Ergebnisse bleiben unverändert.
+
 ## 0.71.1 (30. Dezember 2026) – comdirect: Depot einer Steuermitteilung ohne Depotnummer
 
 - Änderung des Freistellungsauftrags, Steuerkorrektur und einzelne Ausschüttungen von 2017 nennen keine Depotnummer. Die

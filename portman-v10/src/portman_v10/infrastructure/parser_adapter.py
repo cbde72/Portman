@@ -41,7 +41,10 @@ def _document_depot_references(result) -> tuple[tuple[str, str], ...]:
     if not number:
         return ()
     bank = _value(depots[0].bank_name.value)
-    return (("depot_number", str(number)),) + ((("depot_bank", str(bank)),) if bank else ())
+    # V10-492: Eine Kundennummer gilt für alle Depots des Kunden; der Store ordnet dann nur bei einem einzigen Depot zu.
+    by_customer = (getattr(result, "attributes", None) or {}).get("depot_number_source") == "CUSTOMER_NUMBER"
+    return ((("depot_number", str(number)),) + ((("depot_bank", str(bank)),) if bank else ())
+            + ((("depot_number_source", "customer_number"),) if by_customer else ()))
 
 
 def _reversal_references(event) -> tuple[tuple[str, str], ...]:

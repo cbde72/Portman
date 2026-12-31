@@ -5341,7 +5341,7 @@ def create_app(
         return redirect(url_for("accounts_page", **{key: request.args[key] for key in ("date", "step", "move") if key in request.args}))
 
     ANALYSIS_TABS = (("ueberblick", "Überblick"), ("gewichtung", "Gewichtung"), ("rendite", "Rendite"), ("wertpapiere", "Wertpapiere"), ("kapital", "Kapital"),
-                     ("gebuehren", "Gebühren"), ("netto", "Kosten"), ("trades", "Trades"), ("steuern", "Steuern"),
+                     ("gebuehren", "Gebühren"), ("trades", "Trades"), ("steuern", "Steuern"),
                      ("ziele", "Ist & Soll"), ("simulation", "Simulator"), ("korrelation", "Korrelation"), ("watchlist", "Watchlist"), ("vorschau", "Vorschau"))
     # V10-426: Ist-Stand, Rebalancing und Zielschema sind der Reiter „Ist & Soll“; alte Adressen öffnen den passenden Abschnitt.
     FORMER_TABS = {"schema": "", "rebalancing": "#an-classes", "ist": "#an-check"}
@@ -5656,7 +5656,7 @@ def create_app(
         return render_template("neu/_tranchen.html", lots=[lot_view(lot) for lot in position.lots], problem=None)
 
     def analysis_net_view(as_of: date, depot_ids: tuple[str, ...], query: str) -> dict:
-        """Reiter Kosten und Steuern (V10-360, V10-427); Werte nur aus get_net_efficiency und simulate_sale."""
+        """Reiter Gebühren und Steuern (V10-360, V10-427, V10-491); Werte nur aus get_net_efficiency und simulate_sale."""
         from portman_v10.application.portfolio_health import simulate_sale, unrealized_summary
         job = period_returns_job(as_of, depot_ids)
         if not job["done"]:
@@ -6355,6 +6355,8 @@ def create_app(
             return redirect(url_for("neu_tax_page", ansicht="belege", jahr=as_of.year, subject=request.args["subject"]))
         if tab == "netto" and "verkauf" in request.args:  # V10-427: Verkaufssimulation steht jetzt im Reiter Steuern
             return redirect(url_for("neu_analysis_page", **{**request.args.to_dict(), "tab": "steuern"}) + "#an-sale")
+        if tab == "netto":  # V10-491: „Kosten“ steht oben im Reiter Gebühren
+            return redirect(url_for("neu_analysis_page", **{**request.args.to_dict(), "tab": "gebuehren"}))
         tab = tab if tab in dict(ANALYSIS_TABS) else "gewichtung"
         overview = everyday_view(request.args.get("ansicht")) if tab == "ueberblick" else None
         error = error or (overview["error"] if overview else None)
@@ -6386,7 +6388,7 @@ def create_app(
                 class_corr = class_correlation_view(as_of, (requested_depot,) if requested_depot else ())
             except ApplicationError as failure:
                 error = error or failure.message
-        if tab in {"netto", "steuern"}:
+        if tab in {"gebuehren", "steuern"}:
             try:
                 net_view = analysis_net_view(as_of, (requested_depot,) if requested_depot else (), query)
                 data_revision = net_view["data_revision"]

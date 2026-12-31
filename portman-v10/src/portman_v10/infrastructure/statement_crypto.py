@@ -15,6 +15,7 @@ Die Buchung wird zum Kauf mit Stückposition (Buchungstag der Geldposition) und 
 (Stück × Kurs = Belastung ist belegt). Herkunft ist der Auszugsimport; seine Rücknahme entfernt die Buchung samt Stück.
 Ist die Buchung schon ein Kauf (Kryptoabrechnung als Zweitbeleg), wird nur verglichen: gleiche Stückzahl im selben
 Kryptokonto = „bereits gleich“, sonst „abweichend“ (keine Änderung, keine Korrekturbuchung).
+V10-492: Steht schon eine Einlieferung von Hand für den Kauf, bleibt er Geldbuchung mit Hinweis statt die Stücke doppelt zu zählen.
 """
 from __future__ import annotations
 
@@ -22,10 +23,12 @@ import json
 from uuid import uuid4
 
 from portman_v10.domain.values import canonical_decimal
+from portman_v10.infrastructure.online_purchases import hold_statement_purchase
 
 QUANTITY_REFERENCE = "statement_crypto_quantity"
 NAME_REFERENCE = "statement_crypto_name"
 SECURITY_QUANTITY_REFERENCE = "statement_security_quantity"
+HELD_COUNT = "Stücke schon von Hand eingeliefert"
 
 
 def _cash_movement(item):
@@ -90,7 +93,7 @@ def _record_quantity_source(connection, import_id, item, event_id, position, act
          json.dumps(item.purpose_evidence_ids)))
 
 
-def book_statement_purchases(connection, import_id: str, items, now: str, *, securities=False) -> tuple[dict[str, int], set]:
+def book_statement_purchases(store, connection, import_id: str, items, now: str, *, securities=False) -> tuple[dict[str, int], set]:
     """Bucht belegte Kaufstückzahlen und liefert die berührten Bestandsreihen."""
     counts: dict[str, int] = {}
     touched: set = set()
@@ -150,6 +153,10 @@ def book_statement_purchases(connection, import_id: str, items, now: str, *, sec
             continue
         cash = positions[0]
         account_id, instrument_id, day = accounts[0], instruments[0], cash["effective_date"]
+        if hold_statement_purchase(store, connection, import_id, item.document_id, event_id, cash, "security" if securities else "crypto",
+                                   quantity, instrument_id, account_id, now):
+            bump(f"{label}: {HELD_COUNT}")
+            continue
         position_id = uuid4().hex
         connection.execute(
             "INSERT INTO positions(position_id,event_id,account_id,currency,amount_decimal,instrument_id,quantity_decimal,effective_date) "

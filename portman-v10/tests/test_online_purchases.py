@@ -466,6 +466,144 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(self._status()[0], Decimal(0), "ohne Belege hebt die Gutschrift den Kauf wieder auf")
         self.assertEqual(self.workflow.check_integrity().findings, ())
 
+    _SALE_LATER = SALE.replace("02.06.2026", "05.06.2026").replace("04.06.2026", "09.06.2026")
+
+    def _own_addition(self, day=date(2026, 6, 3)):
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.record_security_delivery(SecurityDeliveryInput("eigen", "inbound", self.depot.account_id, self.instrument.instrument_id,
+                                                                     ExactValue("0.608"), day, revision, separate_from_purchase=True))
+
+    def _notices(self, prefix):
+        return [row[0] for row in self._query("SELECT item_text FROM event_completeness_items WHERE item_kind='notice'") if row[0].startswith(prefix)]
+
+    def _import_together(self, *documents):
+        ids = tuple(self.workflow.upload_document(test_baader_statement.DocumentUpload(name, test_baader_statement.make_text_pdf(text)))
+                    .document.document_id for name, text in documents)
+        job = self.workflow.wait(self.workflow.start_import(test_baader_statement.ImportStart(ids)).job_id, 30)
+        preview = self.workflow.get_import_preview(job.import_id)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, job.import_id))
+        return job
+
+    def test_purchase_and_sale_settlement_are_rolled_back_together(self, _link):
+        """V10-492: ein Import mit beiden Abrechnungen oder zwei Importe zusammen, in beiden Reihenfolgen."""
+        documents = [("v.pdf", self._SALE_LATER), ("a.pdf", SETTLEMENT)]
+        for together in (True, False):
+            for order in (documents, documents[::-1]):
+                with self.subTest(together=together, first=order[0][0]):
+                    self.setUp()
+                    self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+                    fetched = [self._fetch([cash("kauf", "-120.00", KAUF)]),
+                               self._fetch([cash("verkauf", "120.00", KAUF, "2026-06-05", "2026-06-09")])]
+                    jobs = [self._import_together(*order)] if together else [self._commit(*value) for value in order]
+                    self.assertEqual(self._query("SELECT quantity_decimal,cost_currency FROM sale_lot_allocations"), [("0.608", "EUR")])
+                    self._rollback(*(job.import_id for job in jobs))
+                    self.assertEqual(self._query("SELECT count(*) FROM sale_lot_allocations"), [(0,)])
+                    self.assertEqual((self._lots(), self._status()), ([], (Decimal(0), 0)), "ohne Belege hebt die Gutschrift den Kauf auf")
+                    self.assertEqual(self.workflow.check_integrity().findings, ())
+                    self._rollback(*(job.import_id for job in fetched))
+                    self.assertEqual(self._query("SELECT DISTINCT kind FROM events"), [("opening_balance",)])
+
+    def test_everything_is_rolled_back_together_but_a_remaining_sale_still_blocks(self, _link):
+        fetched = [self._fetch([cash("kauf", "-120.00", KAUF)]), self._fetch([cash("verkauf", "120.00", KAUF, "2026-06-05", "2026-06-09")])]
+        settled, sale = self._commit("a.pdf", SETTLEMENT), self._commit("v.pdf", self._SALE_LATER)
+        for selection in ((settled,), (settled, fetched[0])):
+            with self.assertRaisesRegex(ApplicationError, "Verkauf"):
+                self._rollback(*(job.import_id for job in selection))
+        self.assertEqual(self._lots(), [("0.608", "120", "EUR", "0", "EUR")])
+        self._rollback(*(job.import_id for job in (settled, sale, *fetched)))
+        self.assertEqual(self._query("SELECT (SELECT count(*) FROM events WHERE kind<>'opening_balance'),(SELECT count(*) FROM acquisition_lots),(SELECT count(*) FROM sale_lot_allocations)"),
+                         [(0, 0, 0)])
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_statement_does_not_double_shares_delivered_by_hand(self, _link):
+        """V10-492: Einlieferung, Auszug mit Stückzahl, Abruf und Abrechnung in jeder Reihenfolge nach der Einlieferung."""
+        for order in ("U", "UF", "FU", "UFS", "SFU", "SU"):
+            with self.subTest(order):
+                self.setUp()
+                self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+                self._deliver("inbound", "0.608", date(2026, 6, 3))
+                for step in order:
+                    {"U": lambda: self._commit("auszug.pdf", STATEMENT_WITH_QUANTITY), "S": lambda: self._commit("s.pdf", SETTLEMENT),
+                     "F": lambda: self._fetch([cash("kauf", "-120.00", KAUF), cash("einlage", "250.00", "Max Muster", "2026-06-01", "2026-06-01")]),
+                     }[step]()
+                self.assertEqual((self._status()[0], self._purchases()), (Decimal("0.608"), []))
+                self.assertEqual(len(self._notices("Stücke schon eingeliefert")), 1)
+                delivery, = self.workflow.list_security_deliveries(self.depot.account_id)
+                revision, = self._query("SELECT data_revision FROM app_state")[0]
+                self.workflow.delete_security_delivery(delivery.delivery_id, revision)
+                self.assertEqual((self._status()[0], len(self._purchases())), (Decimal("0.608"), 1), "ohne Einlieferung gilt der Kauf laut Auszug")
+                self.assertEqual(self._notices("Stücke schon eingeliefert"), [])
+                self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_held_statement_purchase_leaves_with_its_import(self, _link):
+        self._deliver("inbound", "0.608", date(2026, 6, 3))
+        statement = self._commit("auszug.pdf", STATEMENT_WITH_QUANTITY)
+        self._rollback(statement.import_id)
+        self.assertEqual(self._query("SELECT kind FROM events WHERE kind<>'opening_balance'"), [("DELIVERY_INBOUND",)])
+        self.assertEqual(self._query("SELECT count(*) FROM import_contributions WHERE field_name='held_purchase'"), [(0,)])
+
+    def test_own_addition_never_stands_for_a_purchase_again(self, _link):
+        second = cash("zweiter", "-121.00", KAUF, "2026-06-09", "2026-06-11")
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        fetched = self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._own_addition()
+        self._rollback(fetched.import_id)
+        self.assertEqual(self._status()[0], Decimal("0.608"))
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._status()[0], Decimal("1.216"), "erneuter Abruf nach Rücknahme")
+        self._fetch([second])
+        self.assertEqual(self._status()[0], Decimal("1.824"), "weiterer gleicher Kauf")
+        self._second_settlement()
+        self.assertEqual(self._status()[0], Decimal("1.824"))
+        self.assertEqual(self._notices("Stücke schon eingeliefert"), [])
+
+    def test_own_purchase_decision_also_holds_for_the_next_purchase(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._deliver("inbound", "0.608", date(2026, 6, 3))
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        (assignment, revision), = self._query("SELECT assignment_id,revision FROM document_assignments")
+        (event_id,), = self._query("SELECT event_id FROM events WHERE kind='CASH_BOOKING'")
+        self.workflow.assign_document(AssignDocument(assignment, event_id, revision, separate_purchase=True))
+        self.assertEqual(self._status()[0], Decimal("1.216"))
+        self._fetch([cash("zweiter", "-121.00", KAUF, "2026-06-09", "2026-06-11")])
+        self.assertEqual(self._status()[0], Decimal("1.824"))
+
+    def test_cancellation_of_a_purchase_waiting_for_its_delivery_is_pointed_out(self, _link):
+        for end in ("Auslieferung", "Löschen"):
+            with self.subTest(end):
+                self.setUp()
+                self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+                self._deliver("inbound", "0.608", date(2026, 6, 3))
+                self._fetch([cash("kauf", "-120.00", KAUF)])
+                self._fetch([cash("storno", "120.00", KAUF, "2026-06-04", "2026-06-04")])
+                notice, = self._notices("Mögliches Storno")
+                self.assertIn("Einlieferung vom 03.06.2026 von Hand löschen", notice)
+                self.assertEqual(len(self.workflow.confirm_online_balances("owner", self.fetched)), 1)
+                if end == "Löschen":
+                    delivery, = self.workflow.list_security_deliveries(self.depot.account_id)
+                    revision, = self._query("SELECT data_revision FROM app_state")[0]
+                    self.workflow.delete_security_delivery(delivery.delivery_id, revision)
+                else:
+                    self._deliver("outbound", "0.608", date(2026, 6, 4))
+                self.assertEqual((self._status()[0], self._notices("Mögliches Storno")), (Decimal(0), []))
+
+    def test_delivery_of_another_purchase_gives_no_cancellation_notice(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._deliver("inbound", "0.608", date(2026, 6, 3))
+        self._fetch([cash("kauf", "-120.00", KAUF), cash("storno", "120.00", KAUF, "2026-06-04", "2026-06-04"),
+                     cash("zweiter", "-121.00", KAUF, "2026-06-09", "2026-06-11")])
+        self.assertEqual((self._status()[0], self._notices("Mögliches Storno")), (Decimal("0.608"), []), "die Einlieferung gilt als zweiter Kauf")
+
+    def test_later_outbound_delivery_does_not_end_the_cancellation_notice(self, _link):
+        self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
+        self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._commit("abrechnung.pdf", SETTLEMENT)
+        self._fetch([cash("storno", "120.00", KAUF, "2026-06-03", "2026-06-03")])
+        self._fetch([cash("zweiter", "-121.00", KAUF, "2026-06-09", "2026-06-11")])
+        self._deliver("outbound", "0.608", date(2026, 6, 25))
+        self.assertEqual(len(self._notices("Mögliches Storno")), 1)
+
     def test_cancellation_notice_ends_with_the_recorded_outbound_delivery(self, _link):
         self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
         self._fetch([cash("kauf", "-120.00", KAUF)])

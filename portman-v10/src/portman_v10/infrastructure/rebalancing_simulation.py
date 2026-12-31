@@ -105,7 +105,9 @@ def tax_states(service, today: date, account_ids):
         if subject:
             summary = service.get_tax_summary(key, today.year, today)
             exemption, as_of = _amount(summary.free), summary.free_as_of
-            order = service.get_latest_exemption_order(key, today.year + 1)
+            # V10-492: Der Kern kennt die Übernahme aus Vorjahren; maßgeblich ist der Jahresbeginn, sonst der Stand am Jahresende.
+            order = (service.get_tax_summary(key, today.year + 1, date(today.year + 1, 1, 1)).order
+                     or service.get_tax_summary(key, today.year + 1).order)
             if order is None:
                 order = service.get_latest_exemption_order(key, today.year)
                 if order is not None and order.valid_to is not None and order.valid_to < date(today.year + 1, 1, 1):

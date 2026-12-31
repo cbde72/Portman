@@ -209,6 +209,9 @@ def record_security_delivery(store, value: SecurityDeliveryInput) -> SecurityDel
                                        f"Dieselbe Stückzahl ist schon als Kauf vom {bought:%d.%m.%Y} gebucht; die Stücke würden doppelt zählen. "
                                        "Ist es ein weiterer Zugang, bitte „Eigener Zugang“ ankreuzen")
         new_revision = write_delivery(connection, store, value)
+        if value.kind == "inbound" and value.separate_from_purchase:
+            from portman_v10.infrastructure.online_purchases import mark_own_addition
+            mark_own_addition(connection, f"{_event_id(value.delivery_id)}-in", datetime.now().astimezone().isoformat())
         store._sync_online_purchases(connection, new_revision, datetime.now().astimezone().isoformat())  # V10-483: Hinweise und wartende Käufe
         return _delivery(connection, store, value.delivery_id, new_revision)
 
