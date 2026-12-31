@@ -9,7 +9,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode
-from portman_v10.application.exemption_orders import planned_order
 from portman_v10.application.rebalancing_simulation import (
     Group, PlannedTrade, RebalancingPlan, RebalancingSimulation, TaxAssumption, TaxState, propose_sales, rational, simulate_plan)
 from portman_v10.domain.rational import RationalAmount
@@ -106,7 +105,7 @@ def tax_states(service, today: date, account_ids):
         if subject:
             summary = service.get_tax_summary(key, today.year, today)
             exemption, as_of = _amount(summary.free), summary.free_as_of
-            order, _notes = planned_order(service, key, today.year + 1)
+            order, _notes = service.get_planned_exemption_order(key, today.year + 1)
             following = _amount(order.amount) if order is not None else None
         bank = ((account.institution or "").strip() or "Bank nicht zugeordnet").casefold()
         found_pots = {name: pots.get((bank, key, pot)) for name, pot in (("stock_pot", "STOCK_LOSSES"), ("other_pot", "OTHER_LOSSES"))}

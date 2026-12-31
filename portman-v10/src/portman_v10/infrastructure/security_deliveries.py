@@ -148,8 +148,12 @@ def _younger_lots_used_from(connection, account_id: str, instrument_id: str, day
 
 def opening_conflict(connection, account_id: str, instrument_id: str, day: str, order_day: str, lot_id: str) -> bool:
     """V10-473: Verbrauchen Vorgänge ab ``day`` Tranchen, die eine Eröffnung an diesem Tag ersetzt, oder jüngere Tranchen?"""
-    if _younger_lots_used_from(connection, account_id, instrument_id, day, order_day, lot_id):
-        return True
+    return (_younger_lots_used_from(connection, account_id, instrument_id, day, order_day, lot_id)
+            or opening_replaces_used(connection, account_id, instrument_id, day))
+
+
+def opening_replaces_used(connection, account_id: str, instrument_id: str, day: str) -> bool:
+    """Verbrauchen Vorgänge ab ``day`` Tranchen, die eine Eröffnung an diesem Tag ersetzt? V10-497: gilt auch für 0 Stück."""
     return connection.execute(
         "SELECT 1 FROM acquisition_lots l LEFT JOIN positions origin ON origin.position_id=l.origin_position_id "
         "LEFT JOIN opening_entries opening ON opening.lot_id=l.lot_id JOIN ("

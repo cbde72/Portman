@@ -28,7 +28,13 @@ def has_pdf(connection, event_id, excluded=()):
 
 def has_online(connection, event_id):
     return connection.execute('SELECT 1 FROM event_documents ed JOIN documents d ON d.document_id=ed.document_id '
-        'WHERE ed.event_id=? AND d.media_type=? LIMIT 1',(event_id,MEDIA)).fetchone() is not None
+        'WHERE ed.event_id=? AND d.media_type=? '
+        # V10-496: Ein Beleglink, den nur noch zurückgenommene Importe tragen, ist kein Nachweis.
+        "AND (NOT EXISTS (SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='rolled_back' "
+        'WHERE c.event_id=ed.event_id AND c.document_id=ed.document_id) '
+        'OR EXISTS (SELECT 1 FROM import_contributions c LEFT JOIN imports i ON i.import_id=c.import_id '
+        "WHERE c.event_id=ed.event_id AND c.document_id=ed.document_id AND (c.import_id IS NULL OR i.status<>'rolled_back'))) "
+        'LIMIT 1',(event_id,MEDIA)).fetchone() is not None
 
 
 def replaceable(connection, row):
@@ -88,6 +94,27 @@ def returning_target(connection,item):
         "AND NOT EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id "
         "WHERE o.event_id=c.event_id AND r.status='committed') LIMIT 1",(MEDIA,item.document_name,row['event_id'],external_id)).fetchone()]
     return found[0] if len(found)==1 else None
+
+
+def adopt_purchase(connection,event_id,import_id,document_id,now):
+    """V10-496: Der neue Abruf trägt auch die Stücke eines Kaufs, dessen früherer Abruf zurückgenommen wurde; sonst griffen
+    weder Storno noch Rücknahme."""
+    shares=connection.execute("SELECT p.position_id,p.account_id,p.instrument_id,p.quantity_decimal,p.effective_date FROM positions p "
+        "WHERE p.event_id=? AND p.instrument_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM import_contributions c "
+        "WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id)",(event_id,)).fetchall()
+    if not shares:
+        return
+    fields=[(f"position:{row['position_id']}",'create',None,json.dumps({'account_id':row['account_id'],'currency':None,'amount':None,
+        'instrument_id':row['instrument_id'],'quantity':row['quantity_decimal'],'effective_date':row['effective_date']},sort_keys=True)) for row in shares]
+    if connection.execute("SELECT 1 FROM import_contributions WHERE event_id=? AND field_name='kind'",(event_id,)).fetchone() is None:
+        fields.append(('kind','set','CASH_BOOKING','BUY'))
+    for field,action,previous,value in fields:
+        connection.execute("INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,"
+            "previous_value_text,value_text,created_at) VALUES(?,?,?,?,'import','event',?,?,?,?,?)",
+            (uuid4().hex,import_id,event_id,document_id,field,action,previous,value,now))
+    for row in shares:
+        connection.execute("INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
+            (event_id,import_id,row['account_id'],row['instrument_id']))
 
 
 def classify(connection,item,items=()):

@@ -68,7 +68,7 @@ zurueck() {
 trap zurueck EXIT
 trap 'exit 1' INT TERM HUP
 systemctl stop portman
-als_portman /opt/portman/venv/bin/python -c 'import sqlite3,sys; a=sqlite3.connect(sys.argv[1]); b=sqlite3.connect(sys.argv[2]); a.backup(b); b.close()' "$PROFIL/v10.sqlite" "$SICHERUNG"
+als_portman /opt/portman/venv/bin/python -c 'import sqlite3,sys; a=sqlite3.connect(sys.argv[1]); b=sqlite3.connect(sys.argv[2]); a.backup(b); b.execute("PRAGMA journal_mode=DELETE"); b.close()' "$PROFIL/v10.sqlite" "$SICHERUNG"
 # Folgt main auch nach einem neu aufgesetzten Verlauf; eigene Änderungen im Programmordner führen zum Abbruch statt zu Verlust.
 als_portman git -C "$REPO" reset -q --keep origin/main
 installiere_pakete

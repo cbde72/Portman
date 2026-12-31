@@ -7,7 +7,6 @@ from datetime import date, timedelta
 
 from portman_v10.application.advance_tax import expected_tax_without_church_tax, taxable_after_partial_exemption
 from portman_v10.application.dividends import basis_period
-from portman_v10.application.exemption_orders import planned_order
 from portman_v10.application.portfolio_check import KNOWN_CLASSES
 from portman_v10.domain.rational import RationalAmount
 
@@ -185,7 +184,7 @@ def build_annual_forecast(service, as_of: date, requested_depot: str = "") -> An
             if known and known.exemption_available is not None:
                 exemption = RationalAmount.from_decimal(known.exemption_available.text)
             else:
-                order, notes = planned_order(service, subject_id, year)
+                order, notes = service.get_planned_exemption_order(subject_id, year)
                 reasons.update(notes)
                 if order is not None:
                     exemption = RationalAmount.from_decimal(order.amount.text)

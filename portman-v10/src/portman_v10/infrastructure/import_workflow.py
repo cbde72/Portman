@@ -9,7 +9,7 @@ import re
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
-from threading import Event, RLock, local
+from threading import Event, Lock, RLock, local
 import time
 from datetime import date, datetime, timedelta
 import unicodedata
@@ -70,6 +70,7 @@ class ImportWorkflow(OnlineServiceMixin):
         self.figi_lookup = figi_lookup or FigiLookup(Path(data_dir) / "openfigi", enabled=False)
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portman-v10-import")
         self._reparse_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portman-v10-reparse")
+        self._reparse_start = Lock()  # Prüfen und Anlegen gehören zusammen (Doppelklick)
         self._reparse_sleep = time.sleep
         self._lock = RLock()
         # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3): ohne Ablage wird wie bisher gerechnet.
@@ -1098,6 +1099,9 @@ class ImportWorkflow(OnlineServiceMixin):
     def save_exemption_order(self, value):
         return self.store.save_exemption_order(value)
 
+    def get_planned_exemption_order(self, tax_subject_id, tax_year):
+        return self.store.get_planned_exemption_order(tax_subject_id, tax_year)
+
     def get_latest_exemption_order(self, tax_subject_id, tax_year):
         return self.store.get_latest_exemption_order(tax_subject_id, tax_year)
 
@@ -1983,10 +1987,15 @@ class ImportWorkflow(OnlineServiceMixin):
         if any(document_id not in import_by_document for document_id in selected):
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Ausgewählter Beleg gehört nicht zu einem übernommenen Import")
         documents = tuple((import_by_document[document_id], document_id) for document_id in selected)
-        run_id = uuid4().hex
-        self.store.create_reparse_run(run_id, self.parser.package_version, len(documents))
-        with self._lock:
-            self._reparse_future = self._reparse_executor.submit(self._run_reparse, run_id, documents)
+        with self._reparse_start:
+            running = getattr(self, "_reparse_future", None)
+            if running is None or running.done():
+                # V10-495: Konnte ein Lauf sein Ende nicht mehr speichern, sperrte er bis zum Neustart jeden weiteren.
+                self.store.interrupt_reparse_runs()
+            run_id = uuid4().hex
+            self.store.create_reparse_run(run_id, self.parser.package_version, len(documents))
+            with self._lock:
+                self._reparse_future = self._reparse_executor.submit(self._run_reparse, run_id, documents)
         return self.store.get_latest_reparse()
 
     def list_unsupported_documents(self):
@@ -2067,54 +2076,58 @@ class ImportWorkflow(OnlineServiceMixin):
                 if not is_database_locked(error):  # Eine ausgelassene Zwischenanzeige ist kein Grund zum Abbruch
                     raise
 
-        counts = {}
+        counts, partial = {}, {}
         processed = 0
-        sales = []
+        sales, locked = [], []
+
+        def add(values):
+            for key, value in values.items():
+                counts[key] = counts.get(key, 0) + value
+
+        def evaluate(import_id, document_id) -> bool:
+            """Wertet einen Beleg nach; falsch, wenn eine Sperre das auch nach allen Wiederholungen verhinderte."""
+            metadata = None
+            added = partial.setdefault(document_id, {})
+            try:
+                metadata, internal_path = retry(lambda: self.storage.internal_path(document_id))
+                result, items, _warnings = retry(lambda: self.parser.parse_path(document_id, str(internal_path), metadata.name, None))
+                supported_addendum = (result.status == "information" and result.plugin_id == "user.ing-wertpapiere"
+                                      and result.handler_id == "verlustverrechnung_zusatzbeleg")
+                if document_id in unsupported and items and not supported_addendum:
+                    # Bisher abgelehnt, jetzt erkannt: nicht automatisch buchen, sondern zum erneuten Einlesen melden.
+                    add({"bisher abgelehnt, jetzt erkannt (erneut einlesen)": 1})
+                    counts[f"Beleg {metadata.name}: jetzt erkannt; normaler Import mit Vorschau erforderlich"] = 1
+                    return True
+                for step in (lambda: self.store.enrich_document_from_reparse(import_id, document_id, tuple(items)),
+                             lambda: self._reparse_bookings(import_id, document_id, tuple(items))):
+                    values = retry(step)
+                    add(values)
+                    for key, value in values.items():
+                        added[key] = added.get(key, 0) + value
+                if any(item.kind == "SELL" and item.plugin_id == "fnz.finvesto" for item in items):
+                    sales.append((document_id, tuple(items)))
+                done = ", ".join(f"{key} {added[key]}" for key in sorted(added) if added[key] > 0) or "keine Ergänzung nötig"
+                counts[f"Beleg {metadata.name}: {done}"] = 1
+            except (ApplicationError, OSError, sqlite3.Error) as error:
+                if is_database_locked(error):
+                    return False
+                unreadable = isinstance(error, ApplicationError)
+                add({"nicht lesbar" if unreadable else "Fehler": 1})
+                if metadata is not None:
+                    counts[f"Beleg {metadata.name}: {'nicht lesbar' if unreadable else 'technischer Fehler'}; unverändert"] = 1
+            return True
+
         try:
-            unsupported = set(self._unsupported_document_ids())
-        except sqlite3.Error:
-            unsupported = set()
-        try:
-            for import_id, document_id in documents:
-                metadata = None
-                before_counts = counts.copy()
-                try:
-                    metadata, internal_path = self.storage.internal_path(document_id)
-                    _result, items, _warnings = self.parser.parse_path(document_id, str(internal_path), metadata.name, None)
-                    supported_addendum = (
-                        _result.status == "information" and _result.plugin_id == "user.ing-wertpapiere"
-                        and _result.handler_id == "verlustverrechnung_zusatzbeleg"
-                    )
-                    if document_id in unsupported and items and not supported_addendum:
-                        # Bisher abgelehnt, jetzt erkannt: nicht automatisch buchen, sondern zum erneuten Einlesen melden.
-                        counts["bisher abgelehnt, jetzt erkannt (erneut einlesen)"] = counts.get(
-                            "bisher abgelehnt, jetzt erkannt (erneut einlesen)", 0) + 1
-                        counts[f"Beleg {metadata.name}: jetzt erkannt; normaler Import mit Vorschau erforderlich"] = 1
-                        processed += 1
-                        continue
-                    for key, value in retry(lambda: self.store.enrich_document_from_reparse(import_id, document_id, tuple(items))).items():
-                        counts[key] = counts.get(key, 0) + value
-                    filled = retry(lambda: self._reparse_bookings(import_id, document_id, tuple(items)))
-                    if any(item.kind == "SELL" and item.plugin_id == "fnz.finvesto" for item in items):
-                        sales.append((document_id, tuple(items)))
-                    for key, value in filled.items():
-                        counts[key] = counts.get(key, 0) + value
-                    delta = tuple(f"{key} {counts[key] - before_counts.get(key, 0)}"
-                                  for key in sorted(counts) if not key.startswith("Beleg ")
-                                  and counts[key] > before_counts.get(key, 0))
-                    result = ", ".join(delta) if delta else "keine Ergänzung nötig"
-                    counts[f"Beleg {metadata.name}: {result}"] = 1
-                except ApplicationError:
-                    counts["nicht lesbar"] = counts.get("nicht lesbar", 0) + 1
-                    if metadata is not None:
-                        counts[f"Beleg {metadata.name}: nicht lesbar; unverändert"] = 1
-                except (OSError, sqlite3.Error):
-                    counts["Fehler"] = counts.get("Fehler", 0) + 1
-                    if metadata is not None:
-                        counts[f"Beleg {metadata.name}: technischer Fehler; unverändert"] = 1
-                processed += 1
-                if processed % 10 == 0:
+            unsupported = set(retry(self._unsupported_document_ids))
+            for entry in documents:
+                if evaluate(*entry):
+                    processed += 1
+                else:
+                    locked.append(entry)  # V10-495: am Ende noch einmal, statt den Beleg still auszulassen
+                if (processed + len(locked)) % 10 == 0:
                     progress()
+            skipped = [entry for entry in locked if not evaluate(*entry)]
+            processed += len(locked) - len(skipped)
             # FNZ-Verkäufe erst nach allen Kauftranchen des Laufs FIFO zuordnen (Reihenfolge der Belege ist beliebig).
             def allocate_sales():
                 added = []
@@ -2125,7 +2138,11 @@ class ImportWorkflow(OnlineServiceMixin):
 
             for key, value in retry(allocate_sales):
                 counts[key] = counts.get(key, 0) + value
-            retry(lambda: self.store.update_reparse_run(run_id, processed, counts, "completed"))
+            if skipped:
+                counts["wegen gesperrter Datenbank ausgelassen"] = len(skipped)
+            retry(lambda: self.store.update_reparse_run(run_id, processed, counts, "failed" if skipped else "completed",
+                                                        f"{len(skipped)} Belege wegen gesperrter Datenbank ausgelassen; bitte erneut starten"
+                                                        if skipped else None))
         except Exception as error:  # Lauf bleibt nachvollziehbar statt still abzubrechen
             reason = type(error).__name__
             if is_database_locked(error):

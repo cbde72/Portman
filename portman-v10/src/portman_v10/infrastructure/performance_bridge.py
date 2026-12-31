@@ -367,6 +367,7 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
     days: list[date] = []
     quote_days: list[date] = []  # Kurse und Wechselkurse ändern keinen Bestand
     event_ids: set[str] = set()
+    report_ids: set[str] = set()
 
     def collect(value):
         if isinstance(value, dict):
@@ -400,6 +401,7 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
                 if row is None:
                     return None
                 days.append(date.fromisoformat(row[0]))
+                report_ids.add(entity_id)
             elif entity_type != "import":
                 return None
         for entity_type, entity_id, before, after in connection.execute(
@@ -442,6 +444,21 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
         if row is None or row[0] is None:
             return None  # Vorgang entfernt (Rücknahme): Datum nicht mehr lesbar
         days.append(date.fromisoformat(row[0][:10]))
+    # V10-497: Ein Abgang, den ein Report schon vor der Buchung ausweist, wirkt ab diesem Report. Neue Buchungen und Reports
+    # können das herstellen oder aufheben; dann zählen die Monate ab dem letzten Report, der das Wertpapier noch nannte.
+    changed_stock = {tuple(row) for event_id in event_ids for row in connection.execute(
+        "SELECT account_id,instrument_id,effective_date FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", (event_id,))}
+    changed_stock.update(tuple(row) for report_id in report_ids for row in connection.execute(
+        "SELECT s.depot_account_id,p.instrument_id,s.as_of FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
+        "WHERE s.report_id=? AND p.instrument_id IS NOT NULL", (report_id,)))
+    for account_id, instrument_id, day in changed_stock:
+        named = connection.execute(
+            "SELECT MAX(s.as_of) FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
+            "WHERE s.depot_account_id=? AND p.instrument_id=? AND p.quantity_decimal<>'0' AND s.as_of<?", (account_id, instrument_id, day)).fetchone()[0]
+        if named is not None and connection.execute(
+                "SELECT 1 FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of>? AND as_of<? LIMIT 1",
+                (account_id, named, day)).fetchone() is not None:
+            days.append(date.fromisoformat(named))
     if days:
         # V10-473: Der erste Report eines Wertpapiers kann alle Buchungen davor belegen (V10-350) und eine Buchung davor den
         # Abgleich mit ihm auflösen oder herstellen. Dann ändern sich die Monate ab der ersten Stückbewegung.
@@ -651,7 +668,7 @@ class _Builder:
         self.cash_buys: dict[tuple[str, str], list[tuple[date, str, RationalAmount | None]]] = {}
         self.deliveries: list[tuple] = []
         self.exchanges: dict[str, tuple] = {}
-        self.shown_earlier: dict[str, dict[str, str]] = {}
+        self.shown_earlier: dict[str, dict[tuple[str, str], str]] = {}
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -1371,8 +1388,8 @@ class _Builder:
         # Schon ausgewiesene, erst später gebuchte Umtausche und Abgänge: Ihren Wert zählt der gebuchte Vorgang.
         if depot not in self.shown_earlier:
             self.shown_earlier[depot] = self.store._outflows_shown_earlier(self.c, depot)
-        for event_id, report_day in self.shown_earlier[depot].items():
-            if report_day == day.isoformat():
+        for (event_id, shown), report_day in self.shown_earlier[depot].items():
+            if shown == instrument and report_day == day.isoformat():
                 for row in self.c.execute("SELECT quantity_decimal FROM positions WHERE event_id=? AND account_id=? AND instrument_id=? "
                                           "AND quantity_decimal IS NOT NULL", (event_id, depot, instrument)):
                     booked = booked + _rational(row[0])
@@ -2076,8 +2093,11 @@ def _month_return(builder, bridge, start: date, end: date, results: dict[str, di
     # V10-473: War das Geld nur einen kleinen Teil des Monats angelegt (Kauf kurz vor Monatsende, Verkauf kurz nach
     # Monatsanfang), wird das zeitgewichtete Kapital winzig und die Rendite beliebig groß, auch unter −100 %. Liegt es unter
     # der Hälfte des höchsten eingesetzten Kapitals, gilt der Erfolg auf dieses Kapital.
+    # V10-497: Nur wenn anfangs kaum etwas angelegt war oder fast alles abfloss. Trägt der Anfangswert den Monat, ist das
+    # zeitgewichtete Kapital richtig; ein großer Zukauf am Monatsende drückte die Rendite sonst gegen null.
     peak = _peak_capital(start_total, flows)
-    time_weighted = not capital_total * RationalAmount(2) < peak
+    carried = not start_total * RationalAmount(10) < peak and not capital_total * RationalAmount(2) < start_total
+    time_weighted = carried or not capital_total * RationalAmount(2) < peak
     if not time_weighted:
         capital_total = peak
     # Erträge, Gebühren und Steuern ohne einzelnes Wertpapier (z. B. Depotentgelt): Teil des Erfolgs, bezahlt von außen.
@@ -2109,6 +2129,45 @@ def _month_return(builder, bridge, start: date, end: date, results: dict[str, di
     status = "complete" if not excluded and loose_complete else "partial"
     return PeriodReturn(start, end, gain_total / capital_total, status, gain_total, capital_total, covered, holding_count,
                         tuple(excluded), coverage, gain_total - income_and_realized)
+
+
+def _split_day(results: dict[str, dict], start: date, end: date) -> date | None:
+    """V10-497: Tag, an dem ein Monat mit einer im Verhältnis großen Bewegung geteilt wird: vor dem Zufluss, nach dem Abfluss."""
+    usable = [result for result in results.values() if result["ok"]]
+    start_total = sum((result["start_value"] for result in usable), ZERO)
+    capital = sum((result["capital"] for result in usable), ZERO)
+    flows = [flow for result in usable for flow in result["flows"]]
+    if not capital * RationalAmount(2) < _peak_capital(start_total, flows):
+        return None
+    by_day: dict[date, RationalAmount] = {}
+    for day, amount in flows:
+        by_day[day] = by_day.get(day, ZERO) + amount
+    moved = [(amount if ZERO < amount else ZERO - amount, day, ZERO < amount) for day, amount in by_day.items() if amount != ZERO]
+    if start_total == ZERO and len(moved) < 2:
+        return None  # ein einziger Kauf: sein Kapital ist schon das höchste eingesetzte
+    for _amount, day, inflow in sorted(moved, key=lambda item: (item[0], item[1]), reverse=True):
+        split = day - timedelta(days=1) if inflow else day
+        if start < split < end:
+            return split
+    return None
+
+
+def _joined_month(month: PeriodReturn, parts: tuple[PeriodReturn, ...]) -> PeriodReturn:
+    """Verkettete Teilrenditen eines Monats; ohne belegte Zwischenbewertung bleibt die ungeteilte Rechnung."""
+    used = [part for part in parts if part.status != "empty"]
+    if (not used or any(part.status == "unknown" or not set(part.excluded_instrument_ids) <= set(month.excluded_instrument_ids) for part in used)
+            or (month.status == "complete" and any(part.status != "complete" for part in used))):
+        return month
+    ratio = price = RationalAmount(1)
+    days, weighted = 0, ZERO
+    for part in used:
+        ratio = ratio * (RationalAmount(1) + part.ratio)
+        price = price * (RationalAmount(1) + (part.ratio_without_income if part.ratio_without_income is not None
+                                              else part.gain_without_income / part.capital))
+        span = (part.period_end - part.period_start).days
+        days, weighted = days + span, weighted + part.capital * RationalAmount(span)
+    return replace(month, ratio=ratio - RationalAmount(1), ratio_without_income=price - RationalAmount(1),
+                   capital=weighted / RationalAmount(days))
 
 
 def _capital_month(builder, bridge, period_start: date, end: date) -> tuple[CapitalMonth, dict]:
@@ -2242,6 +2301,27 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
             known = {bounds: entry for bounds, entry in previous[1].items() if bounds[1] < floor}
     computed: dict = {}
     total = len(boundaries) - 1
+    all_depots = tuple(sorted(key for key, kind in accounts.items() if kind == "position"))
+
+    def measured(start, end, depth):
+        """Rendite eines Monatsteils aus eigener Brücke; Bestand und Kurse des Teilungstags wie an einem Monatsende."""
+        event_ids = [row[0] for row in connection.execute(
+            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?", (start.isoformat(), end.isoformat()))]
+        builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
+        builder.prices, builder.rates = prices, rates
+        builder.forward_price_days = RETURN_PRICE_MAX_AGE_DAYS
+        builder.preloaded_event_ids = event_ids
+        at = _month_end_holdings(store, depot_ids, [start, end], stamp, all_depots)
+        bridge = builder.build(stamp[0], depot_ids, (), depot_ids, at, {start: (), end: ()})
+        results = _instrument_results(builder, bridge, start, end)
+        return refined(_month_return(builder, bridge, start, end, results), results, start, end, depth)
+
+    def refined(month, results, start, end, depth=3):
+        split = _split_day(results, start, end) if depth and month.status in ("complete", "partial") else None
+        if split is None:
+            return month
+        return _joined_month(month, (measured(start, split, depth - 1), measured(split, end, depth - 1)))
+
     connection = store.connect()
     try:
         prices, rates = _PriceBook(connection), _RateBook(connection)
@@ -2257,7 +2337,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         holdings = _month_end_holdings(store, depot_ids, sorted({day for index in range(total)
                                                                  if (boundaries[index], boundaries[index + 1]) not in known
                                                                  for day in (boundaries[index], boundaries[index + 1])}),
-                                       stamp, tuple(sorted(key for key, kind in accounts.items() if kind == "position")))
+                                       stamp, all_depots)
         # Monatliche Brücken benötigen dieselben Ereignisfelder. Eine Jahresgruppe begrenzt den Speicherbedarf und
         # reduziert die wiederholten SQL-Abfragen von je Monat auf je Block; die Monatszuordnung bleibt unverändert.
         batch_size = 12
@@ -2286,7 +2366,8 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
                                            {start: (), end: ()})
                     period_start = start + timedelta(days=1)
                     results = _instrument_results(builder, bridge, start, end)
-                    month = replace(_month_return(builder, bridge, start, end, results), period_start=period_start)
+                    month = replace(refined(_month_return(builder, bridge, start, end, results), results, start, end),
+                                    period_start=period_start)
                     month_capital, month_sums = _capital_month(builder, bridge, period_start, end)
                     entry = computed[(start, end)] = (
                         month, month_capital, dict(month_sums), _instrument_months(results, period_start, end))
