@@ -319,6 +319,15 @@ class WebTaxTests(unittest.TestCase):
             key, 2026, date(2026, 1, 1), date(2026, 12, 31), ExactValue("700"), changed.revision))
         self.assertEqual(self.workflow.get_tax_summary(key, 2027).order.amount, ExactValue("0"))
 
+    def test_expired_own_order_stays_visible_for_changes(self):
+        key = self._subject().tax_subject_id
+        self.workflow.save_exemption_order(ExemptionOrderInput(key, 2026, date(2026, 1, 1), date(2026, 6, 30), ExactValue("750"), None))
+        html = self._get("/neu/steuern?ansicht=freistellung&jahr=2026")
+        self.assertIsNone(self.workflow.get_tax_summary(key, 2026).order)
+        self.assertIn("Auftrag ändern", html)
+        self.assertIn('value="750"', html)
+        self.assertIn('value="2026-06-30"', html)
+
     def test_earlier_years_and_limited_orders_do_not_continue(self):
         key = self._subject().tax_subject_id
         self.workflow.save_exemption_order(ExemptionOrderInput(key, 2020, date(2020, 1, 1), None, ExactValue("0"), None))

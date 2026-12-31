@@ -78,6 +78,10 @@ def register_tax_page(app, workflow, *, available, all_pages, all_accounts, anal
         for order in tax["orders"]:
             summary, latest = summary_view(workflow.get_tax_summary(order["id"], year)), workflow.get_latest_exemption_order(order["id"], year)
             saved, entered = summary["order"], form if form is not None and form_subject == order["id"] else None
+            if saved is None and latest is not None:
+                # V10-493: Der eigene Auftrag ist abgelaufen oder beginnt später; er bleibt zum Ändern sichtbar.
+                saved = {"input": latest.amount.text.replace(".", ","), "valid_from": latest.valid_from.isoformat(),
+                         "valid_to": latest.valid_to.isoformat() if latest.valid_to else None, "carried_from": None}
             values = entered or {
                 "amount": saved["input"] if saved else "", "valid_from": saved["valid_from"] if saved else f"{year}-01-01",
                 "valid_to": saved["valid_to"] or "" if saved else "", "expected_revision": latest.revision if latest else ""}  # letzte Eingabe, auch wenn sie am Jahresende nicht gilt

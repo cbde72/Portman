@@ -4,7 +4,9 @@ Synthetischer Beleg; keine echten Depot- oder Kontodaten.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import sqlite3
 import unittest
+from unittest.mock import DEFAULT, patch
 
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, InstrumentInput, TaxSubjectInput,
@@ -77,6 +79,75 @@ class IngAdvanceTaxTest(unittest.TestCase):
         self.assertEqual(len(self._advance()), 1)
         self.workflow.start_reparse()
         self.assertNotIn("Vorabpauschalen als Steuerinformation angelegt", dict(self.workflow.wait_reparse(60).counts))
+
+    def test_added_notice_renews_the_data_revision_once(self):
+        """V10-493: Sonst zeigt die Steuerseite das vor der Nachauswertung gespeicherte Ergebnis weiter."""
+        def revision():
+            connection = self.store.connect()
+            try:
+                return connection.execute("SELECT data_revision FROM app_state").fetchone()[0]
+            finally:
+                connection.close()
+
+        self._import()
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM instrument_tax_notices")
+        before = revision()
+        self.workflow.start_reparse()
+        self.workflow.wait_reparse(60)
+        self.assertGreater(after := revision(), before)
+        self.workflow.start_reparse()
+        self.workflow.wait_reparse(60)
+        self.assertEqual(revision(), after, "zweiter Lauf ändert nichts")
+
+    def test_reparse_survives_a_locked_database(self):
+        """V10-494: Eine Sperre durch einen anderen Auftrag brach den Lauf ab oder ließ Belege aus."""
+        self._import()
+        waits = []
+        self.workflow._reparse_sleep = waits.append
+        locked = sqlite3.OperationalError("database is locked")
+        original = self.store.enrich_document_from_reparse
+        with patch.object(self.store, "enrich_document_from_reparse", side_effect=[locked, locked, DEFAULT], wraps=original) as enrich:
+            self.workflow.start_reparse()
+            run = self.workflow.wait_reparse(60)
+        self.assertEqual((run.status, run.processed, enrich.call_count, waits), ("completed", 1, 3, [2.0, 4.0]))
+        self.assertNotIn("Fehler", dict(run.counts))
+
+    def test_skipped_progress_does_not_stop_the_reparse(self):
+        self._import()
+        self.workflow._reparse_sleep = lambda _seconds: None
+        original = self.store.update_reparse_run
+
+        def busy(run_id, processed, counts, status="running", message=None):
+            if status == "running":
+                raise sqlite3.OperationalError("database is locked")
+            return original(run_id, processed, counts, status, message)
+
+        documents = self.store.reparse_documents() * 10
+        with patch.object(self.store, "update_reparse_run", side_effect=busy) as update:
+            self.store.create_reparse_run("lauf", None, len(documents))
+            self.workflow._run_reparse("lauf", documents)
+        self.assertEqual(update.call_count, 2, "eine Zwischenanzeige, ein Abschluss")
+        run = self.store.get_latest_reparse()
+        self.assertEqual((run.status, run.processed), ("completed", 10))
+
+    def test_lasting_failure_is_explained(self):
+        self._import()
+        self.workflow._reparse_sleep = lambda _seconds: None
+        for text, expected in (("database is locked", "zu lange gesperrt"), ("database or disk is full", "disk is full")):
+            with self.subTest(text), patch.object(self.store, "backfill_reference_credit_sales"):
+                original = self.store.update_reparse_run
+
+                def failing(run_id, processed, counts, status="running", message=None):
+                    if status == "completed":
+                        raise sqlite3.OperationalError(text)
+                    return original(run_id, processed, counts, status, message)
+
+                with patch.object(self.store, "update_reparse_run", side_effect=failing):
+                    self.workflow.start_reparse()
+                    run = self.workflow.wait_reparse(60)
+                self.assertEqual(run.status, "failed")
+                self.assertIn(expected, run.message)
 
     def test_reparse_replaces_undated_consumption_with_dated_one(self):
         """Ein undatierter Verbrauch (älterer Parser) wird ersetzt, statt neben dem datierten als Widerspruch zu stehen."""

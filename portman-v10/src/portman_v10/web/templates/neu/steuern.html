@@ -73,7 +73,7 @@
       </div>
       {% endfor %}
     </div>
-    <p class="note">Hier trägst du ein, was du bei der Bank beauftragt hast. Ohne „Gültig bis“ gilt ein Auftrag in den Folgejahren weiter, bis du dort einen anderen Betrag einträgst. Frühere Stände bleiben gespeichert.</p>
+    <p class="note">Hier trägst du ein, was du bei der Bank beauftragt hast. Ohne „Gültig bis“ gilt ein Auftrag in den Folgejahren weiter, bis du dort einen anderen Betrag einträgst. Ein neuer Auftrag beendet den bisherigen ab seinem „Gültig ab“; bis dahin gilt der bisherige. Frühere Stände bleiben gespeichert.</p>
     {% else %}<div class="card empty"><p class="empty-title">Noch kein Steuerbezug angelegt</p><p><a href="{{ url_for('neu_tax_page', ansicht='einstellungen') }}">Steuerbezug anlegen</a></p></div>{% endif %}
     {% if plan and plan.rows %}
     <div class="section-head tax-plan-head"><h2 class="section-title">Verteilung für {{ plan.year + 1 }}</h2>

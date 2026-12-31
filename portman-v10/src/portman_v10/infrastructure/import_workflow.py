@@ -70,6 +70,7 @@ class ImportWorkflow(OnlineServiceMixin):
         self.figi_lookup = figi_lookup or FigiLookup(Path(data_dir) / "openfigi", enabled=False)
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portman-v10-import")
         self._reparse_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portman-v10-reparse")
+        self._reparse_sleep = time.sleep
         self._lock = RLock()
         # Vorberechnete Ansichten (docs/Hintergrunddienst.md, Stufe 3): ohne Ablage wird wie bisher gerechnet.
         self.results = result_store
@@ -2026,7 +2027,46 @@ class ImportWorkflow(OnlineServiceMixin):
             future.result(timeout=timeout)
         return self.store.get_latest_reparse()
 
+    def _reparse_bookings(self, import_id, document_id, items) -> dict:
+        """Buchungsarten, Käufe und Tranchen eines nachausgewerteten Belegs in einer Transaktion ergänzen."""
+        # V10-208: Buchungsart je Geldposition mit dem aktuellen Parser nachtragen (nur fehlende Werte).
+        with self.store.transaction() as connection:
+            unknown_purchases_before = self.store._unknown_purchase_keys(connection)
+            filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
+            # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug nachtragen (nur offene Geldbuchungen).
+            now = datetime.now().astimezone().isoformat()
+            crypto_counts, crypto_touched = book_statement_purchases(self.store, connection, import_id, tuple(items), now)
+            security_counts, security_touched = book_statement_purchases(
+                self.store, connection, import_id, tuple(items), now, securities=True)
+            if security_touched or crypto_touched:
+                revision = self.store._bump_metadata_revision(connection)
+                self.store._refresh_balance_index_assets(connection, security_touched | crypto_touched, revision)
+            if any(HELD_COUNT in key for key in (*crypto_counts, *security_counts)):
+                revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
+                self.store._sync_online_purchases(connection, revision, now)  # V10-492: Hinweis am wartenden Kauf
+            filled = {**filled, **crypto_counts, **security_counts}
+            # FNZ-VL-Kauf und Wiederanlage (7. Dezember 2026): fehlende Tranchen nachtragen.
+            filled = {**filled, **self.store.backfill_printed_settlement_lots(connection, document_id, tuple(items))}
+            # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.
+            self.store._refresh_unknown_purchase_series(
+                connection, unknown_purchases_before,
+                connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0])
+        return filled
+
     def _run_reparse(self, run_id, documents):
+        from portman_v10.infrastructure.background import is_database_locked, with_lock_retry
+
+        def retry(call):
+            """V10-494: Schreibt gerade ein anderer Auftrag lange, wartet die Nachauswertung, statt den Beleg auszulassen."""
+            return with_lock_retry(call, self._reparse_sleep)
+
+        def progress():
+            try:
+                self.store.update_reparse_run(run_id, processed, counts)
+            except sqlite3.OperationalError as error:
+                if not is_database_locked(error):  # Eine ausgelassene Zwischenanzeige ist kein Grund zum Abbruch
+                    raise
+
         counts = {}
         processed = 0
         sales = []
@@ -2052,30 +2092,9 @@ class ImportWorkflow(OnlineServiceMixin):
                         counts[f"Beleg {metadata.name}: jetzt erkannt; normaler Import mit Vorschau erforderlich"] = 1
                         processed += 1
                         continue
-                    for key, value in self.store.enrich_document_from_reparse(import_id, document_id, tuple(items)).items():
+                    for key, value in retry(lambda: self.store.enrich_document_from_reparse(import_id, document_id, tuple(items))).items():
                         counts[key] = counts.get(key, 0) + value
-                    # V10-208: Buchungsart je Geldposition mit dem aktuellen Parser nachtragen (nur fehlende Werte).
-                    with self.store.transaction() as connection:
-                        unknown_purchases_before = self.store._unknown_purchase_keys(connection)
-                        filled = fill_cash_movement_types(connection, import_id, tuple(items), "reparse")
-                        # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug nachtragen (nur offene Geldbuchungen).
-                        now = datetime.now().astimezone().isoformat()
-                        crypto_counts, crypto_touched = book_statement_purchases(self.store, connection, import_id, tuple(items), now)
-                        security_counts, security_touched = book_statement_purchases(
-                            self.store, connection, import_id, tuple(items), now, securities=True)
-                        if security_touched or crypto_touched:
-                            revision = self.store._bump_metadata_revision(connection)
-                            self.store._refresh_balance_index_assets(connection, security_touched | crypto_touched, revision)
-                        if any(HELD_COUNT in key for key in (*crypto_counts, *security_counts)):
-                            revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
-                            self.store._sync_online_purchases(connection, revision, now)  # V10-492: Hinweis am wartenden Kauf
-                        filled = {**filled, **crypto_counts, **security_counts}
-                        # FNZ-VL-Kauf und Wiederanlage (7. Dezember 2026): fehlende Tranchen nachtragen.
-                        filled = {**filled, **self.store.backfill_printed_settlement_lots(connection, document_id, tuple(items))}
-                        # Prüfbefund B1: neu erkannter Kauf ohne Stückzahl macht die Depotreihe unvollständig.
-                        self.store._refresh_unknown_purchase_series(
-                            connection, unknown_purchases_before,
-                            connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0])
+                    filled = retry(lambda: self._reparse_bookings(import_id, document_id, tuple(items)))
                     if any(item.kind == "SELL" and item.plugin_id == "fnz.finvesto" for item in items):
                         sales.append((document_id, tuple(items)))
                     for key, value in filled.items():
@@ -2095,15 +2114,25 @@ class ImportWorkflow(OnlineServiceMixin):
                         counts[f"Beleg {metadata.name}: technischer Fehler; unverändert"] = 1
                 processed += 1
                 if processed % 10 == 0:
-                    self.store.update_reparse_run(run_id, processed, counts)
+                    progress()
             # FNZ-Verkäufe erst nach allen Kauftranchen des Laufs FIFO zuordnen (Reihenfolge der Belege ist beliebig).
-            with self.store.transaction() as connection:
-                for document_id, items in sales:
-                    for key, value in self.store.backfill_reference_credit_sales(connection, document_id, items).items():
-                        counts[key] = counts.get(key, 0) + value
-            self.store.update_reparse_run(run_id, processed, counts, "completed")
+            def allocate_sales():
+                added = []
+                with self.store.transaction() as connection:
+                    for document_id, items in sales:
+                        added.extend(self.store.backfill_reference_credit_sales(connection, document_id, items).items())
+                return added
+
+            for key, value in retry(allocate_sales):
+                counts[key] = counts.get(key, 0) + value
+            retry(lambda: self.store.update_reparse_run(run_id, processed, counts, "completed"))
         except Exception as error:  # Lauf bleibt nachvollziehbar statt still abzubrechen
-            self.store.update_reparse_run(run_id, processed, counts, "failed", f"{type(error).__name__}")
+            reason = type(error).__name__
+            if is_database_locked(error):
+                reason = "Datenbank war zu lange gesperrt; bitte erneut starten"
+            elif isinstance(error, sqlite3.OperationalError):
+                reason = f"{reason}: {error}"  # z. B. voller Datenträger
+            retry(lambda: self.store.update_reparse_run(run_id, processed, counts, "failed", reason))
 
     def list_cash_flow_categories(self, cursor=None, limit=100):
         return self.store.list_cash_flow_categories(cursor, limit)

@@ -13,6 +13,8 @@ from portman_v10.infrastructure.result_store import ResultStore
 
 HEAD = "comdirect\nKundennr. /BLZ Bezeichnung\nMax Muster\nMusterweg 1\n12345 Musterstadt\n----\n1234567\n200 411 33\n"
 NOTICE = base.ImportWorkflowTests._TAX_0108_NOTICE.replace("comdirect\nDepotnummer: 123456\n", HEAD)
+TAXED = (NOTICE.replace("Kapitalertragsteuer\nEUR 0,00", "Kapitalertragsteuer\nEUR 4,00").replace("abgeführte Steuern\nEUR 0,00", "abgeführte Steuern\nEUR 4,00")
+         .replace("Zu Ihren Gunsten nach Steuern:\nEUR 28,55", "Zu Ihren Gunsten nach Steuern:\nEUR 24,55"))
 OLD_PARSER = patch("portman_parsers.plugins.comdirect.TAX_CUSTOMER", re.compile("(?!x)x"))  # Stand vor 0.71.1: Kundennummer unbeachtet
 
 
@@ -75,15 +77,77 @@ class TaxNoticeAccountTests(unittest.TestCase):
         self.assertEqual(self._values("SELECT depot_account_id FROM loss_offset_statements"), [other])
         self.assertEqual(self._values("SELECT tax_account_id FROM tax_year_states"), [other])
 
-    def _two_depots(self, *incomes):
-        second = self.store.save_account(AccountInput("comdirect Depot 2", "position", "depot", "comdirect", identifiers=(
+    def _two_depots(self, *incomes, text=NOTICE, active=True, own_subject=False):
+        second = self.second = self.store.save_account(AccountInput("comdirect Depot 2", "position", "depot", "comdirect", identifiers=(
             AccountIdentifier("depot_number", "comdirect", "123456701"),)), None).account_id
+        if own_subject:
+            self.other_subject = self.store.save_tax_subject(TaxSubjectInput("comdirect 2", "Muster 2", (second,), None, no_church_tax=True)).tax_subject_id
+        if not active:
+            with self.store.transaction() as connection:
+                connection.execute("UPDATE accounts SET active=0 WHERE account_id=?", (second,))
         _upload, seed, _preview = self._ready_preview(name="seed.pdf")
         for event_id, first, amount in incomes:
             self._income_with_attribution(event_id, date(2026, 2, 18), self.depot.account_id if first else second, seed.import_id)
             with self.store.transaction() as connection:
                 connection.execute("UPDATE positions SET amount_decimal=? WHERE event_id=?", (amount, event_id))
-        return self._import("zwei.pdf").linked_event_ids
+        with patch(f"{__name__}.NOTICE", text):
+            return self._import("zwei.pdf").linked_event_ids
+
+    def _owners(self):
+        return (self._values("SELECT tax_account_id FROM tax_year_states"), self._values("SELECT depot_account_id FROM loss_offset_statements"),
+                self._values("SELECT tax_subject_id FROM tax_consumption_statements"))
+
+    def test_withheld_tax_is_assigned_by_the_net_amount(self):
+        for active in (True, False):
+            with self.subTest(active=active):
+                self.setUp()
+                self.assertEqual(self._two_depots(("ertrag-a", True, "24.55"), text=TAXED, active=active), ("ertrag-a",))
+
+    def test_withheld_tax_with_another_amount_stays_open(self):
+        self.assertEqual(self._two_depots(("ertrag-a", True, "24.54"), text=TAXED), ())
+
+    def test_linked_income_decides_between_two_tax_subjects(self):
+        self.assertEqual(self._two_depots(("ertrag-b", False, "28.55"), own_subject=True), ("ertrag-b",))
+        self.assertEqual(self._owners(), ([self.second], [self.second], [self.other_subject]))
+
+    def test_unproven_depot_stays_unknown_until_the_income_arrives(self):
+        self.assertEqual(self._two_depots(own_subject=True), ())
+        self.assertEqual(self._owners(), ([None], [None], []))
+        seed, = self._values("SELECT import_id FROM imports WHERE status='committed' LIMIT 1")
+        self._income_with_attribution("ertrag-b", date(2026, 2, 18), self.second, seed)
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE positions SET amount_decimal='28.55' WHERE event_id='ertrag-b'")
+            self.store._auto_assign_tax_notices(connection, ("ertrag-b",), "2026-02-19T00:00:00+01:00")
+        self.assertEqual(self._owners(), ([self.second], [self.second], [self.other_subject]))
+
+    def test_redemption_notice_needs_exactly_one_booking(self):
+        """Mitteilung zur Einlösung mit Kundennummer: eine passende Buchung genügt, bei zweien bleibt sie offen."""
+        text = (HEAD + "Steuerliche Behandlung: Einlösung vom 27.01.2023\nStk. -0,999 Fonds , WKN / ISIN: 847451 / DE0008474511\n"
+                "Zu Ihren Gunsten vor Steuern:\nEUR 0,18\nSteuerbemessungsgrundlage (1)\nEUR 0,18\nKapitalertragsteuer\nEUR -0,05\n"
+                "Solidaritätszuschlag\nEUR 0,00\nKirchensteuer\nEUR 0,00\nabgeführte Steuern\nEUR -0,05\nZu Ihren Gunsten nach Steuern:\nEUR 0,13\n"
+                "Die Gutschrift erfolgt mit Valuta 03.04.2023 auf Konto EUR mit der IBAN DE00 0000 0000 0000 0000 01")
+        for incomes, expected in (([("einl-b", False, "0.13")], ("einl-b",)), ([("einl-a", True, "0.13"), ("einl-b", False, "0.13")], ())):
+            with self.subTest(len(incomes)):
+                self.setUp()
+                second = self.store.save_account(AccountInput("comdirect Depot 2", "position", "depot", "comdirect", identifiers=(
+                    AccountIdentifier("depot_number", "comdirect", "123456701"),)), None).account_id
+                _upload, seed, _preview = self._ready_preview(name="seed.pdf")
+                for event_id, first, amount in incomes:
+                    self._income_with_attribution(event_id, date(2023, 4, 3), self.depot.account_id if first else second, seed.import_id)
+                    with self.store.transaction() as connection:
+                        connection.execute("UPDATE positions SET amount_decimal=? WHERE event_id=?", (amount, event_id))
+                        connection.execute("UPDATE events SET kind='REDEMPTION' WHERE event_id=?", (event_id,))
+                with patch(f"{__name__}.NOTICE", text):
+                    self.assertEqual(self._import("einloesung.pdf").linked_event_ids, expected)
+
+    def test_one_tax_subject_for_all_depots_keeps_the_assignment(self):
+        second = self.store.save_account(AccountInput("comdirect Depot 2", "position", "depot", "comdirect", identifiers=(
+            AccountIdentifier("depot_number", "comdirect", "123456701"),)), None).account_id
+        subject = self.store.get_tax_subject(self.subject)
+        self.store.save_tax_subject(TaxSubjectInput(subject.bank_owner_context, subject.owner_label, (*subject.account_ids, second),
+                                                    subject.revision, self.subject, no_church_tax=True))
+        self._import("gleich.pdf")
+        self.assertEqual(self._owners(), ([self.depot.account_id], [self.depot.account_id], [self.subject]))
 
     def test_customer_number_does_not_prove_one_of_several_depots(self):
         self.assertEqual(self._two_depots(("ertrag-a", True, "7"), ("ertrag-b", False, "28.55")), ("ertrag-b",))
