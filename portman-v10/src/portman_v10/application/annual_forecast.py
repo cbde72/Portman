@@ -7,6 +7,7 @@ from datetime import date, timedelta
 
 from portman_v10.application.advance_tax import expected_tax_without_church_tax, taxable_after_partial_exemption
 from portman_v10.application.dividends import basis_period
+from portman_v10.application.exemption_orders import planned_order
 from portman_v10.application.portfolio_check import KNOWN_CLASSES
 from portman_v10.domain.rational import RationalAmount
 
@@ -184,16 +185,8 @@ def build_annual_forecast(service, as_of: date, requested_depot: str = "") -> An
             if known and known.exemption_available is not None:
                 exemption = RationalAmount.from_decimal(known.exemption_available.text)
             else:
-                # V10-492: Der Kern kennt die Übernahme aus Vorjahren; ein nur zeitweise gültiger Auftrag zählt ab Jahresbeginn.
-                order = (service.get_tax_summary(subject_id, year).order
-                         or service.get_tax_summary(subject_id, year, date(year, 1, 1)).order)
-                if order is not None and order.carried_from is not None:
-                    reasons.add("Freistellungsauftrag aus Vorjahr fortgeschrieben")
-                if order is None:
-                    previous = service.get_latest_exemption_order(subject_id, as_of.year)
-                    if previous and (previous.valid_to is None or previous.valid_to >= date(year, 1, 1)):
-                        order = previous
-                        reasons.add("Freistellungsauftrag aus Vorjahr fortgeschrieben")
+                order, notes = planned_order(service, subject_id, year)
+                reasons.update(notes)
                 if order is not None:
                     exemption = RationalAmount.from_decimal(order.amount.text)
             if exemption is None:

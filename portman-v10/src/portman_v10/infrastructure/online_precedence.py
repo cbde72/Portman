@@ -73,6 +73,23 @@ def other_online_payment(connection,item,row):
     return bool(ref and stored and ref!=stored and has_online(connection,row['event_id']))
 
 
+def returning_target(connection,item):
+    """V10-493: Buchung derselben Bankzeile, die nach der Rücknahme ihres Abrufs ohne Beleg stehen geblieben ist (von Hand eingeordnet)."""
+    external_id=dict(item.references).get('online_external_id')
+    if not online(item) or not external_id:
+        return None
+    # Ältere und von Hand angelegte Beiträge enthalten einfachen Text statt JSON.
+    candidate="json_extract(CASE WHEN json_valid(c.value_text) THEN c.value_text END,'$.candidate_id')"
+    found=[row['event_id'] for row in matches(connection,item) if connection.execute(
+        "SELECT 1 FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='rolled_back' "
+        "JOIN documents d ON d.document_id=c.document_id AND d.media_type=? AND d.original_name=? "
+        "WHERE c.event_id=? AND c.field_name='event' AND c.action='create' "
+        f"AND substr({candidate},instr({candidate},':')+1)=? "
+        "AND NOT EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id "
+        "WHERE o.event_id=c.event_id AND r.status='committed') LIMIT 1",(MEDIA,item.document_name,row['event_id'],external_id)).fetchone()]
+    return found[0] if len(found)==1 else None
+
+
 def classify(connection,item,items=()):
     from .duplicate_evidence import NEEDS_DECISION, OWN_BOOKING, covering_opening, mark
     if online(item):

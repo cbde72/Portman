@@ -59,6 +59,38 @@ class ExemptionOrderTests(unittest.TestCase):
         self.assertEqual(self._on(date(2027, 7, 1)), ("300", None))
         self.assertEqual(self._on(date(2028, 1, 1)), ("300", 2027))
 
+    def test_simulator_and_forecast_use_the_same_order(self):
+        def both():
+            state, = tax_states(self.workflow, date(2026, 12, 31), [self.depot])[0].values()
+            service = AnnualForecastTests().service()
+            service.forecast_advance_tax.return_value.lines = service.forecast_advance_tax.return_value.subjects = ()
+            service.get_tax_summary.side_effect = lambda _subject, *args: self.store.get_tax_summary(self.subject, *args)
+            row, = build_annual_forecast(service, date(2026, 12, 31)).tax_subjects
+            self.assertEqual(state.next_exemption, row.exemption)
+            return row
+        enter(self.store, self.subject, 2027, "300", date(2027, 7, 1))
+        self.assertEqual(both().exemption, RationalAmount(300), "ohne Auftrag am Jahresbeginn zählt der spätere")
+        enter(self.store, self.subject, 2026, "800")
+        row = both()
+        self.assertEqual(row.exemption, RationalAmount(800))
+        self.assertTrue(any("ändert sich im Lauf des Jahres" in reason for reason in row.reasons))
+
+    def test_corrected_start_ends_the_former_entry(self):
+        enter(self.store, self.subject, 2026, "800")
+        enter(self.store, self.subject, 2026, "500", date(2026, 2, 1), date(2026, 6, 30))
+        self.assertEqual(self._on(date(2026, 1, 15)), ("800", None))
+        self.assertEqual(self._on(date(2026, 3, 1)), ("500", None))
+        self.assertIsNone(self._on(date(2026, 12, 31)), "der abgelöste Auftrag lebt nicht wieder auf")
+        self.assertIsNone(self._on(date(2027, 1, 1)))
+
+    def test_order_reaching_into_the_next_year_ends_there(self):
+        enter(self.store, self.subject, 2026, "800", end=date(2027, 6, 30))
+        self.assertEqual(self._on(date(2027, 1, 1)), ("800", 2026))
+        self.assertEqual(self._on(date(2027, 6, 30)), ("800", 2026))
+        self.assertIsNone(self._on(date(2027, 7, 1)))
+        state, = tax_states(self.workflow, date(2026, 12, 31), [self.depot])[0].values()
+        self.assertEqual(state.next_exemption, RationalAmount(800))
+
     def test_expired_own_order_is_not_replaced(self):
         enter(self.store, self.subject, 2026, "800")
         enter(self.store, self.subject, 2027, "300", end=date(2027, 6, 30))

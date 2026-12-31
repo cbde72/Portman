@@ -2454,10 +2454,10 @@ class ExemptionOrder:
     carried_from: int | None = None    # V10-488: aus diesem früheren Jahr übernommen
 
     def carried_to(self, tax_year: int) -> "ExemptionOrder | None":
-        """V10-488: Ein unbefristeter Auftrag gilt in späteren Jahren weiter, bis dort ein eigener eingetragen ist."""
-        if self.valid_to is not None or tax_year <= self.tax_year:
+        """V10-488: Ein Auftrag gilt in späteren Jahren weiter, bis dort ein eigener eingetragen ist; V10-493: ein befristeter bis zu seinem Ende."""
+        if tax_year <= self.tax_year or (self.valid_to is not None and self.valid_to < date(tax_year, 1, 1)):
             return None
-        return ExemptionOrder(self.tax_subject_id, tax_year, date(tax_year, 1, 1), None, self.amount, 0, self.tax_year)
+        return ExemptionOrder(self.tax_subject_id, tax_year, date(tax_year, 1, 1), self.valid_to, self.amount, 0, self.tax_year)
 
 
 @dataclass(frozen=True, slots=True)

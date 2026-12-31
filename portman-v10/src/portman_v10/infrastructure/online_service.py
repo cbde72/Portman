@@ -558,8 +558,10 @@ class OnlineServiceMixin:
                 elif item.review_status == "information":
                     selected.add(item.candidate_id)
                 elif item.kind == "CASH_BOOKING" and state.automatic_action == "link":
-                    # Eine bereits identifizierte Buchung soll übersprungen werden.
-                    confirmed_decisions.append(ConflictDecision(item.candidate_id, "ignore", candidate_revision=item.revision))
+                    returning = self.store.returning_online_target(item)
+                    # Eine bereits identifizierte Buchung soll übersprungen werden; V10-493: ohne Beleg stehen gebliebene wird wieder belegt.
+                    confirmed_decisions.append(ConflictDecision(item.candidate_id, "link", target_id=returning, candidate_revision=item.revision)
+                                               if returning else ConflictDecision(item.candidate_id, "ignore", candidate_revision=item.revision))
                     selected.add(item.candidate_id)
                 elif state.automatic_action == "ignore":
                     selected.add(item.candidate_id)  # V10-355: der Kern ignoriert die vorhandene Buchung beim Übernehmen

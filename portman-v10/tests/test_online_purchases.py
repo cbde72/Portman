@@ -752,6 +752,50 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual(self._lots(), [("0.608", None, None, None, None)], "Einstand gehört zur zurückgenommenen Abrechnung")
         self.assertEqual(self.workflow.check_integrity().findings, ())
 
+    def _classified_and_rolled_back(self):
+        """V10-493: Wartender Kauf, von Hand eingeordnet; die Rücknahme des Abrufs lässt nur die Geldbuchung stehen."""
+        self._deliver("inbound", "0.608", date(2026, 6, 3))
+        fetched = self._fetch([cash("kauf", "-120.00", KAUF)])
+        (event_id,), = self._query("SELECT e.event_id FROM events e JOIN positions p USING(event_id) WHERE p.amount_decimal='-120'")
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "expense", revision))
+        self._rollback(fetched.import_id)
+        self.assertEqual(self._notices("Stücke schon eingeliefert"), [])
+        return event_id
+
+    def _delete_delivery(self):
+        delivery, = self.workflow.list_security_deliveries(self.depot.account_id)
+        revision, = self._query("SELECT data_revision FROM app_state")[0]
+        self.workflow.delete_security_delivery(delivery.delivery_id, revision)
+
+    def test_fetching_again_restores_the_waiting_purchase(self, _link):
+        event_id = self._classified_and_rolled_back()
+        again = self._fetch([cash("kauf", "-120.00", KAUF)])
+        self.assertEqual(self._query("SELECT count(*) FROM positions WHERE amount_decimal='-120'"), [(1,)])
+        self.assertEqual(len(self._notices("Stücke schon eingeliefert")), 1)
+        self.assertEqual(self._purchases(), [])
+        self._delete_delivery()
+        self.assertEqual(self._purchases(), [(self.depot.account_id, "0.608", "2026-06-02", "-120")])
+        self.assertEqual(self._query("SELECT event_id FROM events WHERE kind='BUY'"), [(event_id,)])
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+        self._rollback(again.import_id)
+        self.assertEqual(len(self._purchases()), 1, "die Einordnung von Hand hält Vorgang und Stücke wie bisher")
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_fetching_twice_again_books_the_shares_once(self, _link):
+        self._classified_and_rolled_back()
+        for _ in range(2):
+            self._fetch([cash("kauf", "-120.00", KAUF)])
+        self._delete_delivery()
+        self.assertEqual(self._status()[0], Decimal("0.608"))
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
+    def test_another_line_does_not_take_over_the_remaining_booking(self, _link):
+        self._classified_and_rolled_back()
+        job = self._fetch([cash("anderer", "-120.00", KAUF)])
+        self.assertEqual(self._query("SELECT count(*) FROM import_contributions WHERE import_id=?", job.import_id), [(0,)])
+        self.assertEqual(self._notices("Stücke schon eingeliefert"), [])
+
     def test_settlement_after_a_partial_delivery_still_completes_the_cost(self, _link):
         self._fetch(quantities={ISIN: ("BASF SE", "0")}, day="2026-05-29")
         fetched = self._fetch([cash("kauf", "-120.00", KAUF)])

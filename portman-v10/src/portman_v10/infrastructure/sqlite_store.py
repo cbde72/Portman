@@ -26,6 +26,7 @@ from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX as MANU
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.pending_purchases import pending_purchases, recent, with_pending_cost, without_pending
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
+from portman_v10.infrastructure.tax_notice_depot import assign_linked_tax_account, customer_depots, settle_customer_items
 from portman_v10.domain.values import ExactValue, canonical_decimal, compare_decimal_text, sum_decimal_text
 from portman_v10.infrastructure.sqlite_decimal import register_decimal_collation, register_rational_collation
 from portman_v10.application.contracts import (
@@ -182,6 +183,7 @@ def _is_printed_settlement(item, component) -> bool:
                  or _is_zero_total_trade(item)))
 
 
+_SALE_TAX_HANDLERS = frozenset({"einloesung_steuer", "verkauf_investmentfonds_steuer"})
 _INCOME_DOCUMENT_KEYS = frozenset({
     ("user.comdirect-ertraege", "dividendengutschrift", "DIVIDEND"),
     ("user.comdirect-ertraege", "ertragsgutschrift", "DIVIDEND"),
@@ -2241,8 +2243,9 @@ class SQLiteStore:
                     self._link_complement(connection, item, event_id, command.import_id, now, automatic_notice)
                     linked.append(event_id)
 
-            self._persist_tax_consumption(connection, tuple(preview_items.values()), command.import_id)
-            self._persist_tax_year_states(connection, tuple(preview_items.values()), command.import_id, now)
+            settled_items = settle_customer_items(connection, tuple(preview_items.values()))
+            self._persist_tax_consumption(connection, settled_items, command.import_id)
+            self._persist_tax_year_states(connection, settled_items, command.import_id, now)
             from portman_v10.infrastructure.statement_crypto import book_statement_purchases
             _security_counts, security_touched = book_statement_purchases(
                 self, connection, command.import_id, tuple(value[0] for value in candidates), now, securities=True)
@@ -2296,7 +2299,7 @@ class SQLiteStore:
             record_document_actions(connection, command.import_id, preview.items)
             # Parserauftrag 4.55: Verlustverrechnung bzw. Jahresstand laut Bank atomar mit der Übernahme speichern.
             from portman_v10.infrastructure.loss_offsets import record_loss_offsets
-            record_loss_offsets(connection, command.import_id, preview.items)
+            record_loss_offsets(connection, command.import_id, settle_customer_items(connection, preview.items))
             from portman_v10.infrastructure.loss_pot_activity import record_itemized_tax_bases
             _, tax_events = record_itemized_tax_bases(connection, command.import_id, preview.items, now)
             for event_id in sorted(tax_events):
@@ -2987,6 +2990,7 @@ class SQLiteStore:
         with self.transaction() as connection:
             touched, tax_changes = set(), 0
             booked_assets = set()
+            items = settle_customer_items(connection, items)  # V10-493
             for item in items:
                 if tax_detail_kinds is None:
                     item = _infer_preview_exemption_zero(item)
@@ -3004,12 +3008,14 @@ class SQLiteStore:
                                                    (item.document_id,)).fetchone()):
                     self._record_instrument_tax_notice(connection, item, import_id, now)
                     bump("Vorabpauschalen als Steuerinformation angelegt")
+                    tax_changes += 1  # V10-493
                 tax_only_kind = self._tax_only_notice_kind(item) if tax_detail_kinds is None else None
                 if (tax_only_kind is not None
                         and not connection.execute("SELECT 1 FROM instrument_tax_notices WHERE document_id=?",
                                                    (item.document_id,)).fetchone()):
                     self._record_instrument_tax_notice(connection, item, import_id, now, tax_only_kind)
                     bump("Steuermitteilungen ohne Ertragsbuchung als Steuerinformation angelegt")
+                    tax_changes += 1  # V10-493
                 details = [component for component in item.components if component.category == "tax_detail"
                            and (tax_detail_kinds is None or component.kind in tax_detail_kinds)]
                 if details:
@@ -3536,6 +3542,11 @@ class SQLiteStore:
             self._validate_import_candidate_targets(connection, item)
         except ApplicationError:
             return None, None
+        from portman_v10.infrastructure.online_precedence import returning_target
+        target = returning_target(connection, item)
+        if target and self._can_link_finanzreport_evidence(connection, item, target, connection.execute(
+                "SELECT kind FROM events WHERE event_id=?", (target,)).fetchone()[0]):
+            return "link", target
         target = self._auto_finanzreport_link_target(connection, item)
         if target:
             return "link", target
@@ -5382,14 +5393,7 @@ class SQLiteStore:
     @staticmethod
     def _customer_has_several_depots(connection, references) -> bool:
         """V10-492: Kennung ist nur die Kundennummer und mehrere Depots beginnen mit ihr – dann ist das Depot nicht belegt."""
-        number = "".join((references.get("depot_number") or "").split())
-        if references.get("depot_number_source") != "customer_number" or not number:
-            return False
-        bank = references.get("depot_bank")
-        return len({row[0] for row in connection.execute(
-            "SELECT i.account_id FROM account_identifiers i JOIN accounts a ON a.account_id=i.account_id "
-            "WHERE a.kind='position' AND lower(i.identifier_type)='depot_number' AND substr(replace(i.value,' ',''),1,?)=? "
-            "AND (? IS NULL OR i.context IS NULL OR lower(i.context)=lower(?))", (len(number), number, bank, bank))}) > 1
+        return len(customer_depots(connection, references)) > 1
 
     @staticmethod
     def _document_depot_ids(connection, references) -> set[str]:
@@ -5468,12 +5472,15 @@ class SQLiteStore:
         cash_movements = tuple(movement for movement in item.movements
                                if movement.movement_type == "cash" and movement.account_id)
         cash_account_days = None
+        unproven = customer_depots(connection, dict(item.references))  # V10-493: Kundennummer belegt keines von mehreren Depots
+        unproven = unproven if len(unproven) > 1 else frozenset()
         if all(movement.date is not None for movement in cash_movements):
             cash_account_days = [(movement.account_id, movement.date) for movement in cash_movements]
             cash_account_days.extend(
                 (component.tax_account_id, component.tax_as_of)
                 for component in item.components
                 if component.category == "tax_detail" and component.tax_account_id and component.tax_as_of is not None
+                and component.tax_account_id not in unproven
             )
         depot_id = SQLiteStore._attribution_depot(connection, instrument_id, quantity_depots, item.account_ids, cash_account_days)
         connection.execute(
@@ -5866,6 +5873,7 @@ class SQLiteStore:
                 try:
                     connection.execute("SAVEPOINT auto_assign_tax")
                     self._link_complement(connection, linked_item, targets[0], row["import_id"], now)
+                    assign_linked_tax_account(self, connection, item, row["import_id"], now)
                     connection.execute("RELEASE auto_assign_tax")
                 except ApplicationError:
                     connection.execute("ROLLBACK TO auto_assign_tax")
@@ -6350,6 +6358,7 @@ class SQLiteStore:
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Steuerdetails passen nicht zu dieser Ertragsbuchung")
                 linked_item = replace(item, kind=target["kind"], review_status="complete_candidate", missing_fields=())
                 self._link_complement(connection, linked_item, command.event_id, row["import_id"], now)
+                assign_linked_tax_account(self, connection, item, row["import_id"], now)
             else:
                 # Nahe Reportbuchung (Buchungstag weicht ab): Die Geldbewegung der Reportbuchung gilt; der Beleg
                 # ergänzt Stück und Details. Dazu übernimmt seine Geldbewegung den Buchungstag der Reportbuchung,
@@ -6569,6 +6578,12 @@ class SQLiteStore:
                                (event_id, import_id))
         self._refresh_event_completeness(connection, event_id)
         connection.execute("UPDATE events SET revision=revision+1 WHERE event_id=?", (event_id,))
+
+    def returning_online_target(self, item) -> str | None:
+        """V10-493: Ziel einer erneut abgerufenen Zeile, deren Buchung ohne Beleg stehen geblieben ist."""
+        from portman_v10.infrastructure.online_precedence import returning_target
+        with self._review_reader() as connection:
+            return returning_target(connection, item)
 
     def _sync_online_purchases(self, connection, revision, now):
         from portman_v10.infrastructure.online_purchases import book_online_purchases
@@ -7759,20 +7774,14 @@ class SQLiteStore:
     def _zero_order_checks(connection, tax_subject_id, tax_year, notices, advance):
         """Baader B5 (11.12.2026): Gilt ganzjährig ein Freistellungsauftrag über 0 €, darf kein Beleg einen Verbrauch > 0
         ausweisen. Ein solcher Beleg ist ein Prüfhinweis (Auftrag oder Beleg prüfen), keine Korrektur."""
-        from portman_v10.application.contracts import ExemptionOrder, TaxCheck
+        from portman_v10.application.contracts import TaxCheck
         from portman_v10.application.exemption_orders import order_on
         from portman_v10.application.tax_analysis import zero_order_covers_year
 
-        row = connection.execute(
-            "SELECT valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? "
-            "ORDER BY revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
-        order = (order_on(SQLiteStore._exemption_orders(connection, tax_subject_id), date(tax_year, 12, 31)) if row is None else
-                 ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(row["valid_from"]),
-                                date.fromisoformat(row["valid_to"]) if row["valid_to"] else None, ExactValue(row["amount_decimal"]),
-                                row["revision"]))
-        if order is None:
-            return []
-        if not zero_order_covers_year(order, tax_year, min(date(tax_year, 12, 31), date.today())):
+        # V10-493: dieselbe Regel wie überall; auch ein Auftrag, den eine spätere Eingabe ablöst, wird richtig erkannt.
+        day = max(date(tax_year, 1, 1), min(date(tax_year, 12, 31), date.today()))
+        order = order_on(SQLiteStore._exemption_orders(connection, tax_subject_id), day)
+        if order is None or not zero_order_covers_year(order, tax_year, day):
             return []
 
         def used(components):
@@ -7854,8 +7863,15 @@ class SQLiteStore:
         instruments = tuple(dict.fromkeys(item.instrument_ids))
         accounts = {component.tax_account_id for component in details}
         dates = {component.tax_as_of for component in details}
-        if SQLiteStore._customer_has_several_depots(connection, dict(item.references)):
-            accounts = {None}  # V10-492: nur der eindeutige, exakte Betrag entscheidet
+        customer = customer_depots(connection, dict(item.references))
+        if len(customer) > 1:
+            if len(dates) != 1 or None in dates or len(instruments) != 1 or not instruments[0] or not details:
+                return ()
+            if item.handler_id in _SALE_TAX_HANDLERS:
+                found = SQLiteStore._sale_tax_notice_targets(connection, item, instruments[0], customer, SQLiteStore._notice_net(details))
+                return found if len(found) == 1 else ()
+            # V10-492: nur der eindeutige, exakte Betrag entscheidet
+            return SQLiteStore._tax_notice_targets_without_depot(connection, item, details, instruments[0], next(iter(dates)), customer)
         if (details and len(instruments) == 1 and instruments[0] and accounts == {None} and len(dates) == 1 and None not in dates
                 and not SQLiteStore._document_depot_ids(connection, dict(item.references))):
             # Nutzerentscheidung 14. November 2026: Beleg ohne Depotnummer nur bei eindeutigem, exaktem Treffer zuordnen.
@@ -7887,35 +7903,9 @@ class SQLiteStore:
         depot_marks = ",".join("?" for _ in depot_ids) or "NULL"
         # Nutzerbefund 13.11.: Ohne Ertrags-/Einlösungsbeleg bleibt die Reportzeile eine Geldbuchung. Sie ist Ziel, wenn ihr
         # Betrag exakt dem Nettobetrag laut Mitteilung entspricht (Ertrag brutto − abgeführte Steuern).
-        detail_values = {component.kind: component.amount.text for component in details if component.amount is not None}
-        net_text = (sum_decimal_text([detail_values["gross_income"], "-" + detail_values["actually_withheld_tax"].lstrip("-")])
-                    if "gross_income" in detail_values and "actually_withheld_tax" in detail_values else None)
-
-        def net_credit_matches(event_id):
-            if net_text is None or compare_decimal_text(net_text, "0") <= 0:
-                return False
-            cash = connection.execute("SELECT amount_decimal FROM positions WHERE event_id=? AND instrument_id IS NULL "
-                                      "AND amount_decimal IS NOT NULL", (event_id,)).fetchall()
-            return len(cash) == 1 and compare_decimal_text(cash[0][0], net_text) == 0
-
-        if item.handler_id in {"einloesung_steuer", "verkauf_investmentfonds_steuer"}:
-            # V10-151: Mitteilung zur Einlösung bzw. zum (echten) Verkauf → Einlösungs-/Verkaufsbuchung desselben Wertpapiers
-            # und Depots, deren Wertstellung der Valuta der Mitteilung entspricht oder bis zehn Tage danach gebucht ist.
-            value_day = next((value.value for value in item.dates
-                              if value.meaning in {"value_date", "tax_value_date"} and value.value), None)
-            if value_day is None:
-                return ()
-            rows = connection.execute(
-                "SELECT DISTINCT e.event_id,e.booking_date,e.original_text,e.kind FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
-                "WHERE a.instrument_id=? AND e.kind IN ('REDEMPTION','SELL','CASH_BOOKING') AND e.booking_date BETWEEN ? AND ? "
-                f"AND (a.depot_account_id IN ({depot_marks}) OR a.depot_account_id IS NULL) ORDER BY e.booking_date,e.event_id",
-                (instruments[0], value_day.isoformat(), (value_day + timedelta(days=90)).isoformat(), *sorted(depot_ids)),
-            ).fetchall()
-            # Report-Geldbuchung ohne Einlösungs-/Verkaufsbeleg nur mit exaktem Nettobetrag (Nutzerbefund 13.11., 0E5417).
-            return tuple(row["event_id"] for row in rows
-                         if (_report_value_date(row["original_text"]) == value_day
-                             or (date.fromisoformat(row["booking_date"]) - value_day).days <= 10)
-                         and (row["kind"] != "CASH_BOOKING" or net_credit_matches(row["event_id"])))
+        net_text = SQLiteStore._notice_net(details)
+        if item.handler_id in _SALE_TAX_HANDLERS:
+            return SQLiteStore._sale_tax_notice_targets(connection, item, instruments[0], depot_ids, net_text)
         rows = connection.execute(
             "SELECT DISTINCT e.event_id,e.booking_date,e.value_date,e.kind FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
             "WHERE a.instrument_id=? AND e.kind IN ('DIVIDEND','INTEREST','DISTRIBUTION','INCOME','CASH_BOOKING') AND e.booking_date BETWEEN ? AND ? "
@@ -7927,9 +7917,46 @@ class SQLiteStore:
             "ORDER BY e.booking_date,e.event_id",
             (instruments[0], tax_date, latest, *sorted(depot_ids), account["kind"], tax_account_id, *sorted(document_depots)),
         ).fetchall()
-        rows = [row for row in rows if row["kind"] != "CASH_BOOKING" or net_credit_matches(row["event_id"])]
+        rows = [row for row in rows if row["kind"] != "CASH_BOOKING" or SQLiteStore._net_credit_matches(connection, row["event_id"], net_text)]
         same_day = tuple(row["event_id"] for row in rows if (row["value_date"] or row["booking_date"]) == tax_date)
         return same_day or tuple(row["event_id"] for row in rows)
+
+    @staticmethod
+    def _notice_net(details) -> str | None:
+        """Nettobetrag laut Mitteilung: Ertrag brutto − abgeführte Steuern; ohne beide Angaben unbekannt."""
+        values = {component.kind: component.amount.text for component in details if component.amount is not None}
+        if "gross_income" not in values or "actually_withheld_tax" not in values:
+            return None
+        return sum_decimal_text([values["gross_income"], "-" + values["actually_withheld_tax"].lstrip("-")])
+
+    @staticmethod
+    def _net_credit_matches(connection, event_id, net_text) -> bool:
+        if net_text is None or compare_decimal_text(net_text, "0") <= 0:
+            return False
+        cash = connection.execute("SELECT amount_decimal FROM positions WHERE event_id=? AND instrument_id IS NULL "
+                                  "AND amount_decimal IS NOT NULL", (event_id,)).fetchall()
+        return len(cash) == 1 and compare_decimal_text(cash[0][0], net_text) == 0
+
+    @staticmethod
+    def _sale_tax_notice_targets(connection, item, instrument_id, depot_ids, net_text) -> tuple[str, ...]:
+        """V10-151: Mitteilung zur Einlösung bzw. zum (echten) Verkauf → Einlösungs-/Verkaufsbuchung desselben Wertpapiers
+        und Depots, deren Wertstellung der Valuta der Mitteilung entspricht oder bis zehn Tage danach gebucht ist."""
+        value_day = next((value.value for value in item.dates
+                          if value.meaning in {"value_date", "tax_value_date"} and value.value), None)
+        if value_day is None:
+            return ()
+        depot_marks = ",".join("?" for _ in depot_ids) or "NULL"
+        rows = connection.execute(
+            "SELECT DISTINCT e.event_id,e.booking_date,e.original_text,e.kind FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
+            "WHERE a.instrument_id=? AND e.kind IN ('REDEMPTION','SELL','CASH_BOOKING') AND e.booking_date BETWEEN ? AND ? "
+            f"AND (a.depot_account_id IN ({depot_marks}) OR a.depot_account_id IS NULL) ORDER BY e.booking_date,e.event_id",
+            (instrument_id, value_day.isoformat(), (value_day + timedelta(days=90)).isoformat(), *sorted(depot_ids)),
+        ).fetchall()
+        # Report-Geldbuchung ohne Einlösungs-/Verkaufsbeleg nur mit exaktem Nettobetrag (Nutzerbefund 13.11., 0E5417).
+        return tuple(row["event_id"] for row in rows
+                     if (_report_value_date(row["original_text"]) == value_day
+                         or (date.fromisoformat(row["booking_date"]) - value_day).days <= 10)
+                     and (row["kind"] != "CASH_BOOKING" or SQLiteStore._net_credit_matches(connection, row["event_id"], net_text)))
 
     @staticmethod
     def _tax_notice_credit_without_tax(item, details) -> str | None:
@@ -7944,18 +7971,23 @@ class SQLiteStore:
         return credit if credit is not None and compare_decimal_text(credit, "0") > 0 else None
 
     @staticmethod
-    def _tax_notice_targets_without_depot(connection, item, details, instrument_id, tax_day) -> tuple[str, ...]:
+    def _tax_notice_targets_without_depot(connection, item, details, instrument_id, tax_day, customer=frozenset()) -> tuple[str, ...]:
         """Steuermitteilung ohne Depotnummer (Nutzerentscheidung 14. November 2026): genau eine Ertragsbuchung desselben
         Wertpapiers am Zuflusstag oder bis zehn Tage danach, deren einzige Geldposition exakt der Gutschrift entspricht
-        (Steuer belegt 0). Mehrere oder keine Treffer: nichts zuordnen."""
-        credit = SQLiteStore._tax_notice_credit_without_tax(item, details)
+        (Steuer belegt 0). Mehrere oder keine Treffer: nichts zuordnen.
+
+        V10-493: Nennt die Mitteilung nur die Kundennummer mehrerer Depots (``customer``), zählen deren Buchungen, und bei
+        einbehaltener Steuer gilt der Nettobetrag."""
+        credit = SQLiteStore._tax_notice_credit_without_tax(item, details) or (SQLiteStore._notice_net(details) if customer else None)
         if credit is None:
             return ()
         rows = connection.execute(
             "SELECT DISTINCT e.event_id FROM event_instrument_attributions a JOIN events e ON e.event_id=a.event_id "
             "WHERE a.instrument_id=? AND e.kind IN ('DIVIDEND','INTEREST','DISTRIBUTION','INCOME','CASH_BOOKING') "
-            "AND e.booking_date BETWEEN ? AND ? ORDER BY e.event_id",
-            (instrument_id, tax_day.isoformat(), (tax_day + timedelta(days=10)).isoformat()),
+            "AND e.booking_date BETWEEN ? AND ? "
+            f"AND ({int(not customer)} OR a.depot_account_id IS NULL OR a.depot_account_id IN ({','.join('?' for _ in customer) or 'NULL'})) "
+            "ORDER BY e.event_id",
+            (instrument_id, tax_day.isoformat(), (tax_day + timedelta(days=10)).isoformat(), *sorted(customer)),
         ).fetchall()
         matches = []
         for row in rows:
