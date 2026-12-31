@@ -4,6 +4,7 @@ Gewichtung je Dimension, Performance Map und die Dashboard-Werte aus Monatsrechn
 fehlende Werte bleiben None (nie 0). Namen und Beschriftungen ergänzt die Oberfläche."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 from portman_v10.application.capital_overview import capital_overview
@@ -63,6 +64,12 @@ def portfolio_weighting(holdings: DepotHoldings, asset_types: dict[str, str | No
     classes = {asset_types.get(item.instrument_id) or UNKNOWN_CLASS for item in items}
     return PortfolioWeighting(holdings.as_of, currency, holdings.data_revision, tuple(dimensions), len(classes),
                               tuple(sorted(account_ids)))
+
+
+def with_slots(dimension: WeightDimension, slots: int) -> WeightDimension:
+    """Dieselbe Gewichtung mit anderer Zahl einzeln gezeigter Gruppen; „Sonstige“ umfasst den Rest (V10-490)."""
+    rest = dimension.groups[slots:]
+    return replace(dimension, other_ratio=sum((group.ratio for group in rest), ZERO) if rest else None, other_count=len(rest))
 
 
 def performance_map(holdings: DepotHoldings, asset_types: dict[str, str | None], currency: str = "EUR") -> PerformanceMap:

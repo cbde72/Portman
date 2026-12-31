@@ -3,17 +3,35 @@ import re
 import time
 import unittest
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from portman_v10.application.contracts import CapitalMonth, PerformanceBridgeCategory, PerformanceBridgePosition, PeriodReturn, PortfolioReturns
+from portman_v10.application.contracts import CapitalMonth, InstrumentInput, PerformanceBridgeCategory, PerformanceBridgePosition, PeriodReturn, PortfolioReturns
 from portman_v10.application.profit_summary import profit_summary
 from portman_v10.domain.rational import RationalAmount as R
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
-from test_web_neu_analyse import NeuAnalysePageTests
+from test_web_neu_analyse import NeuAnalysePageTests, holding
 
 
 class NeuDashboardReturnTileTests(NeuAnalysePageTests):
+    def test_ring_shows_fifteen_largest_positions(self):
+        """V10-490: 15 Positionen einzeln, der Rest als „Sonstige“."""
+        extra = [self.store.save_instrument(InstrumentInput(f"Fonds {index}", "ETF", isin=f"DE00000000{index:02d}"), None)
+                 for index in range(11, 18)]
+        self.items += tuple(holding(self.depot.account_id, item.instrument_id, str(index * 100)) for index, item in enumerate(extra, 11))
+        html = self._get("/neu/?date=2026-03-31")
+        ring = html[html.index('<svg class="donut"'):]
+        ring = ring[:ring.index("</svg>")]
+        self.assertEqual(ring.count('<path d="'), 16)
+        self.assertIn('class="slot-15"', ring)
+        self.assertNotIn('class="slot-16"', ring)
+        self.assertIn('data-name="Fonds 3"', ring)
+        self.assertIn('data-name="Sonstige (2)"', ring)  # 200 + 100 von 15.300 €
+        self.assertIn("1,96 %", ring)
+        amounts = [Decimal(value.replace(".", "").replace(",", ".")) for value in re.findall(r'data-betrag="([0-9.,]+) ', ring)]
+        self.assertEqual((amounts[-1], sum(amounts)), (Decimal("300"), Decimal("15300")))
+
     def test_profile_allocation_card_shows_cash_and_securities_shares(self):
         from portman_v10.application.institution_totals import CurrencyTotal, WealthByInstitution
         from portman_v10.domain.values import ExactValue

@@ -116,9 +116,9 @@ class NeuAnalysePageTests(unittest.TestCase):
         ring = ring[:ring.index("</svg>")]
         amounts = re.findall(r'data-betrag="([0-9.,]+) EUR|data-betrag="([0-9.,]+) €', ring)
         values = [Decimal((a or b).replace(".", "").replace(",", ".")) for a, b in amounts]
-        self.assertEqual(len(values), 9)
+        self.assertEqual(len(values), 10)  # V10-490: bis 15 Positionen einzeln, hier kein „Sonstige“
         self.assertEqual(values[0], Decimal("1000"))
-        self.assertEqual(values[-1], Decimal("300"))  # „Sonstige (2)“: 200 + 100
+        self.assertEqual(values[-1], Decimal("100"))
         self.assertEqual(sum(values), Decimal("5500"))
 
     def _ring_amounts(self, html, section):

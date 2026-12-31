@@ -83,6 +83,7 @@ def percent_view(ratio) -> dict | None:
 # Portfolioanalyse (8. Dezember 2026): Ringdiagramm mit höchstens 8 Farben in fester Reihenfolge, der Rest als
 # „Sonstige“ (grau). Nur Geometrie der Anzeige; die Anteile sind exakte Kernwerte.
 DONUT_SLOTS = 8
+DASHBOARD_DONUT_SLOTS = 15  # V10-490: Ring im Dashboard
 
 
 def donut_segments(ratios, *, size: int = 240, width: int = 46) -> tuple[dict, ...]:
