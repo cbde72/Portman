@@ -55,6 +55,14 @@ class WebInstrumentLogoTests(unittest.TestCase):
         for value in (None, "", "A2H57N", "US037833100", "US03783310/5", "../../etc/passwd"):
             self.assertIsNone(normalize_isin(value), value)
 
+    def test_bitcoin_uses_bundled_logo_without_request(self):
+        """V10-489: Elbstream kennt Bitcoin nicht; das Logo liegt bei."""
+        response = self._logo("XC000A2YY6Q6")
+        self.addCleanup(response.close)
+        self.assertEqual((response.status_code, response.mimetype), (200, "image/svg+xml"))
+        self.assertIn(b"<svg", response.data)
+        self.assertEqual(self.remote.calls, [])
+
     def test_list_points_to_local_logo_route_with_attribution(self):
         self.store.save_instrument(InstrumentInput("Apple", "stock", isin=APPLE), None)
         self.store.save_instrument(InstrumentInput("Nur WKN", "stock", wkn="A2H57N"), None)

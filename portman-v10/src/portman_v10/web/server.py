@@ -51,7 +51,8 @@ from portman_v10.web.instruments import (
     INSTRUMENT_TYPE_LABELS, InstrumentForm, InstrumentFormError, form_from_instrument, instrument_input_from_form, safe_return_path,
 )
 from portman_v10.web.bank_codes import BANK_CODE_FILE, BankCodeDirectory, compact_iban, german_bank_code, iban_checksum_valid, import_bank_name
-from portman_v10.web.logos import BankLogoCache, LogoCache, bank_logo_key, logos_enabled, normalize_isin
+from portman_v10.application.portfolio_analysis import with_slots
+from portman_v10.web.logos import BankLogoCache, LogoCache, bank_logo_key, builtin_logo, logos_enabled, normalize_isin
 from portman_v10.web.openings import OpeningFormError as FilterInputError
 from portman_v10.web.transactions import (
     COMPLETENESS_LABELS, COMPLETENESS_TONES, KIND_LABELS, filter_from_args, search_from_filter, short_description,
@@ -1504,7 +1505,7 @@ def create_app(
         """Logo aus dem lokalen Zwischenspeicher; nur beim ersten Abruf bzw. nach Ablauf fragt der Server Elbstream."""
         if normalize_isin(isin) != isin:
             abort(404)
-        return logo_response(logos.get(isin))
+        return logo_response((builtin_logo(isin) if logos.enabled else None) or logos.get(isin))
 
     @app.get("/banks/logos/<key>")
     def bank_logo(key: str):
@@ -7246,8 +7247,9 @@ def create_app(
             error = error or failure.message
         if weighting is not None:
             data_revision = weighting.data_revision
-            assets = weighting.dimensions[0]
-            shown = assets.groups[:neu_view.DONUT_SLOTS]
+            # V10-490: 15 statt 8 Positionen; abgelegt bleibt die vorberechnete Gewichtung mit 8.
+            assets = with_slots(weighting.dimensions[0], neu_view.DASHBOARD_DONUT_SLOTS)
+            shown = assets.groups[:neu_view.DASHBOARD_DONUT_SLOTS]
             ratios = [entry.ratio for entry in shown] + ([assets.other_ratio] if assets.other_ratio is not None else [])
             segments = []
             for index, geometry in enumerate(neu_view.donut_segments(ratios)):

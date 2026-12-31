@@ -31,6 +31,15 @@ _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 OFF_VALUES = {"0", "false", "nein", "aus", "off"}
 
 
+# V10-489: mitgelieferte Logos für ISINs, die Elbstream nicht kennt (Dateien unter static/logos).
+BUILTIN_LOGOS = {"XC000A2YY6Q6": "bitcoin.svg"}
+
+
+def builtin_logo(isin: str) -> tuple[Path, str] | None:
+    name = BUILTIN_LOGOS.get(isin)
+    return (Path(__file__).parent / "static" / "logos" / name, "image/svg+xml") if name else None
+
+
 def logos_enabled(environ=os.environ) -> bool:
     """V10-39: PORTMAN_V10_LOGOS=0 (bzw. false/nein/aus/off) schaltet den Elbstream-Abruf ab; Standard ist an."""
     return environ.get("PORTMAN_V10_LOGOS", "1").strip().lower() not in OFF_VALUES
