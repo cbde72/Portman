@@ -840,6 +840,8 @@ def test_tax_notice_without_depot_number_uses_the_customer_number_0_71_1():
     depot, = result.depots
     assert depot.depot_number.value == "1234567"
     assert result.events[0].tax_events[0].depot_id == depot.depot_id
+    assert result.attributes["depot_number_source"] == "CUSTOMER_NUMBER"  # 0.71.2: gilt für alle Depots des Kunden
+    assert "depot_number_source" not in parse(FSA_CHANGE).attributes
     assert not parse(FSA_CHANGE).depots
     assert not parse(FSA_CHANGE.replace("comdirect\n", "comdirect\n" + head.replace("200 411 33", "Telefon"), 1)).depots
 

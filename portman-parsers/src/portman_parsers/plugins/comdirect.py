@@ -840,11 +840,12 @@ class ComdirectPlugin:
   if d.handler_id in {"vorabpauschale","investment_ausschuettung","dividende_steuer_inland","verkauf_investmentfonds_steuer","einloesung_steuer","freistellungsauftrag_aenderung","geschaeftsvorgang_steuer","steuerkorrektur"}:
    # 4.58: „Steuerliche Behandlung: Geschäftsvorgang Nr. … vom …“ – Steuermitteilung zu einer Neuabrechnung (z. B. nach
    # Storno einer Dividende); Aufbau wie die übrigen Mitteilungen, Bezug über Wertpapier, Valuta und Referenz-Nr.
+   by_customer=False
    if depot_id is None:
     customer=TAX_CUSTOMER.search(text)
     if customer:
      # Wie im Finanzreport: Ohne eigene Depotnummer ist die Kundennummer die Depotkennung.
-     number=customer.group(1); de=ev("depot_number",number,offset=customer.start(1)); depot_id=stable_id("depot","comdirect",number)
+     by_customer=True; number=customer.group(1); de=ev("depot_number",number,offset=customer.start(1)); depot_id=stable_id("depot","comdirect",number)
      depots=(Depot(depot_id,bank_name=fv("comdirect",de),depot_number=fv(number,de),base_currency=fv("EUR",de),depot_type=FieldValue.manual(DepotType.WERTPAPIER)),)
    event_id=stable_id("event",doc.document_id,d.handler_id,isin); comps=tuple(TaxComponent(k,dec(m.group(1)),"EUR") for k,p in TAX for m in [re.search(p,text,re.I)] if m)
    # 4.22: Steuermitteilung zum (fiktiven) Fondsverkauf. Sie bewegt weder Geld noch Stücke; der Verkauf selbst
@@ -959,7 +960,9 @@ class ComdirectPlugin:
     depot_number=next((_value_of(x.depot_number) for x in depots if x.depot_id==depot_id),None) if depot_id else None
     loss_offsets=(LossOffsetStatement(stable_id("loss-offset","comdirect",tax.tax_event_id),doc.document_id,"comdirect",LossOffsetSource.TAX_NOTICE_STATE,
                                       s.tax_year,state_day,depot_number=depot_number or MissingValue.UNKNOWN,pots=pots,taxes=taxes,evidence_ids=s.evidence_ids),)
-   return self.result(doc,d,evidence,events,depots,issues=tuple(identity_issues),tax_calculations=calculations,tax_carryforwards=carryforwards,loss_offsets=loss_offsets)
+   result=self.result(doc,d,evidence,events,depots,issues=tuple(identity_issues),tax_calculations=calculations,tax_carryforwards=carryforwards,loss_offsets=loss_offsets)
+   # 0.71.2: Die Kundennummer gilt für alle Depots des Kunden; die Herkunft bleibt deshalb erkennbar.
+   return replace(result,attributes={**result.attributes,"depot_number_source":"CUSTOMER_NUMBER"}) if by_customer else result
   return self.transaction(doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name,column_wkn,column_isin,identity)
  def transaction(self,doc,d,evidence,ev,fv,depots,depot_id,isin,eid,security_name=None,column_wkn=None,column_isin=None,identity=None):
   text=doc.text; h=d.handler_id; kind="BUY" if h=="wertpapierkauf" else "SELL" if h=="wertpapierverkauf" else "REDEMPTION" if h=="einloesung" else "DIVIDEND"
