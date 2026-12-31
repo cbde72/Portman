@@ -119,44 +119,65 @@ def _release_cancelled(connection, cancelled, revision):
 _NOTICE = "Mögliches Storno: "
 
 
-def _doubtful(connection, cancelled):
-    """V10-481: Käufe, deren Stücke ein Beleg trägt, obwohl eine gleich hohe Gutschrift vorliegt: Vorgang → (Tag, Import).
+def _doubtful(store, connection, cancelled):
+    """V10-481: Käufe, deren Stücke trotz einer gleich hohen Gutschrift gebucht sind: Vorgang → (Tag, Import, Tag der Einlieferung).
 
-    V10-483: Sind dieselben Stücke danach als Auslieferung erfasst, ist das Storno erledigt; je Auslieferung ein Kauf."""
+    Die Stücke trägt ein Beleg oder (V10-492) eine Einlieferung von Hand, die für den wartenden Kauf steht; im ersten Fall ist
+    der letzte Wert None. V10-483: Sind dieselben Stücke als Auslieferung erfasst, ist das Storno erledigt; je Auslieferung ein
+    Kauf. V10-492: Das gilt nur nahe der Gutschrift, eine spätere Auslieferung ist ein anderer Vorgang."""
     result, used = {}, set()
-    for cash_id, origin in cancelled.items():
+    delivered = {}
+    open_purchases = _open_purchases(store, connection, {}) if cancelled else ()
+    waiting = [value for value in open_purchases if value[0]["position_id"] in cancelled]
+    if waiting:
+        taken = {found[2] for found in _covered(
+            connection, [value for value in open_purchases if value[0]["position_id"] not in cancelled]).values()}
+        covered = _covered(connection, waiting, taken)
+        for row, _kind, quantity, instrument, account in waiting:
+            if covered.get(row["position_id"], (None, False))[1]:
+                delivered[row["position_id"]] = ({"event_id": row["event_id"], "account_id": account, "instrument_id": instrument,
+                                                  "quantity_decimal": quantity, "effective_date": row["effective_date"]},
+                                                 covered[row["position_id"]][0])
+    for cash_id, (credited, origin) in cancelled.items():
         row = connection.execute("SELECT e.event_id,q.account_id,q.instrument_id,q.quantity_decimal,q.effective_date FROM positions p "
                                  "JOIN events e ON e.event_id=p.event_id AND e.kind='BUY' "
                                  "JOIN positions q ON q.event_id=e.event_id AND q.instrument_id IS NOT NULL WHERE p.position_id=? LIMIT 1",
                                  (cash_id,)).fetchone()
+        by_hand = None
+        if row is None and cash_id in delivered:
+            row, by_hand = delivered[cash_id]
         if row is None:
             continue
+        first = min(date.fromisoformat(row["effective_date"]), by_hand or credited, credited)
         removed = next((value[0] for value in connection.execute(
             "SELECT p.position_id FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='DELIVERY_OUTBOUND' "
             "WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND p.effective_date>=? "
-            "ORDER BY p.effective_date,p.position_id",
-            (row["account_id"], row["instrument_id"], "-" + row["quantity_decimal"], row["effective_date"])) if value[0] not in used), None)
+            "AND julianday(p.effective_date)-julianday(?)<=? "
+            "ORDER BY abs(julianday(p.effective_date)-julianday(?)),p.effective_date,p.position_id",
+            (row["account_id"], row["instrument_id"], "-" + row["quantity_decimal"], first.isoformat(), credited.isoformat(),
+             _DUPLICATE_DAYS, credited.isoformat())) if value[0] not in used), None)
         if removed is None:
-            result[row["event_id"]] = origin
+            result[row["event_id"]] = (credited, origin, by_hand)
         else:
             used.add(removed)
     return result
 
 
-def doubtful_purchases(connection):
-    return _doubtful(connection, _cancelled(connection))
+def doubtful_purchases(store, connection):
+    return _doubtful(store, connection, _cancelled(connection))
 
 
 _WAITING = "Stücke schon eingeliefert: "
 
 
-def _note_open_questions(connection, cancelled, waiting):
+def _note_open_questions(store, connection, cancelled, waiting):
     """Hinweis am Vorgang statt stiller Korrektur; er entfällt, sobald die Frage geklärt ist.
 
     V10-483: Auch ein Kauf, der wegen einer Einlieferung von Hand nur als Geldbuchung geführt wird, trägt einen Hinweis."""
-    wanted = {(event_id, f"{_NOTICE}Gutschrift in gleicher Höhe am {day:%d.%m.%Y}. Wurde der Kauf storniert, die Kaufabrechnung zurücknehmen "
-               "oder die Stücke als Auslieferung erfassen; bei einem Verkauf fehlt die Verkaufsabrechnung."): origin
-              for event_id, (day, origin) in _doubtful(connection, cancelled).items()}
+    wanted = {(event_id, f"{_NOTICE}Gutschrift in gleicher Höhe am {day:%d.%m.%Y}. Wurde der Kauf storniert, "
+               + ("die Kaufabrechnung zurücknehmen " if by_hand is None else f"die Einlieferung vom {by_hand:%d.%m.%Y} von Hand löschen ")
+               + "oder die Stücke zum Tag der Gutschrift als Auslieferung erfassen; bei einem Verkauf fehlt die Verkaufsabrechnung."): origin
+              for event_id, (day, origin, by_hand) in _doubtful(store, connection, cancelled).items()}
     wanted.update({(event_id, f"{_WAITING}Die Einlieferung vom {day:%d.%m.%Y} von Hand gilt als dieser Kauf. Ist sie ein anderer Zugang, "
                     "beim Zuordnen der Kaufabrechnung „Eigener Kauf“ ankreuzen; sonst nach Eingang der Abrechnung die Einlieferung löschen."): origin
                    for event_id, (day, origin) in waiting.items()})
@@ -194,8 +215,21 @@ def booked_purchase_day(connection, account_id, instrument_id, quantity, day):
     return date.fromisoformat(row[0]) if row else None
 
 
+OWN_ADDITION = "own_addition"
+_NOT_OWN = (f"AND NOT EXISTS (SELECT 1 FROM import_contributions own WHERE own.event_id=p.event_id AND own.source_kind='manual' "
+            f"AND own.field_name='{OWN_ADDITION}') ")
+
+
+def mark_own_addition(connection, position_id, now):
+    """V10-492: Die Einlieferung ist laut Nutzer ein eigener Zugang („Eigener Zugang“, „Eigener Kauf“); sie steht für keinen Kauf mehr."""
+    connection.execute(
+        "INSERT INTO import_contributions(contribution_id,event_id,source_kind,target_type,field_name,action,value_text,created_at) "
+        f"SELECT ?,p.event_id,'manual','event','{OWN_ADDITION}','set','1',? FROM positions p WHERE p.position_id=? {_NOT_OWN}",
+        (uuid4().hex, now, position_id))
+
+
 def loose_delivery(connection, account_id, instrument_id, quantity, day, rivals=()):
-    """V10-480: Tag einer von Hand erfassten Einlieferung derselben Stücke nahe ``day``, sonst None.
+    """V10-480: (Tag, Position) einer von Hand erfassten Einlieferung derselben Stücke nahe ``day``, sonst None.
 
     V10-481: Jede Einlieferung steht für höchstens einen Kauf, den zeitlich nächsten; ``rivals`` sind die Handelstage der
     anderen Käufe über dieselben Stücke, die ebenfalls noch keine Stücke haben."""
@@ -204,10 +238,10 @@ def loose_delivery(connection, account_id, instrument_id, quantity, day, rivals=
         "SELECT p.position_id,p.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='DELIVERY_INBOUND' "
         "WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL AND p.effective_date BETWEEN ? AND ? "
         "AND NOT EXISTS (SELECT 1 FROM import_contributions c WHERE c.event_id=e.event_id AND c.source_kind='import') "
-        "ORDER BY p.position_id", (account_id, instrument_id, quantity, *around))}
+        f"{_NOT_OWN}ORDER BY p.position_id", (account_id, instrument_id, quantity, *around))}
     # Der eigene Kauf hat Nummer 0; bei gleichem Abstand gilt der frühere Handelstag, dann der andere Beleg.
     pairs = nearest_pairs({-number: traded for number, traded in enumerate((day, *rivals))}, deliveries, lambda *_: True)
-    return deliveries[pairs[0]] if 0 in pairs else None
+    return (deliveries[pairs[0]], pairs[0]) if 0 in pairs else None
 
 
 def _target(store, connection, row, kind, name):
@@ -250,14 +284,46 @@ def _open_purchases(store, connection, cancelled):
         target = _target(store, connection, row, *purchase[:2]) if purchase else None
         if target is not None:
             result.append((row, purchase[0], purchase[2], *target))
+    known = {value[0]["position_id"] for value in result} | set(cancelled)
+    for row in connection.execute(
+            "SELECT e.event_id,p.position_id,p.account_id,p.currency,p.amount_decimal,p.effective_date,c.import_id,c.document_id,c.value_text "
+            "FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status<>'rolled_back' "
+            "JOIN events e ON e.event_id=c.event_id AND e.kind='CASH_BOOKING' JOIN positions p ON p.event_id=e.event_id AND p.currency IS NOT NULL "
+            "WHERE c.field_name=? AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1 "
+            "ORDER BY p.effective_date,e.event_id,c.created_at", (HELD_PURCHASE,)):
+        if row["position_id"] not in known:
+            known.add(row["position_id"])
+            held = json.loads(row["value_text"])
+            result.append((row, held["kind"], held["quantity"], held["instrument_id"], held["account_id"]))
     return result
 
 
-def _covered(connection, purchases):
+HELD_PURCHASE = "held_purchase"
+
+
+def hold_statement_purchase(store, connection, import_id, document_id, event_id, cash, kind, quantity, instrument, account, now):
+    """V10-492: Steht eine Einlieferung von Hand für diesen Kauf laut Kontoauszug? Dann bleibt er Geldbuchung und wird vorgemerkt.
+
+    Dieselbe Zuordnung wie beim Onlineabruf; entfällt die Einlieferung, bucht ``book_online_purchases`` die Stücke nach."""
+    others = [value for value in _open_purchases(store, connection, _cancelled(connection)) if value[0]["position_id"] != cash["position_id"]]
+    if not _covered(connection, [*others, (cash, kind, quantity, instrument, account)]).get(cash["position_id"], (None, False))[1]:
+        return False
+    if connection.execute("SELECT 1 FROM import_contributions WHERE event_id=? AND import_id=? AND document_id IS ? AND field_name=?",
+                          (event_id, import_id, document_id, HELD_PURCHASE)).fetchone() is None:
+        connection.execute(
+            "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,"
+            "value_text,created_at) VALUES(?,?,?,?,'import','event',?,'link',?,?)",
+            (uuid4().hex, import_id, event_id, document_id, HELD_PURCHASE,
+             json.dumps({"kind": kind, "quantity": quantity, "instrument_id": instrument, "account_id": account}, sort_keys=True), now))
+    return True
+
+
+def _covered(connection, purchases, taken=frozenset()):
     """Geldpositionen der Käufe, deren Stücke schon ohne Geldbuchung erfasst sind (z. B. als Einlieferung von Hand).
 
     V10-478: je Erfassung höchstens ein Kauf; eine Eröffnung enthält nur Käufe bis zu ihrem Tag. V10-483: Unter mehreren
-    Käufen gilt der zeitlich nächste, wie bei den Abrechnungen. Ergebnis: Geldposition → (Tag, ob Einlieferung von Hand)."""
+    Käufen gilt der zeitlich nächste, wie bei den Abrechnungen. Ergebnis: Geldposition → (Tag, ob Einlieferung von Hand, Erfassung).
+    ``taken``: schon vergebene Erfassungen. V10-492: Ein eigener Zugang laut Nutzer steht für keinen Kauf."""
     groups, result = {}, {}
     for row, _kind, quantity, instrument, account in purchases:
         groups.setdefault((account, instrument, quantity), {})[row["position_id"]] = date.fromisoformat(row["effective_date"])
@@ -267,20 +333,20 @@ def _covered(connection, purchases):
             "EXISTS (SELECT 1 FROM events e WHERE e.event_id=p.event_id AND e.kind='DELIVERY_INBOUND' AND NOT EXISTS "
             "(SELECT 1 FROM import_contributions c WHERE c.event_id=e.event_id AND c.source_kind='import')) AS by_hand "
             "FROM positions p WHERE p.account_id=? AND p.instrument_id=? AND p.quantity_decimal=? COLLATE PORTMAN_DECIMAL "
-            "AND p.effective_date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=p.event_id AND q.currency IS NOT NULL)",
+            "AND p.effective_date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM positions q WHERE q.event_id=p.event_id AND q.currency IS NOT NULL) " + _NOT_OWN,
             (account, instrument, quantity, (min(days.values()) - timedelta(days=_DUPLICATE_DAYS)).isoformat(),
-             (max(days.values()) + timedelta(days=_DUPLICATE_DAYS)).isoformat()))}
+             (max(days.values()) + timedelta(days=_DUPLICATE_DAYS)).isoformat())) if value["position_id"] not in taken}
         recorded = {key: date.fromisoformat(value["effective_date"]) for key, value in found.items()}
         pairs = nearest_pairs(days, recorded, lambda purchase, key: not found[key]["opening"] or recorded[key] >= days[purchase])
-        result.update({purchase: (recorded[key], bool(found[key]["by_hand"])) for purchase, key in pairs.items()})
+        result.update({purchase: (recorded[key], bool(found[key]["by_hand"]), key) for purchase, key in pairs.items()})
     return result
 
 
 def waiting_purchases(store, connection):
-    """V10-483: Onlinekäufe, für die eine Einlieferung von Hand steht: Vorgang → (Tag der Einlieferung, Depot, Instrument, Stück, Kauftag, Betrag)."""
+    """V10-483: Onlinekäufe, für die eine Einlieferung von Hand steht: Vorgang → ((Tag, Position) der Einlieferung, Depot, Instrument, Stück, Kauftag, Betrag)."""
     purchases = _open_purchases(store, connection, _cancelled(connection))
     covered = _covered(connection, purchases)
-    return {row["event_id"]: (covered[row["position_id"]][0], account, instrument, quantity, date.fromisoformat(row["effective_date"]),
+    return {row["event_id"]: (covered[row["position_id"]][::2], account, instrument, quantity, date.fromisoformat(row["effective_date"]),
                               row["amount_decimal"])
             for row, _kind, quantity, instrument, account in purchases if covered.get(row["position_id"], (None, False))[1]}
 
@@ -343,7 +409,7 @@ def book_online_purchases(store, connection, revision, now, *, sold_event=None):
                            (revision, event_id, origin))
         touched.add((account, f"INSTRUMENT:{instrument}", None, instrument))
     if only is None:
-        _note_open_questions(connection, cancelled, {
+        _note_open_questions(store, connection, cancelled, {
             row["event_id"]: (covered[row["position_id"]][0], row["import_id"])
             for row, *_target_values in purchases if covered.get(row["position_id"], (None, False))[1]})
     return touched

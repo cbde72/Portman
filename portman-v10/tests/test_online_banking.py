@@ -318,6 +318,17 @@ class ComdirectDocumentTests(unittest.TestCase):
         self.assertEqual(len(self.fetch(rows,cache=cache,known_documents=known)[0].documents),1)
         self.assertEqual(len(self.fetch(rows,cache=cache)[0].documents),2,'V10-483: nach der Rücknahme gilt der Beleg nicht mehr als bekannt')
 
+    def test_committed_document_keeps_the_cached_fetch(self):
+        from portman_v10.infrastructure.online_comdirect_cache import MemoryCache
+        cache=MemoryCache(ttl=60)
+        self.addCleanup(cache.clear)
+        rows=[self.row('a'),self.row('b')]
+        document=self.fetch(rows,cache=cache)[0].documents[0].external_id
+        self.requested.clear()
+        again=self.fetch(rows,cache=cache,known_documents=frozenset({document}))
+        self.assertTrue(any('Zwischenspeicher' in value for value in again[0].notices),'V10-492: eine Übernahme verwirft den Abruf nicht')
+        self.assertEqual(self.requested,[])
+
     def test_limit_and_unreadable_postbox_keep_the_other_data(self):
         from portman_v10.infrastructure.online_ing_banking import BankingError
         result=self.fetch([self.row(str(number)) for number in range(45)])

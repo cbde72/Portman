@@ -1,4 +1,4 @@
-{# Reiter Kosten (V10-360): gewichtete TER. Steuerbremse und Verkaufssimulation stehen im Reiter Steuern (V10-427). #}
+{# Abschnitt Kosten im Reiter Gebühren (V10-360, V10-491): gewichtete TER. Steuerbremse und Verkaufssimulation stehen im Reiter Steuern (V10-427). #}
 {% macro eur(view) %}{% if view %}{{ view.text }}&nbsp;€{% else %}–{% endif %}{% endmacro %}
 <h2 class="section-title">Kosten</h2>
 <p class="section-sub">Was laufende Produktkosten von der Rendite nehmen, {{ "ausgewähltes Depot" if selected_depot else "alle Depots" }}, Stand {{ as_of_text }}.</p>
@@ -12,5 +12,5 @@
   <div class="kpi"><dt>TER nur Fonds und ETFs</dt><dd>{% if n.fund_ter %}{{ n.fund_ter }}&nbsp;%{% else %}–{% endif %}</dd></div>
   <div class="kpi"><dt>Anteil Fonds und ETFs</dt><dd>{{ n.fund_weight }}&nbsp;%</dd></div>
 </dl>
-<p class="note">Summe aus Gewicht × TER; Aktien und andere Papiere ohne Produktkosten zählen mit 0 %. Kosten je Fonds stehen im Reiter <a href="{{ url_for('neu_analysis_page', tab='gebuehren', date=as_of_input, depot=selected_depot or none) }}">Gebühren</a>, die Wirkung der Steuern im Reiter <a href="{{ url_for('neu_analysis_page', tab='steuern', date=as_of_input, depot=selected_depot or none) }}">Steuern</a>.{% if n.ter_missing %} Ohne TER: {{ n.ter_missing|join(", ") }}.{% endif %}</p>
+<p class="note">Summe aus Gewicht × TER; Aktien und andere Papiere ohne Produktkosten zählen mit 0 %. Kosten je Fonds stehen in der Tabelle darunter, die Wirkung der Steuern im Reiter <a href="{{ url_for('neu_analysis_page', tab='steuern', date=as_of_input, depot=selected_depot or none) }}">Steuern</a>.{% if n.ter_missing %} Ohne TER: {{ n.ter_missing|join(", ") }}.{% endif %}</p>
 {% endif %}

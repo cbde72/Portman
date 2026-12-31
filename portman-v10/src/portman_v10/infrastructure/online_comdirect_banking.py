@@ -321,13 +321,18 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
         raise Cancelled('Abruf abgebrochen.')
     cache_key = digest([str(Path(source_root).resolve()), user.strip(), pin, client_id.strip(),
                         client_secret.strip(), str(today), str(history_start), str(history_end), str(bool(fetch_documents)),
-                        ','.join(sorted(known_documents)),  # V10-483: nach einer Rücknahme fehlt der Beleg sonst bis zum Ablauf
                         *(f'{key}:{value}' for key, value in sorted((history_starts or {}).items()))])
     fetched_at = cache.clock() if cache is not None else None
     if cache is not None and refresh:
         cache.discard(cache_key)
     cached = cache.get(cache_key) if cache is not None and not refresh else None
+    if cached is not None and not cached[0] <= known_documents:
+        # V10-483: Ein damals schon übernommener, inzwischen zurückgenommener Beleg fehlt im Zwischenspeicher. V10-492: Neu
+        # übernommene Belege verwerfen ihn dagegen nicht, sonst fragte jeder Abruf nach einer Übernahme wieder die Bank.
+        cache.discard(cache_key)
+        cached = None
     if cached is not None:
+        cached = cached[1]
         progress('comdirect: Erfolgreichen Abruf aus dem Arbeitsspeicher übernommen (höchstens 5 Minuten alt).')
         for batch in cached:
             batch.notices.append('Aus dem comdirect-Zwischenspeicher: Abruf höchstens 5 Minuten alt.')
@@ -441,7 +446,7 @@ def fetch_comdirect(user, pin, client_id, client_secret, *, source_root,
             raise BankingError('comdirect hat keine Konten oder Depots geliefert.')
         # V10-481: Fehlen Belege, muss ein neuer Versuch die Bank wieder fragen statt fünf Minuten dasselbe Ergebnis zu liefern.
         if cache is not None and documents_complete and not any(batch.errors for batch in batches):
-            cache.put(cache_key, batches, acquired_at=fetched_at)
+            cache.put(cache_key, (frozenset(known_documents), batches), acquired_at=fetched_at)
         return batches
     except BankingError:
         raise

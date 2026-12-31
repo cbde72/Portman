@@ -76,11 +76,11 @@ def register_tax_page(app, workflow, *, available, all_pages, all_accounts, anal
         """Eingabe je Freistellungsauftrag mit Verbrauchsmitteilungen; ein Fehler behält die eingegebenen Werte."""
         result = {}
         for order in tax["orders"]:
-            summary = summary_view(workflow.get_tax_summary(order["id"], year))
+            summary, latest = summary_view(workflow.get_tax_summary(order["id"], year)), workflow.get_latest_exemption_order(order["id"], year)
             saved, entered = summary["order"], form if form is not None and form_subject == order["id"] else None
             values = entered or {
                 "amount": saved["input"] if saved else "", "valid_from": saved["valid_from"] if saved else f"{year}-01-01",
-                "valid_to": saved["valid_to"] or "" if saved else "", "expected_revision": saved["revision"] if saved else ""}
+                "valid_to": saved["valid_to"] or "" if saved else "", "expected_revision": latest.revision if latest else ""}  # letzte Eingabe, auch wenn sie am Jahresende nicht gilt
             result[order["id"]] = {"values": values, "exists": saved is not None and not saved["carried_from"],
                                    "carried_from": saved["carried_from"] if saved else None, "consumptions": summary["consumptions"],
                                    "open": entered is not None or chosen == order["id"]}

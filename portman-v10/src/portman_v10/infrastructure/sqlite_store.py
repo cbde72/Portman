@@ -2245,7 +2245,7 @@ class SQLiteStore:
             self._persist_tax_year_states(connection, tuple(preview_items.values()), command.import_id, now)
             from portman_v10.infrastructure.statement_crypto import book_statement_purchases
             _security_counts, security_touched = book_statement_purchases(
-                connection, command.import_id, tuple(value[0] for value in candidates), now, securities=True)
+                self, connection, command.import_id, tuple(value[0] for value in candidates), now, securities=True)
             auto_assigned = self._auto_assign_open_documents(connection, tuple(created), now, tuple(linked))
             linked.extend(event_id for _item, event_id in auto_assigned)
             self._refresh_open_instrument_depots(connection, self._event_instruments(connection, (*created, *linked)))
@@ -2284,7 +2284,7 @@ class SQLiteStore:
             fill_cash_movement_types(connection, command.import_id, tuple(value[0] for value in candidates), "import")
             # Parserauftrag 4.71: Krypto-Kauf laut Baader-Auszug mit gedruckter Stückzahl, atomar mit der Übernahme.
             _crypto_counts, crypto_touched = book_statement_purchases(
-                connection, command.import_id, tuple(value[0] for value in candidates), now)
+                self, connection, command.import_id, tuple(value[0] for value in candidates), now)
             if security_touched or crypto_touched:
                 self._refresh_balance_index_assets(connection, security_touched | crypto_touched, revision)
             self._refresh_unknown_purchase_series(connection, unknown_purchases_before, revision)
@@ -2568,8 +2568,11 @@ class SQLiteStore:
             connection.close()
 
     @staticmethod
-    def _persist_tax_year_states(connection, items, import_id, now):
-        """Parser 0.10.8: Jahresstand laut Steuermitteilung je Beleg speichern (Referenz der Bank, kumuliert, nie summiert)."""
+    def _persist_tax_year_states(connection, items, import_id, now) -> int:
+        """Parser 0.10.8: Jahresstand laut Steuermitteilung je Beleg speichern (Referenz der Bank, kumuliert, nie summiert).
+
+        Liefert die Zahl der nachträglich einem Konto zugeordneten Stände (V10-492)."""
+        assigned = 0
         for item in items:
             groups = {}
             for component in item.components:
@@ -2590,9 +2593,10 @@ class SQLiteStore:
                      json.dumps(sorted({value for component in components for value in component.source_evidence_ids})), now))
                 if account_ok:
                     # V10-486: Stand ohne Steuerkonto aus einem früheren Einlesen nachträglich zuordnen; ein Konto bleibt.
-                    connection.execute(
+                    assigned += connection.execute(
                         "UPDATE tax_year_states SET tax_account_id=? WHERE import_id=? AND document_id=? AND source_event_key=? "
-                        "AND tax_account_id IS NULL", (first.tax_account_id, import_id, item.document_id, source_event_key))
+                        "AND tax_account_id IS NULL", (first.tax_account_id, import_id, item.document_id, source_event_key)).rowcount
+        return assigned
 
     # --- Nachträgliches Einlesen (Parser 0.10.8): nur fehlende Werte ergänzen, nie neue Buchungen -------------------
 
@@ -2981,7 +2985,7 @@ class SQLiteStore:
         now = datetime.now().astimezone().isoformat()
         corrections = []
         with self.transaction() as connection:
-            touched = set()
+            touched, tax_changes = set(), 0
             booked_assets = set()
             for item in items:
                 if tax_detail_kinds is None:
@@ -3114,6 +3118,7 @@ class SQLiteStore:
                             connection.execute("UPDATE instrument_tax_notices SET components_json=? WHERE notice_id=?",
                                                (json.dumps(stored_components, sort_keys=True), row["notice_id"]))
                             bump("Vorabpauschalen ergänzt")
+                            tax_changes += 1
                     # Freistellungsverbrauch: unbekannten Eintrag desselben Vorgangs durch den belegten ersetzen – ebenso einen
                     # undatierten, wenn der Parser jetzt den Zuflusstag liefert (sonst stünden zwei abweichende Einträge da).
                     for component in details:
@@ -3129,15 +3134,22 @@ class SQLiteStore:
                                 connection.execute("DELETE FROM tax_consumption_sources WHERE statement_id=? AND import_id=?", (statement_id, import_id))
                                 connection.execute("DELETE FROM tax_consumption_statements WHERE statement_id=? AND NOT EXISTS "
                                                    "(SELECT 1 FROM tax_consumption_sources x WHERE x.statement_id=?)", (statement_id, statement_id))
+                            tax_changes += len(stale)
                     before = connection.execute("SELECT count(*) FROM tax_consumption_statements").fetchone()[0]
                     self._persist_tax_consumption(connection, (item,), import_id)
-                    bump("Freistellungsverbrauch nachgetragen", connection.execute("SELECT count(*) FROM tax_consumption_statements").fetchone()[0] - before)
+                    added = connection.execute("SELECT count(*) FROM tax_consumption_statements").fetchone()[0] - before
+                    tax_changes += added
+                    bump("Freistellungsverbrauch nachgetragen", added)
                 if tax_detail_kinds is not None:
                     continue
                 if any(component.category == "tax_state" for component in item.components):
                     before = connection.execute("SELECT count(*) FROM tax_year_states").fetchone()[0]
-                    self._persist_tax_year_states(connection, (item,), import_id, now)
-                    bump("Jahresstände nachgetragen", connection.execute("SELECT count(*) FROM tax_year_states").fetchone()[0] - before)
+                    assigned = self._persist_tax_year_states(connection, (item,), import_id, now)
+                    added = connection.execute("SELECT count(*) FROM tax_year_states").fetchone()[0] - before
+                    tax_changes += assigned + added
+                    bump("Jahresstände nachgetragen", added)
+                    if assigned:
+                        bump("Jahresstände einem Konto zugeordnet", assigned)
                 references = dict(item.references)
                 new_reference = (references.get("bank_reference") or "").strip()
                 if references.get("bank_reference_status") == "RECOGNIZED" and new_reference:
@@ -3221,7 +3233,8 @@ class SQLiteStore:
             if price_currencies:
                 bump("Kurswährung im Depotstand nachgetragen", price_currencies)
             price_currencies += report_prices
-            if (added_wkns or price_currencies) and not touched:
+            # V10-492: Auch reine Steuerangaben ändern den Datenstand; sonst zeigt die Steuerseite das alte Ergebnis weiter.
+            if (added_wkns or price_currencies or tax_changes) and not touched:
                 self._bump_metadata_revision(connection)
             if touched:
                 for event_id in touched:
@@ -4464,6 +4477,8 @@ class SQLiteStore:
         retained_events = set()
         retained_reasons = []
         remove_position_ids = set()
+        # V10-492: Käufe, denen nur Verkäufe entgegenstehen: (Vorgang oder Position, Kaufpositionen, Sperrgrund).
+        sold_events, sold_positions = {}, {}
         if events:
             for event_id in events:
                 selected_creation = connection.execute(
@@ -4516,12 +4531,16 @@ class SQLiteStore:
                 if dependent_action:
                     dependencies.append(f"Vorgang {event_id}: wird von späterer Kapitalmaßnahme {dependent_action[0]} verwendet")
                 sale_dependency = connection.execute("SELECT event_id FROM sale_lot_allocations WHERE lot_id IN (SELECT lot_id FROM acquisition_lots WHERE origin_position_id IN (SELECT position_id FROM positions WHERE event_id=?)) LIMIT 1", (event_id,)).fetchone()
-                if sale_dependency:
-                    dependencies.append(f"Vorgang {event_id}: Anschaffungslot wird von Verkauf {sale_dependency[0]} verwendet")
+                sold_reason = f"Vorgang {event_id}: Anschaffungslot wird von Verkauf {sale_dependency[0]} verwendet" if sale_dependency else None
                 if manual:
                     dependencies.append(f"Vorgang {event_id}: enthält manuell oder durch verbleibende Quellen getragene Beiträge")
-                if not (opening or correction or allocation or dependent_action or sale_dependency or manual):
-                    removable_events.append(event_id)
+                if not (opening or correction or allocation or dependent_action or manual):
+                    if sold_reason:
+                        sold_events[event_id] = sold_reason
+                    else:
+                        removable_events.append(event_id)
+                elif sold_reason:
+                    dependencies.append(sold_reason)
 
         for contribution in contributions:
             if contribution["target_type"] != "event" or not contribution["field_name"].startswith("position:") or not contribution["event_id"]:
@@ -4559,11 +4578,33 @@ class SQLiteStore:
                 allocation = connection.execute("SELECT event_id FROM lot_allocations WHERE position_id=? LIMIT 1", (position_id,)).fetchone()
                 action_allocation = connection.execute("SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)).fetchone()
                 sale_allocation = connection.execute("SELECT event_id FROM sale_lot_allocations WHERE lot_id IN (SELECT lot_id FROM acquisition_lots WHERE origin_position_id=?) LIMIT 1", (position_id,)).fetchone()
-                if allocation or action_allocation or sale_allocation:
-                    dependency_event = allocation[0] if allocation else action_allocation[0] if action_allocation else sale_allocation[0]
-                    dependencies.append(f"Position {position_id}: durch Anschaffungstranche/Transfer {dependency_event} referenziert")
+                if allocation or action_allocation:
+                    dependencies.append(f"Position {position_id}: durch Anschaffungstranche/Transfer "
+                                        f"{allocation[0] if allocation else action_allocation[0]} referenziert")
+                elif sale_allocation:
+                    sold_positions[position_id] = f"Position {position_id}: durch Anschaffungstranche/Transfer {sale_allocation[0]} referenziert"
                 else:
                     remove_position_ids.add(position_id)
+
+        # V10-492: Ein Verkauf, dessen Stücke in derselben Rücknahme entfallen, steht seinem Kauf nicht entgegen.
+        def positions_of(event_id):
+            return {row[0] for row in connection.execute("SELECT position_id FROM positions WHERE event_id=?", (event_id,))}
+
+        def sales_of(position_ids):
+            return {row[0] for position_id in position_ids for row in connection.execute(
+                "SELECT s.position_id FROM sale_lot_allocations s JOIN acquisition_lots l ON l.lot_id=s.lot_id WHERE l.origin_position_id=?",
+                (position_id,))}
+
+        while sold_events or sold_positions:
+            leaving = remove_position_ids.union(sold_positions, *(positions_of(event_id) for event_id in (*removable_events, *sold_events)))
+            blocked = [(sold_events, event_id) for event_id in sold_events if not sales_of(positions_of(event_id)) <= leaving]
+            blocked += [(sold_positions, position_id) for position_id in sold_positions if not sales_of((position_id,)) <= leaving]
+            if not blocked:
+                break
+            for group, key in blocked:
+                dependencies.append(group.pop(key))
+        removable_events.extend(sold_events)
+        remove_position_ids.update(sold_positions)
 
         # Ein Kapitalmaßnahmen-Ereignis ist selbst Quelle der Folge-Lots.
         # Seine Herkunftsposition darf nur entfallen, wenn das Event entfernbar ist.
@@ -4587,9 +4628,9 @@ class SQLiteStore:
                 "SELECT event_id FROM corporate_action_lot_sources WHERE source_position_id=? ORDER BY event_id LIMIT 1", (position_id,)
             ).fetchone()
             for used in connection.execute(
-                    "SELECT DISTINCT q.event_id FROM lot_quantity_consumptions q JOIN acquisition_lots l ON l.lot_id=q.lot_id "
+                    "SELECT DISTINCT q.event_id,q.position_id FROM lot_quantity_consumptions q JOIN acquisition_lots l ON l.lot_id=q.lot_id "
                     "WHERE l.origin_position_id=? ORDER BY q.event_id", (position_id,)).fetchall():
-                if used[0] not in removable_events and not dependent_transfer and not dependent_action:
+                if used[0] not in removable_events and used[1] not in remove_position_ids and not dependent_transfer and not dependent_action:
                     dependencies.append(f"Position {position_id}: Stücke sind durch die Auslieferung oder den Übertrag {used[0]} verbraucht; "
                                         "diese zuerst zurücknehmen")
                     break
@@ -4625,7 +4666,7 @@ class SQLiteStore:
 
         open_lots, open_effects = SQLiteStore._settlement_lots_to_open(connection, contributions, import_ids, remove_position_ids)
         dependencies.extend(f"{SQLiteStore._lot_label(lot)}: Einstand laut Abrechnung wird bereits von Verkauf, Umbuchung oder Kapitalmaßnahme "
-                            "verwendet; diese zuerst zurücknehmen" for lot in open_lots if SQLiteStore._lot_in_use(connection, lot["lot_id"]))
+                            "verwendet; diese zuerst zurücknehmen" for lot in open_lots if SQLiteStore._lot_in_use(connection, lot["lot_id"], remove_position_ids))
 
         # Nur instrumenteigenständige Herkunftsbeiträge markieren. Die tatsächliche Löschfreigabe
         # prüft beim Ausführen zusätzlich Revision und jede Fremdreferenz unter BEGIN IMMEDIATE.
@@ -4692,12 +4733,12 @@ class SQLiteStore:
         for account, asset, value in action_impacts:
             impacts.setdefault((account, asset), []).append(value)
         # Prüfbefund P1: ergänzte Tranchenwerte, die Verkauf, Übertrag oder Kapitalmaßnahme schon übernommen haben.
-        dependencies.extend(SQLiteStore._lot_cost_rollback_blockers(connection, contributions))
+        dependencies.extend(SQLiteStore._lot_cost_rollback_blockers(connection, contributions, remove_position_ids))
         from portman_v10.domain.values import sum_decimal_text
         balance_impacts = tuple(f"{account}|{asset}|{sum_decimal_text(values)}" for (account, asset), values in sorted(impacts.items()))
         return {"events": events, "removable_events": tuple(sorted(removable_events)), "dependencies": tuple(sorted(set(dependencies))),
                 "retained_reasons": tuple(sorted(set(retained_reasons))),
-                "cost_basis_changes": SQLiteStore._lot_cost_rollback_effects(connection, contributions) + open_effects,
+                "cost_basis_changes": SQLiteStore._lot_cost_rollback_effects(connection, contributions, remove_position_ids) + open_effects,
                 "open_lot_ids": tuple(lot["lot_id"] for lot in open_lots),
                 "remove_position_ids": tuple(sorted(remove_position_ids)),
                 "contributions": tuple(row["contribution_id"] for row in contributions),
@@ -4733,6 +4774,10 @@ class SQLiteStore:
                 if details["dependencies"]:
                     raise ApplicationError(ErrorCode.DEPENDENCY_CONFLICT, "; ".join(details["dependencies"]))
                 selected_events = set(details["events"])
+                # V10-492: Mit entfernte Verkäufe geben ihre Tranchen frei, bevor deren Einstand zurückgesetzt oder der Kauf gelöscht wird.
+                for position_id in details["remove_position_ids"]:
+                    connection.execute("DELETE FROM sale_lot_allocations WHERE position_id=?", (position_id,))
+                    connection.execute("DELETE FROM lot_quantity_consumptions WHERE position_id=?", (position_id,))
                 connection.execute(
                     f"DELETE FROM dividend_reversal_links WHERE import_id IN ({','.join('?' for _ in import_ids)})",
                     import_ids,
@@ -5335,10 +5380,22 @@ class SQLiteStore:
             tuple(sorted(tokens)))}
 
     @staticmethod
+    def _customer_has_several_depots(connection, references) -> bool:
+        """V10-492: Kennung ist nur die Kundennummer und mehrere Depots beginnen mit ihr – dann ist das Depot nicht belegt."""
+        number = "".join((references.get("depot_number") or "").split())
+        if references.get("depot_number_source") != "customer_number" or not number:
+            return False
+        bank = references.get("depot_bank")
+        return len({row[0] for row in connection.execute(
+            "SELECT i.account_id FROM account_identifiers i JOIN accounts a ON a.account_id=i.account_id "
+            "WHERE a.kind='position' AND lower(i.identifier_type)='depot_number' AND substr(replace(i.value,' ',''),1,?)=? "
+            "AND (? IS NULL OR i.context IS NULL OR lower(i.context)=lower(?))", (len(number), number, bank, bank))}) > 1
+
+    @staticmethod
     def _document_depot_ids(connection, references) -> set[str]:
         """Genau ein V10-Depot zur belegten Depotnummer (Referenz `depot_number`), sonst leer."""
         number = references.get("depot_number")
-        if not number:
+        if not number or SQLiteStore._customer_has_several_depots(connection, references):
             return set()
         bank = references.get("depot_bank")
         numbered = {row[0] for row in connection.execute(
@@ -6301,6 +6358,11 @@ class SQLiteStore:
                 item = text_aligned if text_aligned is not item else self._align_cash_movement_to_target(connection, item, command.event_id)
                 if target["kind"] != item.kind and not self._can_link_finanzreport_evidence(connection, item, command.event_id, target["kind"]):
                     raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Beleg passt nicht zur gewählten Buchung (Konto, Währung oder Betrag weichen ab)")
+                own_addition = self._delivered_by_hand(connection, item, command.event_id) if command.separate_purchase else None
+                if own_addition is not None:
+                    # V10-492: Die Entscheidung gilt weiter; die Einlieferung hält auch keinen späteren gleichen Kauf mehr zurück.
+                    from portman_v10.infrastructure.online_purchases import mark_own_addition
+                    mark_own_addition(connection, own_addition[1], now)
                 self._link_complement(connection, item, command.event_id, row["import_id"], now, separate_purchase=command.separate_purchase)
             connection.execute(
                 "UPDATE document_assignments SET status='assigned', assigned_by='manual', assigned_event_id=?, revision=revision+1, updated_at=? WHERE assignment_id=?",
@@ -6763,7 +6825,7 @@ class SQLiteStore:
         details = tuple(component for component in item.components if component.category == "tax_detail")
         accrual = next(component.tax_as_of for component in details if component.tax_as_of)
         depots = SQLiteStore._document_depot_ids(connection, dict(item.references))
-        if not depots:
+        if not depots and not SQLiteStore._customer_has_several_depots(connection, dict(item.references)):
             tax_accounts = {component.tax_account_id for component in details if component.tax_account_id}
             if len(tax_accounts) == 1:
                 depots = {row[0] for row in connection.execute(
@@ -7698,12 +7760,13 @@ class SQLiteStore:
         """Baader B5 (11.12.2026): Gilt ganzjährig ein Freistellungsauftrag über 0 €, darf kein Beleg einen Verbrauch > 0
         ausweisen. Ein solcher Beleg ist ein Prüfhinweis (Auftrag oder Beleg prüfen), keine Korrektur."""
         from portman_v10.application.contracts import ExemptionOrder, TaxCheck
+        from portman_v10.application.exemption_orders import order_on
         from portman_v10.application.tax_analysis import zero_order_covers_year
 
         row = connection.execute(
             "SELECT valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? "
             "ORDER BY revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
-        order = (SQLiteStore._continued_exemption_order(connection, tax_subject_id, tax_year) if row is None else
+        order = (order_on(SQLiteStore._exemption_orders(connection, tax_subject_id), date(tax_year, 12, 31)) if row is None else
                  ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(row["valid_from"]),
                                 date.fromisoformat(row["valid_to"]) if row["valid_to"] else None, ExactValue(row["amount_decimal"]),
                                 row["revision"]))
@@ -7791,6 +7854,8 @@ class SQLiteStore:
         instruments = tuple(dict.fromkeys(item.instrument_ids))
         accounts = {component.tax_account_id for component in details}
         dates = {component.tax_as_of for component in details}
+        if SQLiteStore._customer_has_several_depots(connection, dict(item.references)):
+            accounts = {None}  # V10-492: nur der eindeutige, exakte Betrag entscheidet
         if (details and len(instruments) == 1 and instruments[0] and accounts == {None} and len(dates) == 1 and None not in dates
                 and not SQLiteStore._document_depot_ids(connection, dict(item.references))):
             # Nutzerentscheidung 14. November 2026: Beleg ohne Depotnummer nur bei eindeutigem, exaktem Treffer zuordnen.
@@ -8184,7 +8249,7 @@ class SQLiteStore:
         return tuple(days)
 
     def _delivered_by_hand(self, connection, item, event_id):
-        """V10-480: Tag der Einlieferung von Hand, die die Stücke dieser Kaufabrechnung schon enthält, sonst None.
+        """V10-480: (Tag, Position) der Einlieferung von Hand, die die Stücke dieser Kaufabrechnung schon enthält, sonst None.
 
         Trägt die Buchung selbst schon Stücke, entsteht durch die Abrechnung keine weitere Stückposition. V10-483: Für einen
         Onlinekauf gilt dieselbe Zuordnung wie beim Abruf; beide Wege dürfen dieselbe Einlieferung nicht verschieden vergeben."""
@@ -8211,14 +8276,15 @@ class SQLiteStore:
         return None
 
     @staticmethod
-    def _lot_in_use(connection, lot_id) -> bool:
+    def _lot_in_use(connection, lot_id, removed_positions=()) -> bool:
         """Tranche schon weiterverwendet (Verkauf, Übertrag oder Kapitalmaßnahme) – dieselbe Regel wie bei der Ergänzung
-        (4.69 T1). V10-480: Eine Auslieferung zählt nicht dazu; sie speichert nur die Stückzahl, keinen Einstand."""
+        (4.69 T1). V10-480: Eine Auslieferung zählt nicht dazu; sie speichert nur die Stückzahl, keinen Einstand.
+        V10-492: Verkäufe über ``removed_positions`` entfallen in derselben Rücknahme und zählen ebenfalls nicht."""
         return connection.execute(
-            "SELECT 1 FROM sale_lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM lot_quantity_consumptions q "
-            "JOIN events e ON e.event_id=q.event_id WHERE q.lot_id=? AND e.kind<>'DELIVERY_OUTBOUND' "
-            "UNION ALL SELECT 1 FROM lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? "
-            "LIMIT 1", (lot_id, lot_id, lot_id, lot_id)).fetchone() is not None
+            "SELECT 1 FROM lot_allocations WHERE lot_id=? UNION ALL SELECT 1 FROM corporate_action_lot_sources WHERE lot_id=? LIMIT 1",
+            (lot_id, lot_id)).fetchone() is not None or any(row[0] not in removed_positions for row in connection.execute(
+                "SELECT position_id FROM sale_lot_allocations WHERE lot_id=? UNION ALL SELECT q.position_id FROM lot_quantity_consumptions q "
+                "JOIN events e ON e.event_id=q.event_id WHERE q.lot_id=? AND e.kind<>'DELIVERY_OUTBOUND'", (lot_id, lot_id)))
 
     @staticmethod
     def _lot_cost_rollback_plan(connection, contributions):
@@ -8253,7 +8319,7 @@ class SQLiteStore:
                 f"{lot['original_quantity_decimal']} Stück vom {lot['acquired_on'] or 'unbekannten Datum'}")
 
     @staticmethod
-    def _lot_cost_rollback_blockers(connection, contributions) -> tuple[str, ...]:
+    def _lot_cost_rollback_blockers(connection, contributions, removed_positions=()) -> tuple[str, ...]:
         """Prüfbefund P1 (5. Dezember 2026): Würde die Rücknahme vom Zweitbeleg ergänzte Tranchenwerte zurücksetzen, die
         Tranche ist aber inzwischen weiterverwendet, tragen Verkauf, Übertrag oder Kapitalmaßnahme diese Werte schon. Die
         Rücknahme wird dann gesperrt – wie die eines Kaufs, dessen Tranche verkauft ist –, statt nur die Ursprungstranche
@@ -8261,10 +8327,10 @@ class SQLiteStore:
         return tuple(f"{SQLiteStore._lot_label(lot)}: vom Beleg ergänzter Einstand bzw. ergänzte Gebühr wird bereits von "
                      "Verkauf, Umbuchung oder Kapitalmaßnahme verwendet; diese zuerst zurücknehmen"
                      for lot, _before, _after, changed in SQLiteStore._lot_cost_rollback_plan(connection, contributions)
-                     if changed and SQLiteStore._lot_in_use(connection, lot["lot_id"]))
+                     if changed and SQLiteStore._lot_in_use(connection, lot["lot_id"], removed_positions))
 
     @staticmethod
-    def _lot_cost_rollback_effects(connection, contributions) -> tuple[str, ...]:
+    def _lot_cost_rollback_effects(connection, contributions, removed_positions=()) -> tuple[str, ...]:
         """Prüfbefund 4.69 T2: Wirkung der Rücknahme auf vom Zweitbeleg ergänzte Tranchenwerte, nur gelesen."""
         def text(values):
             cost = f"{values[0]} {values[1]}" if values[0] is not None else "unbekannt"
@@ -8276,7 +8342,7 @@ class SQLiteStore:
             label = SQLiteStore._lot_label(lot)
             if not changed:
                 effects.append(f"{label}: bleibt bei {text(before)}, weil die Tranche seit dem Beleg geändert wurde")
-            elif SQLiteStore._lot_in_use(connection, lot["lot_id"]):
+            elif SQLiteStore._lot_in_use(connection, lot["lot_id"], removed_positions):
                 effects.append(f"{label}: bleibt bei {text(before)}, weil die Tranche bereits durch Verkauf, Umbuchung "
                                "oder Kapitalmaßnahme verwendet ist (Rücknahme gesperrt)")
             else:
@@ -8642,7 +8708,7 @@ class SQLiteStore:
                          if movement.movement_type == "quantity" and not separate_purchase else None)
             if delivered is not None:
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT,
-                                       f"Dieselben Stücke sind schon als Einlieferung vom {delivered:%d.%m.%Y} von Hand erfasst. "
+                                       f"Dieselben Stücke sind schon als Einlieferung vom {delivered[0]:%d.%m.%Y} von Hand erfasst. "
                                        "Ist es derselbe Zugang, die Einlieferung zuerst löschen; ist es ein eigener Kauf, "
                                        "beim Zuordnen „Eigener Kauf“ ankreuzen")
             position_id = uuid4().hex
@@ -9474,23 +9540,13 @@ class SQLiteStore:
             return ExemptionOrder(value.tax_subject_id, value.tax_year, value.valid_from, value.valid_to, value.amount, revision)
 
     @staticmethod
-    def _carried_exemption_order(connection, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
-        """V10-488: letzter Stand des jüngsten früheren Auftrags, sofern unbefristet und für das Jahr selbst nichts eingetragen ist."""
-        row = connection.execute(
-            "SELECT tax_year,valid_from,valid_to,amount_decimal,revision FROM exemption_orders WHERE tax_subject_id=? AND tax_year<=? "
-            "ORDER BY tax_year DESC,revision DESC LIMIT 1", (tax_subject_id, tax_year)).fetchone()
-        if row is None or row["tax_year"] == tax_year:
-            return None
-        return ExemptionOrder(tax_subject_id, row["tax_year"], date.fromisoformat(row["valid_from"]),
-                              date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,
-                              ExactValue(row["amount_decimal"]), row["revision"]).carried_to(tax_year)
-
-    @staticmethod
-    def _continued_exemption_order(connection, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
-        from portman_v10.application.contracts import EXEMPTION_CARRY_FROM_YEAR
-
-        return (SQLiteStore._carried_exemption_order(connection, tax_subject_id, tax_year)
-                if tax_year >= EXEMPTION_CARRY_FROM_YEAR else None)
+    def _exemption_orders(connection, tax_subject_id: str) -> tuple[ExemptionOrder, ...]:
+        """Alle eingetragenen Aufträge samt früheren Ständen; was an einem Tag gilt, entscheidet application/exemption_orders."""
+        return tuple(ExemptionOrder(tax_subject_id, row["tax_year"], date.fromisoformat(row["valid_from"]),
+                                    date.fromisoformat(row["valid_to"]) if row["valid_to"] else None,
+                                    ExactValue(row["amount_decimal"]), row["revision"])
+                     for row in connection.execute("SELECT tax_year,valid_from,valid_to,amount_decimal,revision FROM exemption_orders "
+                                                   "WHERE tax_subject_id=?", (tax_subject_id,)))
 
     def get_latest_exemption_order(self, tax_subject_id: str, tax_year: int) -> ExemptionOrder | None:
         """Nur der für dieses Jahr selbst eingetragene Auftrag; der fortgeltende steht in get_tax_summary."""
@@ -9586,6 +9642,7 @@ class SQLiteStore:
         as_of = as_of or date(tax_year, 12, 31)
         if as_of.year != tax_year:
             raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Stichtag muss im abgefragten Steuerjahr liegen")
+        from portman_v10.application.exemption_orders import order_on
         from portman_v10.infrastructure.tax_notices import distinct_notices, last_state
 
         connection = self.connect()
@@ -9593,13 +9650,7 @@ class SQLiteStore:
             if connection.execute("SELECT 1 FROM tax_subjects WHERE tax_subject_id=?", (tax_subject_id,)).fetchone() is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Steuerbezug nicht gefunden")
             revision = connection.execute("SELECT data_revision FROM app_state WHERE singleton=1").fetchone()[0]
-            order_row = connection.execute(
-                "SELECT * FROM exemption_orders WHERE tax_subject_id=? AND tax_year=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>=?) ORDER BY revision DESC LIMIT 1",
-                (tax_subject_id, tax_year, as_of.isoformat(), as_of.isoformat())).fetchone()
-            order = ExemptionOrder(tax_subject_id, tax_year, date.fromisoformat(order_row["valid_from"]),
-                                   date.fromisoformat(order_row["valid_to"]) if order_row["valid_to"] else None,
-                                   ExactValue(order_row["amount_decimal"]), order_row["revision"]
-                                   ) if order_row else self._continued_exemption_order(connection, tax_subject_id, tax_year)
+            order = order_on(self._exemption_orders(connection, tax_subject_id), as_of)
             rows = connection.execute(
                 "SELECT DISTINCT s.* FROM tax_consumption_statements s JOIN tax_consumption_sources src ON src.statement_id=s.statement_id "
                 "WHERE s.tax_subject_id=? AND s.tax_year=? AND (s.as_of IS NULL OR s.as_of<=?) ORDER BY s.as_of,s.statement_id",
@@ -11596,12 +11647,12 @@ class SQLiteStore:
             connection.close()
 
     def count_doubtful_purchases(self) -> int:
-        """V10-481: Käufe mit Stücken laut Beleg, zu denen eine gleich hohe Gutschrift ohne Verkaufsbeleg vorliegt."""
+        """V10-481: Käufe mit Stücken laut Beleg oder Einlieferung von Hand, zu denen eine gleich hohe Gutschrift ohne Verkaufsbeleg vorliegt."""
         from portman_v10.infrastructure.online_purchases import doubtful_purchases
 
         connection = self.connect()
         try:
-            return len(doubtful_purchases(connection))
+            return len(doubtful_purchases(self, connection))
         finally:
             connection.close()
 
@@ -13980,6 +14031,8 @@ class SQLiteStore:
 
         Je Fonds/ETF mit Bestand am Stichtag: Obergrenze ohne Deckel und Schätzung mit dem letzten belegten Kurs; je
         Steuerbezug Summe gegen den Freistellungsauftrag des Zuflussjahres und erwartete Steuer (E2/E4). Nur lesend."""
+        from portman_v10.application.contracts import EXEMPTION_CARRY_FROM_YEAR
+        from portman_v10.application.exemption_orders import order_on, previous_order
         from portman_v10.application.advance_tax import (
             advance_per_unit, expected_tax_without_church_tax, taxable_after_partial_exemption, weighted_units)
         from portman_v10.application.contracts import AdvanceTaxForecast, AdvanceTaxForecastLine, AdvanceTaxForecastSubject
@@ -14084,25 +14137,25 @@ class SQLiteStore:
                 reasons.append("Depot keinem oder mehreren Steuerbezügen zugeordnet")
             else:
                 summary = self.get_tax_summary(subject.tax_subject_id, year + 1)
-                available = summary.available if summary.order is not None else None
-                carried = summary.order if summary.order is not None and summary.order.carried_from is not None else None
-                if summary.order is None:
+                order_connection = self.connect()
+                try:
+                    entered = self._exemption_orders(order_connection, subject.tax_subject_id)
+                finally:
+                    order_connection.close()
+                # V10-492: Es zählt der Auftrag am Zuflusstag, nicht der am Jahresende.
+                order = order_on(entered, date(year + 1, 1, 2)) or summary.order
+                if order is None and year + 1 < EXEMPTION_CARRY_FROM_YEAR and all(item.tax_year != year + 1 for item in entered):
                     # Die Prognose schreibt auch in früheren Jahren den zuletzt erfassten unbefristeten Auftrag fort.
-                    order_connection = self.connect()
-                    try:
-                        carried = self._carried_exemption_order(order_connection, subject.tax_subject_id, year + 1)
-                    finally:
-                        order_connection.close()
-                if carried is not None:
-                    reasons.append(f"Freistellungsauftrag {carried.carried_from} mangels neuerer Angabe für {year + 1} fortgeschrieben")
-                if summary.order is None and carried is not None:
-                    available = carried.amount
-                elif summary.order is None:
+                    order = previous_order(entered, year + 1)
+                available = summary.available if order is not None and order == summary.order else None
+                if order is not None and order.carried_from is not None:
+                    reasons.append(f"Freistellungsauftrag {order.carried_from} mangels neuerer Angabe für {year + 1} fortgeschrieben")
+                if order is None:
                     reasons.append(f"Freistellungsauftrag {year + 1} nicht erfasst")
-                elif available is None and not summary.consumptions:
+                elif available is None and (not summary.consumptions or summary.order is None and order.carried_from is not None):
                     # Vor dem Zufluss (erster Werktag des Folgejahres) ist der Auftrag des Zuflussjahres meist unberührt.
-                    available = summary.order.amount
-                    if carried is None:
+                    available = order.amount
+                    if order.carried_from is None:
                         reasons.append(f"Freistellungsauftrag {year + 1} ohne belegten Verbrauch – voller Auftrag angesetzt")
                 elif available is None:
                     reasons.append(f"Verfügbarer Freistellungsauftrag {year + 1} unbekannt")
