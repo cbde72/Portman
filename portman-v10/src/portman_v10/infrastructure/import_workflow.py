@@ -3307,6 +3307,18 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return list_statement_gaps(self.store)
 
+    def preview_opening_correction(self, manual_booking_ids=()):
+        """V10-500: Wirkung der Startsaldo-Korrektur, ohne zu speichern."""
+        from portman_v10.infrastructure.opening_history import preview_opening_correction
+
+        return preview_opening_correction(self.store, manual_booking_ids)
+
+    def apply_opening_correction(self, manual_booking_ids, expected_data_revision):
+        """V10-500: Startsalden berichtigen und Ausgleichsbuchungen in einem Schritt entfernen."""
+        from portman_v10.infrastructure.opening_history import apply_opening_correction
+
+        return apply_opening_correction(self.store, manual_booking_ids, expected_data_revision)
+
     def get_import_statement_gaps(self, import_id):
         """V10-499: vor der Übernahme der Vergleich der Vorschau, danach die noch offenen Lücken ihrer Konten."""
         from portman_v10.infrastructure.statement_gaps import preview_statement_gaps

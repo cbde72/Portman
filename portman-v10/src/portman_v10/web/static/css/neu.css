@@ -1240,6 +1240,7 @@ footer span { min-width: 0; overflow-wrap: anywhere; }
 /* Import (V10-389) */
 html:not(.js) .import-view .js-only { display: none; }
 .alert.statement-gap { margin-bottom: 12px; }
+.opening-fix .card { margin-bottom: 14px; padding: 18px 20px; } .opening-fix .card h2 { margin: 0 0 10px; font-size: 1.05rem; }
 .import-drop { display: grid; justify-items: center; gap: 10px; padding: 40px 24px; text-align: center; border: 2px dashed var(--border); transition: border-color .15s, background .15s; }
 .import-drop > .i { width: 36px; height: 36px; color: var(--accent); }
 .import-drop p { margin: 0; } .import-drop-title { font-size: var(--type-4); font-weight: 600; }

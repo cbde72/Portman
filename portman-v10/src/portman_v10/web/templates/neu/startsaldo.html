@@ -1,0 +1,39 @@
+{% extends "neu/base.html" %}
+{% block title %}Startsaldo berichtigen{% endblock %}
+{% block content %}
+<div class="analysis-view import-view opening-fix">
+  <header class="analysis-head"><h1 class="page-title">Startsaldo berichtigen</h1></header>
+  <div class="analysis-body">
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    {% if not plan %}{% if not error %}<p class="note">Kein Startsaldo ist zu berichtigen. <a href="{{ url_for('neu_import_page') }}">Zum Import</a></p>{% endif %}
+    {% else %}
+    <p>Der Startsaldo des ersten Auszugs gilt bei diesen Konten einen Tag zu spät. Die Buchungen dieses Tages fehlen deshalb im Kontostand.</p>
+    {% if plan.manual %}
+    <form method="get" class="card">
+      <h2>Manuelle Buchungen</h2>
+      <p class="note">Entferne nur Buchungen, die du zum Ausgleich dieses Fehlers erfasst hast.</p>
+      {% for item in plan.manual %}<p><label><input type="checkbox" name="buchung" value="{{ item.id }}"{% if item.selected %} checked{% endif %}> {{ item.day.strftime('%d.%m.%Y') }} · {{ item.name }} · {{ item.amount }}{% if item.text %} · {{ item.text }}{% endif %}</label></p>{% endfor %}
+      <button class="btn">Vorschau aktualisieren</button>
+    </form>{% endif %}
+    <section class="card">
+      <h2>Kontostände heute</h2>
+      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th>Konto</th><th>Startsaldo gilt ab</th><th class="num">Bisher</th><th class="num">Danach</th></tr></thead><tbody>
+      {% for item in plan.accounts %}<tr><td>{{ item.name }}</td><td>{% if item.new_day %}{{ item.new_day.strftime('%d.%m.%Y') }}{% if item.old_day %} (bisher {{ item.old_day.strftime('%d.%m.%Y') }}){% endif %}{% else %}unverändert{% endif %}</td><td class="num">{{ item.before }}</td><td class="num">{% if item.changed %}<strong>{{ item.after }}</strong>{% else %}{{ item.after }}{% endif %}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    {% if plan.closings %}<section class="card">
+      <h2>Umbuchungen, die entfallen</h2>
+      <p class="note">Diese Restsalden gab es nicht; die Umbuchung wird auf beiden Konten entfernt.</p>
+      <ul>{% for item in plan.closings %}<li>{{ item.day.strftime('%d.%m.%Y') }} · {{ item.name }} · {{ item.amount }}</li>{% endfor %}</ul>
+    </section>{% endif %}
+    {% for name in plan.gaps %}<p class="alert" role="alert">{{ name }}: Auch danach passt ein Auszug nicht zum Kontostand.</p>{% endfor %}
+    <form method="post" class="card">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_data_revision" value="{{ plan.revision }}">
+      {% for item in plan.manual if item.selected %}<input type="hidden" name="buchung" value="{{ item.id }}">{% endfor %}
+      <p><label><input type="checkbox" name="bestaetigt" value="ja" required> Die Kontostände unter „Danach“ stimmen mit der Bank überein.</label></p>
+      <button class="btn btn-primary">Berichtigen</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
