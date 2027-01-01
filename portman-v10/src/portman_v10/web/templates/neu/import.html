@@ -10,6 +10,7 @@
   <div class="analysis-body">
     {% for kind, message in get_flashed_messages(with_categories=true, category_filter=["import-ok", "import-fehler"]) %}<p class="{{ 'alert' if kind == 'import-fehler' else 'notice' }}" role="status">{{ message }}</p>{% endfor %}
     {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    <div id="statement-gaps" data-url="{{ url_for('neu_import_gaps') }}" aria-live="polite">{% include "neu/_saldenluecken.html" %}</div>
 
     {% if view == "neu" %}
     <form method="post" action="{{ url_for('neu_import_file') }}" enctype="multipart/form-data" id="import-form">

@@ -2282,6 +2282,12 @@ class FakeService(OfflineOnlineService):
     def save_household_rules(self, values):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Das Haushaltsbuch ist in der Testanwendung nicht verfügbar.")
 
+    def list_statement_gaps(self):
+        return ()
+
+    def get_import_statement_gaps(self, import_id):
+        return ()
+
     def get_hints(self, as_of):
         raise ApplicationError(ErrorCode.NOT_FOUND, "Hinweise sind in der Testanwendung nicht verfügbar.")
 

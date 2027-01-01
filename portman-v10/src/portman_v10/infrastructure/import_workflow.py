@@ -54,6 +54,15 @@ from .online_service import OnlineServiceMixin
 CLOSING_BALANCE = re.compile(r'closing_balance"\s*:\s*\{')  # belegter Abschlusssaldo in einer gespeicherten Vorschau
 
 
+def _earlier_closings(history, opening: date | None, closing: date | None) -> list:
+    """Frühere Abschlüsse eines Kontos. Der Alte Saldo trägt bei lückenlosen Auszügen den Tag des vorherigen Abschlusses;
+    dieser zählt deshalb mit (V10-499), nicht aber ein Auszug mit demselben Abschlusstag wie der eigene."""
+    if opening is None or opening == closing:
+        reference = opening or closing
+        return [entry for entry in history if entry[0] < reference]
+    return [entry for entry in history if entry[0] <= opening]
+
+
 class ImportWorkflow(OnlineServiceMixin):
     """Lokaler Adapter: Bytes ablegen, Hintergrundjob verarbeiten, Vorschau lesen."""
 
@@ -445,8 +454,8 @@ class ImportWorkflow(OnlineServiceMixin):
                         or not reference or not movement.section_opening_balance or not movement.section_currency):
                     updated_movements.append(movement)
                     continue
-                earlier = [entry for entry in history.get((movement.account_id, movement.section_currency), ())
-                           if entry[0] < reference]
+                earlier = _earlier_closings(history.get((movement.account_id, movement.section_currency), ()),
+                                            movement.section_opening_date, movement.section_closing_date)
                 if not earlier:
                     updated_movements.append(replace(movement, section_chain_status="unknown",
                                                      section_chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
@@ -471,8 +480,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 if not (section.account_id and reference and section.opening_balance and section.currency):
                     sections.append(section)
                     continue
-                earlier = [entry for entry in history.get((section.account_id, section.currency), ())
-                           if entry[0] < reference]
+                earlier = _earlier_closings(history.get((section.account_id, section.currency), ()),
+                                            section.opening_date, section.closing_date)
                 if not earlier:
                     sections.append(replace(section, chain_status="unknown",
                                             chain_message="Kein früherer zugeordneter Kontoabschnitt zum Abgleich vorhanden."))
@@ -3291,6 +3300,22 @@ class ImportWorkflow(OnlineServiceMixin):
         result = save_everyday(self.store.path.parent, value)
         self._setting_saved("Pauschbetrag und Sparziel")
         return result
+
+    def list_statement_gaps(self):
+        """V10-499: aktive Geldkonten, deren jüngste Auszüge nicht an den gebuchten Stand anschließen."""
+        from portman_v10.infrastructure.statement_gaps import list_statement_gaps
+
+        return list_statement_gaps(self.store)
+
+    def get_import_statement_gaps(self, import_id):
+        """V10-499: vor der Übernahme der Vergleich der Vorschau, danach die noch offenen Lücken ihrer Konten."""
+        from portman_v10.infrastructure.statement_gaps import preview_statement_gaps
+
+        preview = self.get_import_preview(import_id)
+        if self.get_commit_report(import_id) is None:
+            return preview_statement_gaps(self.store, preview)
+        accounts = {section.account_id for document in preview.documents for section in document.account_sections}
+        return tuple(gap for gap in self.list_statement_gaps() if gap.account_id in accounts)
 
     def get_hints(self, as_of):
         """V10-388: Laufzeiten, Freistellung, Zielgewichte, ausgebliebene Dividenden und Konten ohne neue Buchungen."""

@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 import re
@@ -76,7 +77,9 @@ class WebImportListTests(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
-        page = self.store.search_imports(status="pending", bank="alpha", date_from="2026-01-01", date_to="2026-12-31")
+        today = date.today()
+        page = self.store.search_imports(status="pending", bank="alpha", date_from=(today - timedelta(days=1)).isoformat(),
+                                         date_to=(today + timedelta(days=1)).isoformat())
         self.assertEqual([item.import_id for item in page.items], [job.import_id])
         self.assertEqual(page.items[0].bank, "bank.alpha")
         self.assertEqual(self.store.search_imports(status="pending", bank="missing").items, ())

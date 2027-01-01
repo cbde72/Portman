@@ -17,7 +17,7 @@
   {% endfor %}</ul>
   {% elif not data.failed %}<div class="card empty" id="ev-no-hints"><p class="empty-title">Zurzeit ist nichts zu tun.</p></div>{% endif %}
   {% if data.failed %}<p class="alert" role="alert">Nicht prüfbar: {{ data.failed|join(", ") }}.</p>{% endif %}
-  <p class="note">Geprüft werden Laufzeiten (45 Tage im Voraus), Freistellungsaufträge, Zielgewichte, ausgebliebene Dividenden im Vergleich zum Vorjahr, Konten ohne neue Buchungen und Kursquellen, die seit mehreren Werktagen nichts liefern.{% if not data.targets_set %} Für die Zielgewichte sind noch keine <a href="{{ url_for('neu_analysis_page', tab='ziele') }}#an-classes">Ziele gespeichert</a>.{% endif %}</p>
+  <p class="note">Geprüft werden Kontosalden gegen die Auszüge, Laufzeiten (45 Tage im Voraus), Freistellungsaufträge, Zielgewichte, ausgebliebene Dividenden im Vergleich zum Vorjahr, Konten ohne neue Buchungen und Kursquellen, die seit mehreren Werktagen nichts liefern.{% if not data.targets_set %} Für die Zielgewichte sind noch keine <a href="{{ url_for('neu_analysis_page', tab='ziele') }}#an-classes">Ziele gespeichert</a>.{% endif %}</p>
 
   {% elif view == "monat" and data %}
   <div class="section-head"><h2 class="section-title">{{ data.title }}{% if data.running %} <span class="chip">bis {{ data.until }}</span>{% endif %}</h2>

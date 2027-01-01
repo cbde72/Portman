@@ -3,6 +3,8 @@
 Der Auszug druckt je Buchung Datum, Beschreibung (Gegenpartei, Gegenkonto-IBAN, Verwendungszweck), Betrag und den
 laufenden Kontostand. Jede Buchung wird gegen den laufenden Kontostand, die Saldenkette und die Übersicht geprüft;
 Abweichungen werden gemeldet, nicht korrigiert.
+
+0.72.0: Chase schreibt Zinsen netto gut und nennt die einbehaltenen Steuern nur als Folgezeilen („Steuerabzüge:“).
 """
 
 from datetime import date, timedelta
@@ -12,6 +14,7 @@ import re
 from portman_parsers.api import (
     Account, AccountBalance, AccountFunction, AccountType, CashMovement, CashMovementType, CashStatus, Detection,
     Evidence, FieldValue, FinancialEvent, Issue, IssueNature, IssueSeverity, MissingValue, ParsedDocument, PdfDocument,
+    TaxComponent, TaxEvent,
 )
 from portman_parsers.registry.allowlist import APPROVED_PLUGINS
 from portman_parsers.utilities import stable_id
@@ -35,6 +38,11 @@ MARKER = re.compile(rf"^(?P<label>Startsaldo|Endsaldo)\s+(?P<amount>-?{AMOUNT})\
 COUNTERPARTY_IBAN = re.compile(r"^IBAN:\s*(?P<iban>[A-Z]{2}(?:\s*[0-9A-Z]){13,32})$")
 PAGE_FOOTER = re.compile(r"^Seite\s+\d+\s+von\s+\d+$")
 SECTION_END = re.compile(r"^Zinsen$")
+TAX_HEADER = re.compile(r"^Steuerabz[uü]g", re.I)
+TAX_LINE = re.compile(rf"^(?P<amount>{AMOUNT})\s*€\s+(?P<label>\S.*)$")
+TAX_KINDS = ((re.compile(r"^Kapitalertrags?steuer$", re.I), "CAPITAL_GAINS_TAX"),
+             (re.compile(r"^Solidaritätszuschlag$", re.I), "SOLIDARITY_SURCHARGE"),
+             (re.compile(r"^Kirchensteuer$", re.I), "CHURCH_TAX"))
 
 
 def _money(value: str) -> Decimal:
@@ -70,6 +78,21 @@ def _kind(first_line: str, amount: Decimal) -> tuple[str, CashMovementType]:
     if "steuer" in text or "solidarit" in text:
         return ("TAX_REFUND", CashMovementType.TAX_REFUND) if amount >= 0 else ("TAX_DEBIT", CashMovementType.TAX_DEBIT)
     return "CASH_BOOKING", CashMovementType.DEPOSIT if amount >= 0 else CashMovementType.WITHDRAWAL
+
+
+def _withheld_taxes(details) -> tuple[tuple[str, Decimal], ...] | None:
+    """Steuerarten und Beträge nach „Steuerabzüge:“; leer ohne Steuerangabe, None bei nicht sicher lesbarer Angabe."""
+    header = next((index for index, line in enumerate(details) if TAX_HEADER.match(line)), None)
+    if header is None:
+        return None if any("steuer" in line.casefold() or "solidarit" in line.casefold() for line in details) else ()
+    found = []
+    for line in details[header + 1:]:
+        match = TAX_LINE.match(line)
+        kind = next((kind for pattern, kind in TAX_KINDS if pattern.match(match["label"].strip())), None) if match else None
+        if kind is None or any(kind == known for known, _amount in found):
+            return None
+        found.append((kind, _money(match["amount"])))
+    return tuple(found) if any(kind == "CAPITAL_GAINS_TAX" for kind, _amount in found) else None
 
 
 class ChasePlugin:
@@ -165,8 +188,28 @@ class ChasePlugin:
                                 account_id=account_id, movement_type=move_type, evidence_ids=(row_ev.evidence_id,),
                                 status_evidence_ids=(row_ev.evidence_id,), booking_date=booking_day,
                                 booking_date_evidence_ids=(row_ev.evidence_id,))
+            taxes = ()
+            if kind == "INTEREST_CREDIT":
+                withheld = _withheld_taxes(details)
+                if withheld is None:
+                    issues.append(Issue(stable_id("issue", document.document_id, "CHASE_TAX_UNRECOGNIZED", index),
+                                        "CHASE_TAX_UNRECOGNIZED", IssueSeverity.WARNING,
+                                        "Die Steuerabzüge einer Chase-Zinsgutschrift konnten nicht sicher gelesen werden; "
+                                        "der Betrag ist übernommen, die Steuer fehlt.", evidence_id=row_ev.evidence_id,
+                                        event_id=event_id, nature=IssueNature.MISSING_INFORMATION))
+                elif withheld:
+                    # Gutschrift ist netto: Ertrag vor Steuern = Gutschrift + gedruckte Abzüge.
+                    proof, deducted = (row_ev.evidence_id,), sum((value for _kind, value in withheld), Decimal("0"))
+                    taxes = (TaxEvent(
+                        stable_id("tax", event_id), event_id, "INTEREST_TAX",
+                        tuple(TaxComponent(tax_kind, value, "EUR", proof) for tax_kind, value in withheld),
+                        cash_movement_id=cash.movement_id, account_id=account_id, bank_id="chase",
+                        booking_date=booking_day, tax_year=booking_day.year, accrual_date=booking_day,
+                        gross_income=amount + deducted, assessment_basis=amount + deducted, actually_withheld_tax=deducted,
+                        evidence_ids=proof, assessment_basis_evidence_ids=proof, tax_year_evidence_ids=proof,
+                        accrual_date_evidence_ids=proof),)
             events.append(FinancialEvent(
-                event_id, document.document_id, kind, booking_day, cash_movements=(cash,),
+                event_id, document.document_id, kind, booking_day, cash_movements=(cash,), tax_events=taxes,
                 evidence_ids=(row_ev.evidence_id,),
                 counterparty=counterparty, counterparty_evidence_ids=(row_ev.evidence_id,) if party else (),
                 purpose=purpose, purpose_evidence_ids=(row_ev.evidence_id,) if purpose is not MissingValue.UNKNOWN else ()))

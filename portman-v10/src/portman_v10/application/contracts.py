@@ -858,6 +858,18 @@ class ImportJob:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementGap:
+    """V10-499: Startsaldo eines Auszugs weicht vom gebuchten Stand ab; ``difference`` = Auszug minus Portman."""
+    account_id: str
+    currency: str
+    day: date
+    stated: str
+    booked: str
+    difference: str
+    last_match: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class PreviewAccountSection:
     section_id: str
     account_id: str | None
@@ -4107,6 +4119,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_everyday_settings(self): ...
     def save_everyday_settings(self, value): ...
     def get_hints(self, as_of: date): ...
+    def list_statement_gaps(self) -> tuple[StatementGap, ...]: ...
+    def get_import_statement_gaps(self, import_id: str) -> tuple[StatementGap, ...]: ...
     def get_month_report(self, year: int, month: int, today: date): ...
     def get_exemption_plan(self, as_of: date): ...
     def get_savings_projection(self, goal, today: date): ...

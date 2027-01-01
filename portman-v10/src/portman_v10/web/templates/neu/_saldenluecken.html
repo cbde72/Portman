@@ -1,0 +1,2 @@
+{# V10-499: Auszüge, deren Startsaldo nicht an den gebuchten Kontostand anschließt; ohne Lücke leer. #}
+{% for gap in statement_gaps %}<div class="alert warning statement-gap" role="alert"><strong>{{ gap.title }}</strong><br>{{ gap.text }} <a href="{{ gap.link }}">{{ gap.action }}</a></div>{% endfor %}

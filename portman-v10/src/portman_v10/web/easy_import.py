@@ -16,6 +16,7 @@ from flask import abort, current_app, flash, jsonify, redirect, render_template,
 
 from portman_v10.application.contracts import ApplicationError, CommitImport, ConflictDecision, DocumentUpload, ErrorCode, ImportStart
 from portman_v10.web.neu import de_number
+from portman_v10.web.statement_gaps import gap_views
 from portman_v10.web.transactions import KIND_LABELS, short_description
 
 VIEWS = (("neu", "Importieren"), ("klaeren", "Zu klären"), ("verlauf", "Verlauf"))
@@ -30,7 +31,10 @@ def _count(value: int, one: str, many: str) -> str:
     return f"{value} {one if value == 1 else many}"
 
 
-def register_easy_import(app, workflow, *, rules, read_upload, chrome) -> None:
+def register_easy_import(app, workflow, *, rules, read_upload, chrome, all_accounts) -> None:
+    def open_gaps() -> tuple[dict, ...]:
+        return gap_views(workflow.list_statement_gaps, all_accounts)
+
     def data_revision() -> int:
         return workflow.list_imports(None, 1).data_revision
 
@@ -273,8 +277,13 @@ def register_easy_import(app, workflow, *, rules, read_upload, chrome) -> None:
             data = clarify_view() if view == "klaeren" else history_view() if view == "verlauf" else None
         except ApplicationError as failure:
             error = "Die Liste hat sich geändert. Bitte neu laden." if failure.code == ErrorCode.STALE_REVISION else failure.message
-        return render_template("neu/import.html", active="neu_import_page", views=VIEWS, view=view, data=data, error=error, outcomes=OUTCOMES,
+        return render_template("neu/import.html", active="neu_import_page", views=VIEWS, view=view, data=data, error=error, outcomes=OUTCOMES, statement_gaps=open_gaps(),
                                history_status=HISTORY_STATUS, waiting=len(open_imports()) if view != "klaeren" else (data or {}).get("imports", 0), **chrome())
+
+    @app.get("/neu/import/salden")
+    def neu_import_gaps():
+        """Offene Saldenlücken als Seitenausschnitt; nach einem Import neu geladen (V10-499)."""
+        return render_template("neu/_saldenluecken.html", statement_gaps=open_gaps())
 
     @app.post("/neu/import/datei")
     def neu_import_file():

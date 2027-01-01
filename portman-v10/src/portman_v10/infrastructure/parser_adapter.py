@@ -1549,7 +1549,8 @@ class PortmanParserAdapter:
         Zinsgutschrift, Steuerbelastung und Überweisung werden als CASH_BOOKING übergeben, damit Kein-Treffer-,
         Dubletten- und Neuanlageprüfung der Kontoauszüge greifen. Die Art bleibt nur als Vorgangstext im
         Verwendungszweck erhalten; Steuer- und Entgeltdetails werden nicht übernommen (die Geldbewegung trägt sie).
-        Ausnahme ``keep_tax_lines`` (P11): reine Steuerzeilen behalten ihre Steuerkomponente (Erstattung: negativ bei den Vorschaukomponenten).
+        Ausnahme ``keep_tax_lines`` (P11): reine Steuerzeilen behalten ihre Steuerkomponente (Erstattung: negativ bei den Vorschaukomponenten),
+        V10-498 ebenso eine Nettozinsgutschrift mit gedruckten Abzügen (Chase).
         ``purpose_only`` (Kreditkartenabrechnung): Betrag steht vor dem Text, der Parserzweck ist bereits die Vorgangsangabe.
         """
         excerpt_by_id = {item.evidence_id: item.excerpt for item in result.evidence}
@@ -1566,7 +1567,7 @@ class PortmanParserAdapter:
             # pbb (4.77): ein über Folgezeilen fortgesetzter Zweck beginnt bereits mit dem Vorgangstext der ersten Zeile.
             parts = (purpose,) if operation and isinstance(purpose, str) and purpose.startswith(operation) else (operation, purpose)
             text = " – ".join(part for part in dict.fromkeys(parts) if part) or MissingValue.UNKNOWN
-            taxes = event.tax_events if keep_tax_lines and event.kind in {"TAX_DEBIT", "TAX_REFUND"} else ()
+            taxes = event.tax_events if keep_tax_lines and event.kind in {"TAX_DEBIT", "TAX_REFUND", "INTEREST_CREDIT"} else ()
             booking = replace(event, kind="CASH_BOOKING", tax_events=taxes, fee_events=(), purpose=text,
                               purpose_evidence_ids=tuple(dict.fromkeys((*event.evidence_ids[:1], *event.purpose_evidence_ids))))
             if purpose_only and len(event.cash_movements) > 1:

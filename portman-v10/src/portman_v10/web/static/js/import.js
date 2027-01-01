@@ -91,6 +91,12 @@
       busy = false;
       drop.classList.remove('is-busy');
       password.value = '';
+      // Erst nach allen Dateien: Ein später gelesener Auszug kann eine Saldenlücke schließen.
+      const gaps = $('statement-gaps');
+      try {
+        const response = await fetch(gaps.dataset.url, { credentials: 'same-origin' });
+        if (response.ok) gaps.innerHTML = await response.text();
+      } catch (_) { /* Die Hinweise zeigen die Lücke weiterhin */ }
       const waiting = outcomes.filter((entry) => entry.outcome.status === 'klaeren').length;
       text.textContent = `Fertig: ${queue.length} ${queue.length === 1 ? 'Datei' : 'Dateien'} verarbeitet.${rest}`;
       $('import-clarify-link').hidden = !waiting;

@@ -110,13 +110,14 @@ def stale_accounts(activity, as_of: date) -> tuple[StaleAccount, ...]:
 # Hinweise ------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class Hint:
-    kind: str                          # laufzeit, rebalancing, dividende, konto, freistellung, kursmarke, kursquelle
+    kind: str                          # laufzeit, rebalancing, dividende, konto, freistellung, kursmarke, kursquelle, saldo
     urgent: bool
     subject: str                       # Konto-, Wertpapier- oder Klassenschlüssel
     day: date | None = None
     amount: RationalAmount | None = None
     days: int | None = None
     note: str = ""
+    gap: object | None = None          # StatementGap bei „saldo“
 
 
 @dataclass(frozen=True, slots=True)
