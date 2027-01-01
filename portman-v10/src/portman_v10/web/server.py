@@ -78,6 +78,7 @@ from portman_v10.web.cash_bookings import (
 )
 from portman_v10.web.deliveries import DELIVERY_FIELDS, KIND_LABELS as DELIVERY_KIND_LABELS, delivery_input_from_form, delivery_rows
 from portman_v10.web.overview import STEPS, parse_anchor, shift
+from portman_v10.web.opening_history import register_opening_history
 from portman_v10.web.statement_gaps import gap_views
 from portman_v10.web.holdings import line_view, parse_as_of
 
@@ -6822,6 +6823,9 @@ def create_app(
                                        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
 
     from portman_v10.web.easy_import import register_easy_import
+    register_opening_history(app, workflow, all_accounts=all_accounts, chrome=lambda: {
+        "nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
     register_easy_import(app, workflow, read_upload=read_pdf, all_accounts=all_accounts, rules=SimpleNamespace(
         auto_actions=_auto_actions, bulk_links=_bulk_links, resolved=_resolved, link_targets=_link_targets,
         account_label=_account_label, no_decision=NO_DECISION_STATUSES),

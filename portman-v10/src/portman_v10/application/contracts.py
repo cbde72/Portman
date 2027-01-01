@@ -867,6 +867,39 @@ class StatementGap:
     booked: str
     difference: str
     last_match: date | None = None
+    undercounted_start: bool = False  # V10-500: erste Buchungen fehlen im Saldo, Startsaldo ist berichtigbar
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningCorrectionAccount:
+    """V10-500: Konto einer Startsaldo-Korrektur mit heutigem Stand vorher und nachher."""
+    account_id: str
+    currency: str
+    old_opening: date | None
+    new_opening: date | None
+    balance_before: str | None
+    balance_after: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningCorrectionEntry:
+    entry_id: str
+    account_id: str
+    day: date
+    amount: str
+    currency: str
+    text: str | None
+    selected: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningCorrection:
+    """Ergebnis bzw. Vorschau: Konten, entfallende Kontoauflösungen, wählbare manuelle Buchungen, verbleibende Lücken."""
+    accounts: tuple[OpeningCorrectionAccount, ...]
+    closings: tuple[OpeningCorrectionEntry, ...]
+    manual_bookings: tuple[OpeningCorrectionEntry, ...]
+    remaining_gaps: tuple[StatementGap, ...]
+    data_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -4121,6 +4154,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     def get_hints(self, as_of: date): ...
     def list_statement_gaps(self) -> tuple[StatementGap, ...]: ...
     def get_import_statement_gaps(self, import_id: str) -> tuple[StatementGap, ...]: ...
+    def preview_opening_correction(self, manual_booking_ids: tuple[str, ...] = ()) -> OpeningCorrection | None: ...
+    def apply_opening_correction(self, manual_booking_ids: tuple[str, ...], expected_data_revision: int) -> OpeningCorrection: ...
     def get_month_report(self, year: int, month: int, today: date): ...
     def get_exemption_plan(self, as_of: date): ...
     def get_savings_projection(self, goal, today: date): ...

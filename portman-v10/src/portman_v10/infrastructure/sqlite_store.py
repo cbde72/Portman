@@ -2426,9 +2426,12 @@ class SQLiteStore:
         return {(account_id, currency) for _document_id, account_id, currency, _date, _balance in rows}
 
     @staticmethod
-    def _refresh_report_openings(connection, keys, now: str) -> set:
+    def _refresh_report_openings(connection, keys, now: str, *, redate: bool = False) -> set:
         """Eröffnungsbestand je Geldkonto = Alter Saldo des frühesten übernommenen Finanzreports, zum Folgetag.
 
+        V10-500: Enthält dieser Report Buchungen vom Tag seines Alten Saldos, gilt die Eröffnung schon ab diesem Tag, sonst
+        fehlten sie im Saldo. Bereits gespeicherte Eröffnungen desselben Reports stellt nur die Startsaldo-Korrektur um
+        (``redate``), weil Ausgleichsbuchungen daran hängen können.
         Manuelle Eröffnungen haben Vorrang; ohne passenden Report entfällt die automatische Eröffnung. Liefert die
         (Konto, Währung)-Paare, deren Eröffnung sich geändert hat."""
         changed = set()
@@ -2444,7 +2447,16 @@ class SQLiteStore:
                     "WHERE b.account_id=? AND b.currency=? ORDER BY b.opening_date,b.import_id,b.document_id LIMIT 1",
                     (account_id, currency)).fetchone()
                 if row is not None:
-                    effective = (date.fromisoformat(row["opening_date"]) + timedelta(days=1)).isoformat()
+                    effective = following = (date.fromisoformat(row["opening_date"]) + timedelta(days=1)).isoformat()
+                    if connection.execute(
+                            "SELECT 1 FROM event_documents d JOIN positions p ON p.event_id=d.event_id WHERE d.document_id=? AND p.account_id=? "
+                            "AND p.currency=? AND p.effective_date=? AND p.instrument_id IS NULL AND NOT EXISTS(SELECT 1 FROM opening_entries o "
+                            "WHERE o.event_id=d.event_id) LIMIT 1", (row["document_id"], account_id, currency, row["opening_date"])).fetchone() \
+                            and (redate or connection.execute(
+                                "SELECT 1 FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE o.source_kind='report' "
+                                "AND p.account_id=? AND p.currency=? AND o.import_id=? AND o.document_id=? AND o.effective_date=?",
+                                (account_id, currency, row["import_id"], row["document_id"], following)).fetchone() is None):
+                        effective = row["opening_date"]
                     desired = (effective, row["opening_balance_decimal"], row["import_id"], row["document_id"], row["opening_date"])
             existing = connection.execute(
                 "SELECT o.opening_id,o.event_id,o.position_id,o.effective_date,o.import_id,o.document_id,p.amount_decimal "

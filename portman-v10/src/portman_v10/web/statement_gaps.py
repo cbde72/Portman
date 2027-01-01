@@ -15,6 +15,12 @@ def gap_view(gap, account_name: str) -> dict:
 
     more = not gap.difference.startswith("-")
     since = f" Zuletzt passte der Auszug mit Startsaldo vom {gap.last_match:%d.%m.%Y}." if gap.last_match else ""
+    if gap.undercounted_start:
+        return {
+            "title": f"{account_name}: Startsaldo gilt einen Tag zu spät",
+            "text": f"Die ersten Buchungen des Kontos fehlen im Kontostand. Am {gap.day:%d.%m.%Y} nennt der Auszug {money(gap.stated)}, "
+                    f"gebucht sind {money(gap.booked)}.",
+            "link": url_for("neu_opening_correction_page"), "action": "Korrektur prüfen"}
     return {
         "title": f"{account_name}: Auszug schließt nicht an den Kontostand an",
         "text": f"Der Startsaldo vom {gap.day:%d.%m.%Y} ist {money(gap.stated)}, gebucht sind {money(gap.booked)}: "

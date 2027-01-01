@@ -2285,6 +2285,12 @@ class FakeService(OfflineOnlineService):
     def list_statement_gaps(self):
         return ()
 
+    def preview_opening_correction(self, manual_booking_ids=()):
+        return None
+
+    def apply_opening_correction(self, manual_booking_ids, expected_data_revision):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Kein Startsaldo ist zu berichtigen")
+
     def get_import_statement_gaps(self, import_id):
         return ()
 

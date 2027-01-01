@@ -6,6 +6,7 @@ Bestand, nicht mit dem Stand beim Import: Ist die Lücke geschlossen, entfällt 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 
 from portman_v10.application.contracts import ApplicationError, ErrorCode, StatementGap
@@ -38,25 +39,33 @@ def list_statement_gaps(store) -> tuple[StatementGap, ...]:
     """Je aktivem Geldkonto höchstens eine Lücke: der erste Auszug, seit dem die Salden bis heute nicht mehr passen.
 
     Passt der jüngste Auszug, ist nichts zu tun, auch wenn ein früherer abwich."""
-    found = []
     with store._review_reader() as connection:
         _require_current_index(connection)
-        statements: dict[tuple[str, str], dict[date, list[str]]] = {}
-        for account_id, currency, day, balance in connection.execute(
-                "SELECT b.account_id,b.currency,b.opening_date,b.opening_balance_decimal FROM report_section_balances b "
-                "JOIN imports i ON i.import_id=b.import_id AND i.status='committed' "
-                "JOIN accounts a ON a.account_id=b.account_id AND a.active=1 AND a.kind='cash'"):
-            statements.setdefault((account_id, currency), {}).setdefault(date.fromisoformat(day), []).append(balance)
-        for (account_id, currency), days in sorted(statements.items()):
-            first = last_match = None
-            for day in sorted(days, reverse=True):
-                results = [(stated, *_compare(store, connection, account_id, currency, day, stated)) for stated in days[day]]
-                if any(matches is not False for _stated, matches, _booked in results):
-                    last_match = day if any(matches for _stated, matches, _booked in results) else None
-                    break
-                first = (day, results[0][0], results[0][2])
-            if first is not None:
-                found.append(_gap(account_id, currency, *first, last_match))
+        return read_statement_gaps(store, connection)
+
+
+def read_statement_gaps(store, connection) -> tuple[StatementGap, ...]:
+    """Saldenlücken auf einer vorhandenen Verbindung, auch innerhalb einer laufenden Korrektur."""
+    from portman_v10.infrastructure.opening_history import has_undercounted_start
+
+    found = []
+    statements: dict[tuple[str, str], dict[date, list[str]]] = {}
+    for account_id, currency, day, balance in connection.execute(
+            "SELECT b.account_id,b.currency,b.opening_date,b.opening_balance_decimal FROM report_section_balances b "
+            "JOIN imports i ON i.import_id=b.import_id AND i.status='committed' "
+            "JOIN accounts a ON a.account_id=b.account_id AND a.active=1 AND a.kind='cash'"):
+        statements.setdefault((account_id, currency), {}).setdefault(date.fromisoformat(day), []).append(balance)
+    for (account_id, currency), days in sorted(statements.items()):
+        first = last_match = None
+        for day in sorted(days, reverse=True):
+            results = [(stated, *_compare(store, connection, account_id, currency, day, stated)) for stated in days[day]]
+            if any(matches is not False for _stated, matches, _booked in results):
+                last_match = day if any(matches for _stated, matches, _booked in results) else None
+                break
+            first = (day, results[0][0], results[0][2])
+        if first is not None:
+            found.append(replace(_gap(account_id, currency, *first, last_match),
+                                 undercounted_start=has_undercounted_start(connection, account_id, currency)))
     return tuple(found)
 
 
