@@ -3307,6 +3307,24 @@ class ImportWorkflow(OnlineServiceMixin):
 
         return list_statement_gaps(self.store)
 
+    def list_stored_prices(self, instrument_id, year=None):
+        """V10-501: gespeicherte und gelöschte Kurse eines Wertpapiers."""
+        from portman_v10.infrastructure.stored_prices import list_stored_prices
+
+        return list_stored_prices(self.store, instrument_id, year)
+
+    def delete_stored_prices(self, instrument_id, prices):
+        """V10-501: falsche Kurse löschen; der Abruf legt sie nicht wieder an."""
+        from portman_v10.infrastructure.stored_prices import delete_stored_prices
+
+        return delete_stored_prices(self.store, instrument_id, prices)
+
+    def restore_stored_price(self, instrument_id, price_id):
+        """V10-501: gelöschten Kurs wiederherstellen."""
+        from portman_v10.infrastructure.stored_prices import restore_stored_price
+
+        restore_stored_price(self.store, instrument_id, price_id)
+
     def preview_opening_correction(self, manual_booking_ids=()):
         """V10-500: Wirkung der Startsaldo-Korrektur, ohne zu speichern."""
         from portman_v10.infrastructure.opening_history import preview_opening_correction

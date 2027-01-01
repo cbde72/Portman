@@ -11,7 +11,7 @@ from portman_v10.infrastructure.last_change import last_change
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 # Abgerufene Kurse und Entscheidungen in einer Importvorschau sind keine eigenen Änderungen (wie last_change).
-_OWN = ("entity_type<>'import_review_decision' AND (entity_type NOT IN ('market_price','exchange_rate') "
+_OWN = ("entity_type<>'import_review_decision' AND (entity_type NOT IN ('market_price','exchange_rate') OR operation='delete' "
         "OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%')")
 
 
