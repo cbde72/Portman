@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
+from decimal import Decimal
 
 from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX
 
@@ -75,6 +76,38 @@ def manual_booking_of_another_day(connection, item, event_id: str) -> bool:
     return len(days) == 1 and 0 < abs((date.fromisoformat(days[0]) - movement.date).days) <= MANUAL_BOOKING_DAYS
 
 
+def manual_income_targets(connection, item, event_ids=None) -> tuple[str, ...]:
+    """V10-507: Handbuchungen ohne Beleg, die diese Ertragsgutschrift meinen können: gleiches Konto, gleicher Betrag, höchstens zehn Tage Abstand.
+
+    Nur Vorschlag und ausdrückliche Zuordnung; automatisch wird nie verknüpft, denn der eigene Text beweist den Ertrag nicht."""
+    cash = [value for value in item.movements if value.movement_type == "cash"]
+    if item.kind != "DIVIDEND" or len(item.movements) != 1 or len(cash) != 1:
+        return ()
+    movement = cash[0]
+    if not movement.account_id or not movement.currency or movement.amount is None or movement.date is None or Decimal(movement.amount.text) <= 0:
+        return ()
+    rows = connection.execute(
+        "SELECT e.event_id FROM positions p JOIN events e ON e.event_id=p.event_id WHERE p.account_id=? AND p.currency=? "
+        "AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL AND p.instrument_id IS NULL AND e.kind='CASH_BOOKING' "
+        "AND abs(julianday(p.effective_date)-julianday(?))<=? AND (SELECT count(*) FROM positions q WHERE q.event_id=e.event_id)=1 "
+        "ORDER BY abs(julianday(p.effective_date)-julianday(?)),e.event_id",
+        (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat(), MANUAL_BOOKING_DAYS, movement.date.isoformat()))
+    return tuple(row[0] for row in rows if (event_ids is None or row[0] in event_ids) and not row[0].startswith(CARD_SETTLEMENT_PREFIX)
+                 and is_manual_booking(connection, row[0]))
+
+
+def estimated_day(connection, event_id: str) -> bool:
+    """Der Buchungstag stammt noch von Hand: kein Beleg oder (V10-507) nur ein Ertragsbeleg, aber keine Kontozeile."""
+    from portman_v10.application.contracts import STATEMENT_CASH_HANDLERS
+    from portman_v10.infrastructure.online_precedence import MEDIA
+
+    if not event_id.startswith(EVENT_PREFIX) or event_id.startswith(CARD_SETTLEMENT_PREFIX):
+        return False
+    return not any(row["media_type"] == MEDIA or (row["plugin_id"], row["handler_id"]) in STATEMENT_CASH_HANDLERS for row in connection.execute(
+        "SELECT d.media_type,j.plugin_id,j.handler_id FROM event_documents ed JOIN documents d ON d.document_id=ed.document_id "
+        "LEFT JOIN import_job_documents j ON j.document_id=ed.document_id WHERE ed.event_id=?", (event_id,)))
+
+
 def receipt_texts(connection, event_id: str) -> tuple[tuple[str | None, str | None], ...]:
     """V10-505: (Gegenpartei, Verwendungszweck) laut den Belegen, die eine Handbuchung bestätigen; der Vorgang behält den eigenen Text.
 
@@ -120,5 +153,5 @@ def without_sibling_matches(rows, item, items) -> tuple:
     return tuple(kept)
 
 
-__all__ = ["NEEDS_DECISION", "OWN_BOOKING", "contained", "covering_opening", "follows_printed_opening", "from_other_source", "is_manual_booking",
-           "manual_booking_of_another_day", "mark", "receipt_texts", "without_sibling_matches"]
+__all__ = ["NEEDS_DECISION", "OWN_BOOKING", "contained", "covering_opening", "estimated_day", "follows_printed_opening", "from_other_source", "is_manual_booking",
+           "manual_income_targets", "manual_booking_of_another_day", "mark", "receipt_texts", "without_sibling_matches"]

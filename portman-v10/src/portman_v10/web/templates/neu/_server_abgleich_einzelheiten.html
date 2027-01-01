@@ -9,7 +9,7 @@
 <p>{% if job.details.settings %}Einstellungen mit anderem Inhalt: {{ job.details.settings | join(", ") }}.{% else %}Die Einstellungen sind auf beiden Seiten gleich.{% endif %}</p>
 {% for area in job.details.different %}<details class="sync-area"{% if area.total <= 10 %} open{% endif %}>
   <summary><strong>{{ area.label }}</strong> ({{ area.total }})</summary><div id="abgleich-{{ area.key }}">
-  {% for group in area.groups %}<h4>{{ group.title }}: {{ group.count }} <small>– {{ group.effect }}</small></h4>
+  {% for group in area.groups %}<h4>{{ group.title }}: {{ group.count }}{% if group.effect %} <small>– {{ group.effect }}</small>{% endif %}</h4>
   <ul>{% for found in group.entries %}<li>{{ line(found.entry) }}{% if found.other %}<br><small>Auf dem Server: {{ line(found.other) }}</small>{% elif found.same_text %}<br><small>Weicht in einer hier nicht gezeigten Angabe ab.</small>{% endif %}</li>
   {% endfor %}</ul>
   {% if group.more %}<p class="muted">und {{ group.more }} weitere</p>{% endif %}

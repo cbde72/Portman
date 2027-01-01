@@ -30,8 +30,8 @@ from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
-from portman_v10.infrastructure.duplicate_evidence import (CARD_SETTLEMENT_PREFIX, MANUAL_BOOKING_DAYS, NEEDS_DECISION, OWN_BOOKING, contained, covering_opening, follows_printed_opening, from_other_source,
-                                                            is_manual_booking, manual_booking_of_another_day, mark, receipt_texts,
+from portman_v10.infrastructure.duplicate_evidence import (MANUAL_BOOKING_DAYS, NEEDS_DECISION, OWN_BOOKING, contained, covering_opening, follows_printed_opening, from_other_source,
+                                                            estimated_day, is_manual_booking, manual_booking_of_another_day, mark, receipt_texts,
                                                             without_sibling_matches)
 from portman_v10.infrastructure.sqlite_store import IN_DOCUMENT_DUPLICATE_MESSAGE, SQLiteStore
 from portman_v10.infrastructure.result_store import ResultStore, code_version
@@ -1556,6 +1556,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 for event_id, _kind, booking_date in self.store.find_cash_booking_matches(
                         cash.account_id, cash.currency, cash.amount.text, cash.date):
                     suggestions.setdefault(event_id, "exact" if booking_date == cash.date else "nearby")
+            for event_id in self.store.manual_income_targets(item):  # V10-507: Der Tag einer Handbuchung ist oft geschätzt.
+                suggestions.setdefault(event_id, "nearby")
             # V10-120: Buchungstext der Reportbuchung nennt Bruttobetrag und Wertpapier der Gutschrift; dieser
             # Vorschlag steht vorn (vorausgewählt), auch wenn dieselbe Buchung zugleich betragsgleich ist.
             for event_id in self.store.income_text_targets(item):
@@ -1568,6 +1570,8 @@ class ImportWorkflow(OnlineServiceMixin):
                 if conflict.related_event_id and conflict.code in {ErrorCode.POSSIBLE_DUPLICATE, ErrorCode.SOURCE_CONFLICT}:
                     suggestions.setdefault(conflict.related_event_id,
                                            "exact" if conflict.code == ErrorCode.POSSIBLE_DUPLICATE else "nearby")
+            allowed = self.store.without_other_income_receipts(item, suggestions)
+            suggestions = {event_id: match for event_id, match in suggestions.items() if event_id in allowed}
         result = []
         for event_id, match in suggestions.items():
             try:
@@ -3989,7 +3993,7 @@ class ImportWorkflow(OnlineServiceMixin):
                         ).fetchall()
                         # V10-505: Der Tag einer Handbuchung ist oft geschätzt; nur für sie gilt der weitere Abstand.
                         nearby = tuple(row for row in nearby if abs((date.fromisoformat(row["booking_date"]) - movement.date).days) <= 3
-                                       or is_manual_booking(connection, row["event_id"]) and not row["event_id"].startswith(CARD_SETTLEMENT_PREFIX))
+                                       or estimated_day(connection, row["event_id"]))
                         nearby = tuple(row for row in nearby if not contained(opening, item, row["effective_date"]))
                         # V10-447: Onlineabruf, Auszug und Handbuchung nennen Text und Tag oft verschieden; zwischen den Quellen
                         # wird deshalb gefragt, außer der Treffer gehört zu einer anderen Zeile desselben Tages.

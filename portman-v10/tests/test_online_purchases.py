@@ -132,6 +132,22 @@ class OnlinePurchaseTests(unittest.TestCase):
                 self._rollback(*(job.import_id for job in jobs))
                 self.assertEqual(self._purchases(), [])
 
+    def test_remaining_statement_keeps_the_cash_booking_a_purchase(self, _link):
+        """V10-507: Nach Rücknahme des Abrufs belegt der Auszug auch die Buchungsart „Wertpapierkauf“."""
+        fetched = self._fetch([cash("kauf", "-120.00", KAUF), cash("einlage", "250.00", "Max Muster", "2026-06-01", "2026-06-01")])
+        statement = self._commit("auszug.pdf", STATEMENT_WITH_QUANTITY)
+
+        def kinds():
+            return self._query("SELECT t.movement_type,t.import_id FROM position_cash_types t JOIN positions p USING(position_id) "
+                               "WHERE p.amount_decimal='-120'")
+        self.assertEqual(kinds(), [("SECURITY_BUY", fetched.import_id)])
+        self._rollback(fetched.import_id)
+        self.assertEqual(kinds(), [("SECURITY_BUY", statement.import_id)])
+        self.assertEqual(self._query("SELECT DISTINCT import_id,depot_account_id FROM event_instrument_attributions"),
+                         [(statement.import_id, self.depot.account_id)])
+        self._rollback(statement.import_id)
+        self.assertEqual(kinds(), [])
+
     def test_crypto_purchase_has_cost_and_accepts_the_settlement(self, _link):
         crypto = self.store.save_account(AccountInput("Krypto", "position", "crypto", "Baader Bank",
                                                       reference_account_id=self.cash.account_id), None)

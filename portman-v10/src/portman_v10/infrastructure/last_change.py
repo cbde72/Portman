@@ -34,7 +34,7 @@ def record_setting(folder: Path, label: str) -> None:
         pass
 
 
-def _setting(folder: Path) -> tuple[datetime, str] | None:
+def last_setting(folder: Path) -> tuple[datetime, str] | None:
     try:
         raw = json.loads((folder / CHANGE_NAME).read_text(encoding="utf-8"))
         at = datetime.fromisoformat(raw["at"])
@@ -49,7 +49,7 @@ def last_change(store, folder: Path) -> tuple[datetime, str] | None:
         row = connection.execute(
             f"SELECT occurred_at,entity_type FROM manual_change_log WHERE {OWN_CHANGE} "
             "ORDER BY audit_id DESC LIMIT 1").fetchone()
-    found = [_setting(folder)]
+    found = [last_setting(folder)]
     if row:
         at = datetime.fromisoformat(row[0])
         found.append((at if at.tzinfo else at.replace(tzinfo=UTC), LABELS.get(row[1], "Daten")))   # CURRENT_TIMESTAMP ist UTC

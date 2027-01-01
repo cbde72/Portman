@@ -5,7 +5,7 @@
   <h1>Daten zum Server übertragen</h1>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
   {% if sending %}
-  <p class="muted">Der Portman-Server bekommt eine vollständige Kopie dieses PCs. Zusammengeführt wird nichts: Gebucht wird nur hier, der Server dient zum Ansehen.</p>
+  <p class="muted">Der Portman-Server bekommt eine vollständige Kopie dieses PCs; zusammengeführt wird nichts. Das ist nur sinnvoll, um den Server einzurichten oder solange du ausschließlich am PC buchst. Hat der Server neuere Daten, ist die Übertragung gesperrt.</p>
   <form method="post" action="{{ url_for('neu_server_sync_compare') }}" class="fill-form background-settings" id="abgleich-form" autocomplete="off">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <label>Adresse des Servers <input type="text" name="adresse" required value="{{ address }}" placeholder="https://192.168.1.50" spellcheck="false"></label>

@@ -26,6 +26,7 @@ from portman_v10.application.server_sync import (AREAS, BATCH_BYTES, BLOCK_BYTES
                                                  SyncComparison, SyncDetails, SyncDifference, SyncError, SyncItem, SyncJob, SyncSide, checked_groups,
                                                  compare_entries, foreign_changes, group_of, is_local)
 from portman_v10.infrastructure import server_sync_details, server_sync_profile as profile
+from portman_v10.infrastructure.last_change import last_setting
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.infrastructure.windows_credentials import CredentialStoreError, WindowsServerCredentialStore
 
@@ -220,15 +221,19 @@ class ServerSyncClient:
         Thread(target=self._guard, args=(job, lambda: self._compare(job, password, certificate.strip(), remember)), name="portman-v10-abgleich", daemon=True).start()
         return job
 
-    def transfer(self, job_id: str, discard: bool, groups=GROUPS) -> SyncJob:
+    def transfer(self, job_id: str, groups=GROUPS) -> SyncJob:
         groups = checked_groups(groups)
         job = self.job(job_id)
         with self._lock:
             if job is None or job.phase != "bereit" or self._connection is None:
                 raise SyncError("Bitte die Stände zuerst neu vergleichen.")
-            if job.comparison.foreign and not discard:
-                raise SyncError("Auf dem Server gibt es eigene Änderungen. Bitte bestätigen, dass sie verworfen werden dürfen.")
-            self._save_settings(job.address, self.settings()["zertifikat"], groups)
+            if job.comparison.server_newer:
+                raise SyncError("Der Server hat neuere Daten als dieser PC. Die Übertragung ist gesperrt, weil sie dort verloren gingen.")
+            if "einstellungen" in groups and job.comparison.settings_newer:
+                raise SyncError("Auf dem Server wurden Einstellungen geändert, die dieser PC nicht kennt. Gesperrt ist nur dieser Teil; bitte „Einstellungen“ abwählen.")
+            # Die Sperre ist keine Abwahl durch den Nutzer: „Einstellungen“ bleibt für das nächste Mal vorgewählt.
+            kept = self.groups() & {"einstellungen"} if job.comparison.settings_newer else frozenset()
+            self._save_settings(job.address, self.settings()["zertifikat"], groups | kept)
             job.phase, job.text = "uebertragen", "Kopie der Daten wird erstellt"
         Thread(target=self._guard, args=(job, lambda: self._transfer(job, groups)), name="portman-v10-abgleich", daemon=True).start()
         return job
@@ -254,14 +259,29 @@ class ServerSyncClient:
         except (KeyError, TypeError, ValueError):
             raise SyncError("Der Server hat unerwartet geantwortet.") from None
         own = profile.side(self.store, self.commit)
+        settings = self._server_settings(answer)
         if own.schema > supported:
             raise SyncError("Das Programm auf dem Server ist älter als deine Daten. Bitte dort zuerst portman-aktualisieren ausführen.")
         self._keep_password(job.address, password, remember)   # erst jetzt steht fest, dass es stimmt
         job.text = "Unterschiede werden zusammengestellt"
         job.comparison = SyncComparison(own, server, foreign, self._sizes(), bool(self.code) and answer.get("rechencode") == self.code,
-                                        last.get("phase"), last.get("am"), self._details(connection, answer.get("einzelheiten")))
+                                        last.get("phase"), last.get("am"), self._details(connection, answer.get("einzelheiten")), settings)
         self._connection, self._key = connection, key
         job.phase, job.text = "bereit", "Vergleich fertig"
+
+    def _server_settings(self, answer) -> tuple[str, ...] | None:
+        """V10-507: nur auf dem Server geänderte Einstellungsdateien, soweit sie von denen des PCs abweichen."""
+        found = answer.get("eigene_einstellungen")
+        if found is None:
+            return None
+        own = last_setting(self.data_dir)
+        try:
+            if found["stempel"] and own and own[0].isoformat() == found["stempel"]:
+                return ()   # dieselbe, vom PC übernommene Fassung
+            there, here = (answer.get("einzelheiten") or {}).get("einstellungen"), server_sync_details.settings_inventory(self.data_dir)
+            return tuple(sorted(str(name) for name in found["dateien"] if there is None or there.get(name) != here.get(name)))
+        except (AttributeError, KeyError, TypeError):
+            raise SyncError("Der Server hat unerwartet geantwortet.") from None
 
     def _details(self, connection: ServerConnection, server) -> SyncDetails | None:
         """V10-438: Abweichungen je Bereich; None, wenn das Programm auf dem Server sie noch nicht liefert."""

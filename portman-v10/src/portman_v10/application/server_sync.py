@@ -4,15 +4,19 @@ Es geht nur in eine Richtung: Der Server bekommt eine vollständige Kopie des PC
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import PurePosixPath
 import re
 
 DATABASE = "v10.sqlite"
 RESULTS = "rechenstand.sqlite"
 SETTINGS = "server-abgleich.json"
+KNOWN_SETTINGS = "abgleich-einstellungen.json"   # auf dem Server: Einstellungen, wie sie der PC zuletzt übertragen hat
 # Bleibt auf jedem Gerät für sich: Sicherungen, Protokolle, Belegordner-Einstellung und die Adresse des Servers.
+# Schreibt der Onlineabruf selbst; keine Einstellung des Nutzers, sperrt daher nichts.
+FETCH_FILES = frozenset({"online-balance-confirmations.json", "online-documents.json"})
 LOCAL_FOLDERS = frozenset({"backups", "hintergrund"})
-LOCAL_FILES = frozenset({"hintergrund.json", "kursserver-kontakt.json", SETTINGS})
+LOCAL_FILES = frozenset({"hintergrund.json", "kursserver-kontakt.json", SETTINGS, KNOWN_SETTINGS})
 # Wählbare Teile. Die Datenbank geht immer mit; was nicht gewählt ist, behält der Server in seiner eigenen Fassung.
 GROUPS = ("belege", "einstellungen", "kursdaten", "auswertungen")
 MAX_FILES = 50_000
@@ -92,6 +96,23 @@ class SyncComparison:
     last_transfer: str | None = None          # Zeitpunkt des letzten Abgleichs laut Server
     details: SyncDetails | None = None        # None: Der Server liefert noch keine Einzelheiten
 
+    server_settings: tuple[str, ...] | None = None   # nur auf dem Server geänderte Einstellungsdateien; None: Server nennt sie noch nicht
+
+    @property
+    def server_newer(self) -> bool:
+        """V10-507: Der Server hat Buchungen oder Zuordnungen, die dieser PC nicht kennt; die Übertragung ist ganz gesperrt."""
+        return bool(self.foreign)
+
+    @property
+    def settings_newer(self) -> bool:
+        """V10-507: Der Server hat Einstellungen, die der PC nicht kennt; gesperrt sind dann nur die Einstellungen.
+
+        Ein älterer Server nennt sie nicht einzeln; dort zählt der Zeitpunkt der letzten Änderung."""
+        if self.server_settings is not None:
+            return bool(self.server_settings) and bool(self.server.events or self.server.documents)
+        server, own = _moment(self.server.last_change), _moment(self.pc.last_change)
+        return bool((self.server.events or self.server.documents) and server and (own is None or server > own))
+
 
 @dataclass(slots=True)
 class SyncJob:
@@ -108,6 +129,14 @@ class SyncJob:
     @property
     def running(self) -> bool:
         return self.phase in {"vergleich", "uebertragen", "warten"}
+
+
+def _moment(value: str | None) -> datetime | None:
+    """Zeitpunkt aus „<ISO-Zeit> <Art>“, wie ihn ``SyncSide.last_change`` führt."""
+    try:
+        return datetime.fromisoformat((value or "").partition(" ")[0]).astimezone()
+    except ValueError:
+        return None
 
 
 def is_local(name: str) -> bool:
@@ -169,6 +198,6 @@ def compare_entries(own, server) -> tuple[list[str], list[str], list[str]]:
             [key for key in theirs if key not in mine])
 
 
-__all__ = ["AREAS", "BATCH_BYTES", "BLOCK_BYTES", "DATABASE", "GROUPS", "LOCAL_FILES", "MAX_BATCH_SEGMENTS", "MAX_ITEMS", "RESULTS", "SETTINGS", "SyncArea",
+__all__ = ["AREAS", "BATCH_BYTES", "BLOCK_BYTES", "DATABASE", "FETCH_FILES", "GROUPS", "KNOWN_SETTINGS", "LOCAL_FILES", "MAX_BATCH_SEGMENTS", "MAX_ITEMS", "RESULTS", "SETTINGS", "SyncArea",
            "SyncComparison", "SyncDetails", "SyncDifference", "SyncError", "SyncItem", "SyncJob", "SyncSide", "checked_groups", "checked_manifest",
            "compare_entries", "foreign_changes", "group_of", "is_local"]

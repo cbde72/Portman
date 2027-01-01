@@ -53,13 +53,15 @@ Möglich sind auch `STORAGE`, `VORLAGEN`, `BRIDGE`, `KERNE`, `RAM`, `SWAP`, `PLA
 
 ## Mit dem PC abgleichen
 
+**Nur für die Ersteinrichtung oder solange ausschließlich am PC gebucht wird.** Sobald auf dem Server gebucht oder importiert wird, dort weiterarbeiten und nichts mehr übertragen.
+
 Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt den aktuellen Stand in Portman selbst (V10-404):
 
 1. Einmalig im Container `portman-aktualisieren` ausführen, damit der Server den Abgleich kennt. Danach das Tray-Programm auf dem PC neu starten.
 2. Auf dem PC links „Zum Server“ öffnen, Adresse und Portman-Kennwort des Servers eingeben und „Stände vergleichen“ wählen. Dabei wird noch nichts übertragen.
 3. Die Gegenüberstellung prüfen (Buchungen, Konten und Einstellungen, die nur auf einer Seite stehen oder verschieden sind, lassen sich aufklappen) und „Jetzt zum Server übertragen“ wählen. Der Server prüft die Daten, startet neu und meldet sich mit dem neuen Stand.
 
-- **Nur vom PC zum Server**, zusammengeführt wird nichts. Buchungen, Importe und andere Änderungen, die es nur auf dem Server gibt, zeigt Portman vorher an; sie müssen ausdrücklich verworfen werden. Abgerufene Kurse zählen nicht.
+- **Nur vom PC zum Server**, zusammengeführt wird nichts. Buchungen, Importe und andere Änderungen, die es nur auf dem Server gibt, sperren die Übertragung. Wurden auf dem Server nur Einstellungen geändert, ist nur dieser Teil gesperrt. Abgerufene Kurse zählen nicht.
 - **Nur Geändertes:** Unveränderte Belege werden übersprungen, von den Datenbanken gehen nur geänderte Blöcke über die Leitung.
 - Auf dem Server bleiben die zwei letzten Stände als `/var/lib/portman/profil-bis-…` liegen. Startet Portman mit den neuen Daten nicht, nimmt der nächste Start die bisherigen zurück.
 - **Auswahl:** Buchungen, Konten und Kurse gehen immer mit. Belege, Einstellungen, Kurscache mit Logos und vorberechnete Auswertungen lassen sich abwählen; davon behält der Server seine eigene Fassung. Ohne Belege fehlen dort die PDFs neuer Buchungen.
@@ -68,7 +70,7 @@ Wer weiter auf dem PC bucht und den Container nur zum Ansehen nutzt, überträgt
 
 ### Ersatzweg über Proxmox
 
-Falls der Weg in Portman nicht geht (PowerShell im Ordner `portman-v10`):
+Falls der Weg in Portman nicht geht (PowerShell im Ordner `portman-v10`). Auch dieser Weg bricht ab, wenn es im Container eigene Änderungen gibt; `-Ueberschreiben` würde sie löschen.
 
 ```
 .\scripts\lxc\abgleichen.ps1 -Proxmox <Proxmox-IP> -Container <Nr>

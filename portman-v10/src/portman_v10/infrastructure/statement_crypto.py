@@ -93,6 +93,33 @@ def _record_quantity_source(connection, import_id, item, event_id, position, act
          json.dumps(item.purpose_evidence_ids)))
 
 
+def keep_purchase_evidence(connection, event_ids, now: str) -> None:
+    """V10-507: Jeder aktive Import, der die Stücke eines Kaufs belegt, trägt auch dessen Wertpapierzuordnung; fehlt die Buchungsart
+    der Geldposition, belegt er sie ebenfalls. Sonst gingen beide mit der Rücknahme des zuerst gelesenen Belegs verloren."""
+    for event_id in sorted(event_ids):
+        positions = connection.execute(
+            "SELECT p.position_id,p.account_id,p.currency,p.amount_decimal,p.instrument_id FROM positions p "
+            "JOIN events e ON e.event_id=p.event_id AND e.kind='BUY' WHERE p.event_id=?", (event_id,)).fetchall()
+        cash = [row for row in positions if row["instrument_id"] is None and row["currency"]]
+        held = [row for row in positions if row["instrument_id"] is not None]
+        if len(cash) != 1 or len(held) != 1 or not (cash[0]["amount_decimal"] or "").startswith("-"):
+            continue
+        sources = connection.execute(
+            "SELECT c.import_id,c.document_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status<>'rolled_back' "
+            "WHERE c.event_id=? AND c.field_name=? AND c.action IN ('create','link') ORDER BY c.created_at,c.contribution_id",
+            (event_id, f"position:{held[0]['position_id']}")).fetchall()
+        for import_id in dict.fromkeys(row["import_id"] for row in sources):
+            connection.execute("DELETE FROM event_instrument_attributions WHERE event_id=? AND import_id=? AND instrument_id=? "
+                               "AND depot_account_id IS NULL", (event_id, import_id, held[0]["instrument_id"]))
+            connection.execute(
+                "INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
+                (event_id, import_id, held[0]["account_id"], held[0]["instrument_id"]))
+        if sources:
+            connection.execute(
+                "INSERT OR IGNORE INTO position_cash_types(position_id,movement_type,import_id,document_id,source_kind,recorded_at) "
+                "VALUES(?,'SECURITY_BUY',?,?,'import',?)", (cash[0]["position_id"], sources[0]["import_id"], sources[0]["document_id"], now))
+
+
 def book_statement_purchases(store, connection, import_id: str, items, now: str, *, securities=False) -> tuple[dict[str, int], set]:
     """Bucht belegte Kaufstückzahlen und liefert die berührten Bestandsreihen."""
     counts: dict[str, int] = {}
@@ -141,6 +168,7 @@ def book_statement_purchases(store, connection, import_id: str, items, now: str,
             # V10-504: auch bei Krypto; sonst verschwänden die Stücke mit der Abrechnung, obwohl der Auszug sie noch nennt.
             if same and (securities or held[0]["instrument_id"] in instruments):
                 _record_quantity_source(connection, import_id, item, event_id, held[0], "link", now)
+                keep_purchase_evidence(connection, (event_id,), now)
             bump(f"{label}: Stückzahl bereits gleich" if same else f"{label}: Stückzahl abweichend")
             continue
         if event["kind"] != "CASH_BOOKING" or len(positions) != 1:
@@ -177,9 +205,7 @@ def book_statement_purchases(store, connection, import_id: str, items, now: str,
         connection.execute(
             "INSERT INTO import_contributions(contribution_id,import_id,event_id,document_id,source_kind,target_type,field_name,action,previous_value_text,value_text,created_at) "
             "VALUES(?,?,?,?,'import','event','kind','set','CASH_BOOKING','BUY',?)", (uuid4().hex, import_id, event_id, item.document_id, now))
-        connection.execute(
-            "INSERT OR IGNORE INTO event_instrument_attributions(event_id,import_id,depot_account_id,instrument_id) VALUES(?,?,?,?)",
-            (event_id, import_id, account_id, instrument_id))
+        keep_purchase_evidence(connection, (event_id,), now)
         touched.add((account_id, f"INSTRUMENT:{instrument_id}", None, instrument_id))
         bump(f"{label}: Stückzahl aus Kontoauszug gebucht")
     return counts, touched

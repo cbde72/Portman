@@ -13,18 +13,21 @@
   {% else %}<p class="notice">Einzelne Buchungen, Konten und Einstellungen kann der Server erst vergleichen, wenn dort portman-aktualisieren gelaufen ist.</p>{% endif %}
   {% if not job.same_program %}<p class="muted">Die beiden Programme rechnen nicht mit demselben Code. Wenn du nicht gerade aktualisiert hast, führe auf dem Server portman-aktualisieren aus und starte Portman hier neu. Der Server berechnet die Auswertungen nach der Übertragung deshalb neu.</p>{% endif %}
   {% if not job.verified %}<p class="muted">Die Identität des Servers ist nicht geprüft, weil kein Zertifikat hinterlegt ist.</p>{% endif %}
+  {% if job.server_newer %}
+  <div class="notice notice-urgent"><p><strong>Übertragung gesperrt: Der Server hat neuere Daten als dieser PC.</strong> Nur dort gibt es: {% for label, count in job.foreign %}{{ count }} {{ label }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+    <p>Eine Übertragung würde sie löschen. Arbeite auf dem Server weiter; an diesem PC ist nichts zu tun.</p></div>
+  {% else %}
   <form method="post" action="{{ url_for('neu_server_sync_transfer') }}">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="vorgang" value="{{ job.id }}">
     <fieldset class="sync-groups"><legend>Was soll übertragen werden?</legend>
       <label><input type="checkbox" checked disabled> <span><strong>Buchungen, Konten und Kurse</strong> <small>Immer dabei, gesendet wird nur Geändertes.</small></span></label>
-      {% for key, label, hint, size, checked in job.groups %}<label><input type="checkbox" name="teil" value="{{ key }}"{% if checked %} checked{% endif %}> <span><strong>{{ label }}</strong> ({{ size }}&nbsp;MB) <small>{{ hint }}</small></span></label>
+      {% for key, label, hint, size, checked, locked in job.groups %}<label><input type="checkbox" name="teil" value="{{ key }}"{% if locked %} disabled{% elif checked %} checked{% endif %}> <span><strong>{{ label }}</strong> ({{ size }}&nbsp;MB) <small>{% if locked %}Gesperrt: Auf dem Server wurden Einstellungen geändert, die dieser PC nicht kennt{% if job.server_settings %} ({{ job.server_settings|join(", ") }}){% endif %}. Sie bleiben dort erhalten.{% else %}{{ hint }}{% endif %}</small></span></label>
       {% endfor %}<p class="muted">Was du abwählst, bleibt auf dem Server unverändert.</p></fieldset>
-    {% if job.foreign %}<div class="notice notice-urgent"><p><strong>Auf dem Server gibt es Änderungen, die dieser PC nicht hat:</strong> {% for label, count in job.foreign %}{{ count }} {{ label }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
-      <label><input type="checkbox" name="verwerfen" value="1" required> Diese Änderungen auf dem Server verwerfen</label></div>
-    {% else %}<p>Auf dem Server gibt es keine eigenen Buchungen, Importe oder Zuordnungen.</p>{% endif %}
+    <p>Auf dem Server gibt es keine eigenen Buchungen, Importe oder Zuordnungen.</p>
     <p>Der bisherige Stand bleibt auf dem Server als Kopie liegen. Der Server startet dabei neu.</p>
     <button type="submit" class="btn btn-primary">Jetzt zum Server übertragen</button>
   </form>
+  {% endif %}
   {% endif %}
 </div>{% endif %}
 </section>

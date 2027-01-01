@@ -44,7 +44,7 @@ def _entry(item: SyncItem | None) -> dict | None:
     return {"day": ".".join(reversed(item.day.split("-"))) if item.day else "", "kind": KIND_TEXT.get(item.kind, item.kind or ""), "text": item.text, "amount": amount}
 
 
-def details_view(details: SyncDetails | None) -> dict | None:
+def details_view(details: SyncDetails | None, locked: bool = False) -> dict | None:
     if details is None:
         return None
     areas = []
@@ -58,7 +58,7 @@ def details_view(details: SyncDetails | None) -> dict | None:
                 entries.append({"entry": here or there or {"day": "", "kind": "", "text": "Eintrag ohne Angaben", "amount": ""},
                                 "other": there if here and there and here != there else None, "same_text": state == "changed" and here == there})
             if count:
-                groups.append({"title": title, "effect": effect, "count": count, "entries": entries, "more": count - len(shown)})
+                groups.append({"title": title, "effect": "" if locked else effect, "count": count, "entries": entries, "more": count - len(shown)})
         areas.append({"key": area.key, "label": AREA_TEXT[area.key], "pc": de_number(str(area.pc)), "server": de_number(str(area.server)), "new": area.new,
                       "changed": area.changed, "gone": area.gone, "total": area.total, "groups": groups})
     return {"areas": areas, "different": [area for area in areas if area["total"]],
@@ -82,7 +82,7 @@ def register_server_sync(app, client, receiver, *, chrome):
         if job is None:
             return None
         found, chosen = job.comparison, client.groups()
-        details = details_view(found.details) if found is not None else None
+        details = details_view(found.details, found.server_newer) if found is not None else None
         counts = [] if found is None or details is not None else [   # sonst stehen die Anzahlen im Einzelvergleich
             ("Buchungen", found.pc.events, found.server.events), ("Belege", found.pc.documents, found.server.documents)]
         rows = [] if found is None else [
@@ -92,9 +92,10 @@ def register_server_sync(app, client, receiver, *, chrome):
         percent = min(100, job.done_bytes * 100 // job.total_bytes) if job.total_bytes else None
         return {"id": job.id, "address": job.address, "phase": job.phase, "text": job.text, "running": job.running, "rows": rows,
                 "foreign": [(LABELS.get(kind, "weitere Änderungen"), count) for kind, count in found.foreign] if found else [],
-                "groups": [(key, *GROUP_TEXT[key], f"{size / 1e6:.0f}" if size >= 5e5 else "unter 1", key in chosen)
+                "groups": [(key, *GROUP_TEXT[key], f"{size / 1e6:.0f}" if size >= 5e5 else "unter 1", key in chosen, key == "einstellungen" and found.settings_newer)
                            for key, size in found.sizes if key != "auswertungen" or found.same_code] if found else [],
-                "details": details, "last_transfer": _when(found.last_transfer) if found and found.last_transfer else None,
+                "details": details, "server_newer": found is not None and found.server_newer,
+                "server_settings": [SETTING_TEXT.get(name, name) for name in found.server_settings or ()] if found else [], "last_transfer": _when(found.last_transfer) if found and found.last_transfer else None,
                 "verified": job.verified, "percent": percent, "size": f"{job.total_bytes / 1e6:.0f}" if job.total_bytes else None,
                 "same_program": found is None or found.same_code}
 
@@ -133,8 +134,7 @@ def register_server_sync(app, client, receiver, *, chrome):
         if client is None:
             abort(404)
         try:
-            client.transfer(request.form.get("vorgang", ""), request.form.get("verwerfen") == "1",
-                            [name for name in GROUPS if name in request.form.getlist("teil")])
+            client.transfer(request.form.get("vorgang", ""), [name for name in GROUPS if name in request.form.getlist("teil")])
         except SyncError as failure:
             return page(str(failure), 400)
         return redirect(url_for("neu_server_sync_page") + "#abgleich-lauf", code=303)
