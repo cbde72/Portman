@@ -325,6 +325,42 @@ class DuplicateReviewTests(unittest.TestCase):
         _done, rest = self._online(row)
         self.assertEqual((rest.state, self._balance()), ("completed", 500))
 
+    # V10-506
+    def test_ignored_row_is_asked_again_once_its_manual_booking_proves_another_payment(self):
+        self._by_hand(date(2025, 1, 10))
+        row = ("a", date(2025, 1, 10), "-40", "R1", "Markt")
+        _done, rest = self._online(row)
+        self._decide(rest.import_id, "ignore")
+        self._commit(rest.import_id)
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("completed", 960), "am selben Tag nur einmal gefragt")
+        receipt = self._preview(statement(1, YEAR_START, 1000, [(date(2025, 1, 12), "Anderer Laden", -40)], date(2025, 1, 31)))
+        self._decide(receipt, "link", self._events()[0])
+        self._commit(receipt)
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("needs_review", 960), "die Buchung belegt jetzt eine andere Zahlung")
+
+    def test_ignored_row_is_asked_again_when_one_of_two_named_bookings_is_gone(self):
+        first = self._import(1, YEAR_START, 1000, [(date(2025, 1, 10), "Laden A", -40)], date(2025, 1, 10))
+        self._import(2, date(2025, 1, 10), 960, [(date(2025, 1, 12), "Laden B", -40)], date(2025, 1, 31))
+        row = ("m", date(2025, 1, 11), "-40", "R1", "Zahlung A")
+        _done, rest = self._online(row)
+        self._decide(rest.import_id, "ignore")
+        self._commit(rest.import_id)
+        self._undo(first)
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("needs_review", 960))
+
+    def test_receipt_without_text_does_not_confirm_another_text(self):
+        self._by_hand(date(2025, 1, 10))
+        receipt = self._preview(statement(1, YEAR_START, 1000, [(date(2025, 1, 10), "Karte Markt", -40)], date(2025, 1, 31)))
+        self._decide(receipt, "link", self._events()[0])
+        self._commit(receipt)
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM import_contributions WHERE field_name IN ('counterparty','purpose')")
+        other = self._preview(statement(3, date(2025, 1, 5), 500, [(date(2025, 1, 10), "Anderer Laden", -40)], date(2025, 2, 28)))
+        self.assertEqual(self._allowed(other), (None, {"ignore", "link", "accept_unmatched"}))
+
     def test_rolled_back_ignore_is_asked_again(self):
         self._import(1, YEAR_START, 1000, [(date(2025, 1, 10), "Miete Januar", -500)], date(2025, 1, 31))
         row = ("m", date(2025, 1, 11), "-500", "R1", "Dauerauftrag Vermieter")

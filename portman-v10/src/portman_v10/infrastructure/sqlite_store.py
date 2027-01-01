@@ -9248,29 +9248,39 @@ class SQLiteStore:
         Kennzeichen: Der letzte vollständige Report vor dem Abgang nennt das Wertpapier nicht mehr, ein früherer nannte es
         und danach kam nichts hinzu. Der Bestand stimmt dann schon; der Abgang zählt nicht erneut. V10-497: Das Gegenstück eines
         Umtauschs entfällt nur, wenn ein Report vor dem Buchungstag es mit Bestand nennt; sonst fehlte es im Depot.
-        V10-504: War es schon vorher im Depot, muss der Bestand im Report um die neuen Stücke gewachsen sein."""
+        V10-504: War es schon vorher im Depot, muss der Bestand im Report um die neuen Stücke gewachsen sein.
+        V10-506: Auch ein Teilverkauf und ein Verkauf nach einem Nachkauf zählen, siehe ``_report_gaps``."""
+        return SQLiteStore._outflows_and_gaps(connection, account_id)[0]
+
+    @staticmethod
+    def _outflows_and_gaps(connection, account_id: str):
+        """(Früh ausgewiesene Vorgänge, {Wertpapier: [(Report davor, Reporttag, passt zu einem späteren Abgang)]})."""
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('depot_report_snapshots','depot_report_positions')")}
         if len(tables) < 2:
-            return {}
+            return {}, {}
         reports = [row[0] for row in connection.execute(
             "SELECT DISTINCT as_of FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 ORDER BY as_of", (account_id,))]
         if not reports:
-            return {}
+            return {}, {}
         # V10-497: Eine mit 0 Stück genannte Position ist nicht mehr im Bestand.
         named: dict[str, list[str]] = {}
         stated: dict[tuple[str, str], RationalAmount] = {}
+        exports = {row[0] for row in connection.execute(
+            "SELECT s.as_of FROM depot_report_snapshots s WHERE s.depot_account_id=? GROUP BY s.as_of HAVING MIN("
+            + _EXPORT_REPORT_SQL.format(alias="s") + ")=1", (account_id,))}
+        # Der Report vom Tagesende steht hinter einem Export desselben Tages und bestimmt den Bestand.
         for report, rows in groupby(connection.execute(
                 "SELECT p.instrument_id,s.as_of,p.quantity_decimal,s.report_id FROM depot_report_snapshots s JOIN depot_report_positions p "
                 "ON p.report_id=s.report_id WHERE s.depot_account_id=? AND p.instrument_id IS NOT NULL AND p.quantity_decimal<>'0' "
-                "ORDER BY s.as_of,s.report_id,p.instrument_id", (account_id,)), key=lambda row: (row[0], row[1], row[3])):
+                "ORDER BY s.as_of," + _EXPORT_REPORT_SQL.format(alias="s") + " DESC,s.report_id,p.instrument_id", (account_id,)), key=lambda row: (row[0], row[1], row[3])):
             days = named.setdefault(report[0], [])
             if not days or days[-1] != report[1]:
                 days.append(report[1])
             stated[report[:2]] = sum((RationalAmount.from_decimal(row[2]) for row in rows if row[2] is not None), RationalAmount(0))
         movements: dict[str, list] = {}
         for row in connection.execute(
-                "SELECT p.instrument_id,p.effective_date,p.quantity_decimal,p.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
+                "SELECT p.instrument_id,p.effective_date,p.quantity_decimal,p.event_id,e.kind," + SQLiteStore._depot_booked_column(connection) + " FROM positions p JOIN events e ON e.event_id=p.event_id "
                 "WHERE p.account_id=? AND p.instrument_id IS NOT NULL AND p.quantity_decimal IS NOT NULL", (account_id,)):
             movements.setdefault(row["instrument_id"], []).append(row)
         received: dict[str, list] = {}
@@ -9288,6 +9298,17 @@ class SQLiteStore:
             # Reports runden Stückzahlen: näher am Zuwachs als am unveränderten Bestand genügt.
             return not (stated[other, day] - expected) * RationalAmount(2) < RationalAmount.from_decimal(quantity)
         result: dict[tuple[str, str], str] = {}
+
+        def show(event_id, instrument, before, ended):
+            """Vorgang zählt ab ``ended``; sein Gegenstück im selben Depot folgt, sobald ein Report es nennt."""
+            result[event_id, instrument] = ended
+            for other, booked, quantity in received.get(event_id, ()):
+                shown = next((day for day in named.get(other, ()) if ended <= day < booked
+                              and grown(event_id, other, before, day, quantity)), None)
+                if other != instrument and shown is not None:
+                    result[event_id, other] = shown
+
+        gaps: dict[str, list] = {}
         for instrument, days in named.items():
             for row in movements.get(instrument, ()):
                 if not row["quantity_decimal"].startswith("-") or row["kind"] == "capital_spin_off":
@@ -9303,12 +9324,96 @@ class SQLiteStore:
                 if any(other["event_id"] != row["event_id"] and not other["quantity_decimal"].startswith("-")
                        and ended < other["effective_date"] <= row["effective_date"] for other in movements[instrument]):
                     continue
-                result[row["event_id"], instrument] = ended
-                for other, booked, quantity in received.get(row["event_id"], ()):
-                    shown = next((day for day in named.get(other, ()) if ended <= day < booked
-                                  and grown(row["event_id"], other, days[last - 1], day, quantity)), None)
-                    if other != instrument and shown is not None:
-                        result[row["event_id"], other] = shown
+                show(row["event_id"], instrument, days[last - 1], ended)
+            timeline = sorted({*days, *reports[bisect_left(reports, days[0]):]})
+            found = SQLiteStore._report_gaps(
+                timeline, [stated.get((instrument, day), RationalAmount(0)) for day in timeline], exports, movements.get(instrument, ()),
+                {event_id: day for (event_id, other), day in result.items() if other == instrument})
+            gaps[instrument] = [(before, day, matched) for before, day, matched, _events in found]
+            for before, day, _matched, events in found:
+                for event_id in events:
+                    show(event_id, instrument, before, day)
+        return result, gaps
+
+    @staticmethod
+    def _report_gaps(timeline, stated, exports, rows, known) -> list[tuple[str, str, bool, tuple[str, ...]]]:
+        """V10-506: Reporttage, an denen Stücke ohne Buchung fehlen: (Report davor, Reporttag, passt zu späteren Abgängen, Vorgänge).
+
+        Entspricht die Lücke dem nächsten Abgang danach (oder mehreren zusammen), kann der Report ihn vorwegnehmen. Das gilt, wenn
+        der Bestand sonst unter null fiele, der nächste Report nach der Buchung es bestätigt oder, ohne einen solchen Report,
+        zwischen Report und Buchung höchstens zehn Tage liegen. Sonst fehlt eine andere Buchung, und der Abgang zählt für sich."""
+        zero, two = RationalAmount(0), RationalAmount(2)
+        fine, coarse = RationalAmount(1, 1000), RationalAmount(1, 100)
+
+        def size(value):
+            return zero - value if value < zero else value
+
+        moves = []
+        for row in rows:
+            quantity = RationalAmount.from_decimal(row["quantity_decimal"])
+            if row["kind"] == "capital_spin_off" and quantity < zero:
+                continue  # Abspaltung: Die Quellstücke bleiben im Bestand.
+            moves.append((max(row["effective_date"], row["depot_booked_on"] or ""), row["event_id"], quantity,
+                          row["kind"] == "opening_balance", row["effective_date"]))
+        moves.sort(key=lambda move: move[:2])
+        days = [move[0] for move in moves]
+        shown = dict(known)
+
+        def between(after, until):
+            return moves[bisect_right(days, after):bisect_right(days, until)]
+
+        def total(values, without=()):
+            return sum((move[2] for move in values if move[1] not in shown and move[1] not in without), zero)
+
+        result = []
+        base = None if timeline[0] in exports and timeline[0] in days else stated[0]  # Export vor oder nach den Buchungen des Tages?
+        for index in range(1, len(timeline)):
+            before, day = timeline[index - 1], timeline[index]
+            span = between(before, day)
+            if base is None or any(move[3] for move in span):
+                base = stated[index]
+                continue
+            expected = base + total(span) + sum((move[2] for move in moves if known.get(move[1]) == day), zero)
+            base = stated[index]
+            if day in exports and (today := total(move for move in span if move[0] == day)) != zero \
+                    and size(stated[index] - (expected - today)) < size(stated[index] - expected):
+                base = expected  # Export vor den Buchungen des Tages gezogen
+                continue
+            gap = expected - stated[index]
+            if not fine < gap:
+                continue
+            later = []
+            for move in moves[bisect_right(days, day):]:
+                if move[3]:
+                    break
+                if move[2] < zero and move[4] > day and move[1] not in shown:
+                    later.append(move)
+
+            def fits(group):
+                amount = zero - sum((move[2] for move in group), zero)
+                tolerance = max(fine, min(coarse, amount * fine))
+                return tolerance * two < amount and not tolerance < size(gap - amount)
+
+            groups = [later[:count] for count in range(1, min(len(later), 6) + 1)]
+            groups += [[move] for move in later[1:6]]
+            group = next((candidate for candidate in groups if fits(candidate)), None)
+            events: tuple[str, ...] = ()
+            if group is not None:
+                last, own = group[-1][0], {move[1] for move in group}
+                amount = sum((move[2] for move in group), zero)
+                confirming = next((position for position in range(index + 1, len(timeline)) if timeline[position] > last
+                                   or timeline[position] == last and last not in exports), None)
+                if base + total(between(day, last), own) + amount < zero - coarse:
+                    certain = True
+                elif confirming is not None:
+                    counted = base + total(between(day, timeline[confirming]), own)
+                    certain = size(stated[confirming] - counted) < size(stated[confirming] - counted - amount)
+                else:
+                    certain = (date.fromisoformat(group[0][0]) - date.fromisoformat(day)).days <= 10
+                if certain:
+                    events = tuple(own)
+                    shown.update(dict.fromkeys(events, day))
+            result.append((before, day, group is not None, events))
         return result
 
     @staticmethod

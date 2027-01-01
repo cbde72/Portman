@@ -368,6 +368,7 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
     quote_days: list[date] = []  # Kurse und Wechselkurse ändern keinen Bestand
     event_ids: set[str] = set()
     report_ids: set[str] = set()
+    edited: set[str] = set()  # von Hand geändert: Der frühere Stand ist nicht mehr lesbar
 
     def collect(value):
         if isinstance(value, dict):
@@ -427,6 +428,8 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
             for candidate in (entity_id, f"delivery-{entity_id}"):
                 if connection.execute("SELECT 1 FROM events WHERE event_id=?", (candidate,)).fetchone() is not None:
                     event_ids.add(candidate)
+            if entity_type in ("event", "correction", "capital_action", "security_delivery"):
+                edited.update(event_ids)
             if (len(days), len(event_ids)) == found:
                 return None  # kein Datum und kein Vorgang zum Eintrag: Wirkung unbekannt
     if (new_count, new_last) != (old_count, old_last):
@@ -459,6 +462,27 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
                 "SELECT 1 FROM depot_report_snapshots WHERE depot_account_id=? AND complete=1 AND as_of>? AND as_of<? LIMIT 1",
                 (account_id, named, day)).fetchone() is not None:
             days.append(date.fromisoformat(named))
+    # V10-506: Dasselbe für Teilverkäufe. Ein vollständiger Report betrifft auch Wertpapiere, die er nicht nennt.
+    from portman_v10.infrastructure.sqlite_store import SQLiteStore
+
+    states: dict[str, tuple] = {}
+
+    def report_state(depot):
+        if depot not in states:
+            states[depot] = SQLiteStore._outflows_and_gaps(connection, depot)
+        return states[depot]
+
+    edited_stock = {(row[0], row[1]) for event_id in edited for row in connection.execute(
+        "SELECT account_id,instrument_id FROM positions WHERE event_id=? AND instrument_id IS NOT NULL", (event_id,))}
+    changed_reports = [tuple(row) for report_id in report_ids for row in connection.execute(
+        "SELECT depot_account_id,as_of FROM depot_report_snapshots WHERE report_id=?", (report_id,))]
+    touched_stock = {(account_id, instrument_id): day for account_id, instrument_id, day in sorted(changed_stock, key=lambda entry: entry[2])}
+    for depot, as_of in changed_reports:
+        for instrument_id in report_state(depot)[1]:
+            touched_stock[depot, instrument_id] = max(as_of, touched_stock.get((depot, instrument_id), ""))
+    for (depot, instrument_id), latest in touched_stock.items():
+        days.extend(date.fromisoformat(before) for before, report_day, matched in report_state(depot)[1].get(instrument_id, ())
+                    if report_day < latest and (matched or (depot, instrument_id) in edited_stock))
     if days:
         # V10-473: Der erste Report eines Wertpapiers kann alle Buchungen davor belegen (V10-350) und eine Buchung davor den
         # Abgleich mit ihm auflösen oder herstellen. Dann ändern sich die Monate ab der ersten Stückbewegung.
@@ -472,6 +496,13 @@ def _change_floor(connection, old_stamp: tuple, new_stamp: tuple) -> date | None
             "WHERE reported.first_report>=? AND moved.first_day<?", (changed, changed)).fetchone()[0]
         if first_movement is not None:
             days.append(date.fromisoformat(first_movement))
+    if quote_days:
+        # V10-506: Ein früh ausgewiesener Verkauf zählt am Reporttag, sein Erlös wird zum Kurs des Zahltags umgerechnet.
+        first_quote = (min(quote_days) - _CHANGE_MARGIN).isoformat()
+        for depot, in connection.execute("SELECT DISTINCT depot_account_id FROM depot_report_snapshots WHERE complete=1").fetchall():
+            for (event_id, _instrument), report_day in report_state(depot)[0].items():
+                if connection.execute("SELECT 1 FROM positions WHERE event_id=? AND effective_date>=? LIMIT 1", (event_id, first_quote)).fetchone():
+                    days.append(date.fromisoformat(report_day))
     days.extend(quote_days)
     if not days:
         return date.max

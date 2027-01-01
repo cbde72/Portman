@@ -76,7 +76,9 @@ def manual_booking_of_another_day(connection, item, event_id: str) -> bool:
 
 
 def receipt_texts(connection, event_id: str) -> tuple[tuple[str | None, str | None], ...]:
-    """V10-505: (Gegenpartei, Verwendungszweck) laut den Belegen, die eine Handbuchung bestätigen; der Vorgang behält den eigenen Text."""
+    """V10-505: (Gegenpartei, Verwendungszweck) laut den Belegen, die eine Handbuchung bestätigen; der Vorgang behält den eigenen Text.
+
+    Ein Beleg ohne beide Angaben liefert (None, None): Er belegt den Text einer weiteren Zeile nicht (V10-506)."""
     if not event_id.startswith(EVENT_PREFIX):
         return ()
     texts: dict[str, dict[str, str]] = {row[0]: {} for row in connection.execute(

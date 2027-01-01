@@ -1,5 +1,6 @@
 """PDF hat Vorrang vor Online-Umsätzen; Quellenwechsel bleibt rücknehmbar."""
 from dataclasses import replace
+from datetime import datetime
 import json
 from uuid import uuid4
 
@@ -96,8 +97,18 @@ def returning_target(connection,item):
     return found[0] if len(found)==1 else None
 
 
+def evidence_since(connection,event_id,import_id,moment):
+    """V10-506: Ein anderer übernommener Import hat diese Buchung nach ``moment`` belegt oder verändert."""
+    return any(datetime.fromisoformat(row[0])>=datetime.fromisoformat(moment) for row in connection.execute(
+        "SELECT c.created_at FROM import_contributions c JOIN imports i ON i.import_id=c.import_id AND i.status='committed' "
+        "WHERE c.event_id=? AND c.import_id<>?",(event_id,import_id)))
+
+
 def ignored_before(connection,item,event_ids):
-    """V10-505: Diese Bankzeile wurde bei einem früheren Abruf wegen einer dieser Buchungen schon ignoriert."""
+    """V10-505: Diese Bankzeile wurde bei einem früheren Abruf wegen dieser Buchungen schon ignoriert.
+
+    V10-506: Alle damals genannten Buchungen müssen noch passen, und keine darf seither einen weiteren Beleg bekommen haben;
+    sonst kann sie inzwischen eine andere Zahlung sein, und Portman fragt erneut."""
     external_id=dict(item.references).get('online_external_id')
     movement=cash(item)
     if not online(item) or not external_id or movement is None:
@@ -105,10 +116,10 @@ def ignored_before(connection,item,event_ids):
     wanted=set(event_ids)
     latest={}
     for row in connection.execute(
-            "SELECT r.import_id,r.candidate_id,r.decision_json FROM import_review_decisions r JOIN imports i ON i.import_id=r.import_id "
+            "SELECT r.import_id,r.candidate_id,r.decision_json,r.created_at FROM import_review_decisions r JOIN imports i ON i.import_id=r.import_id "
             "AND i.status='committed' WHERE substr(r.candidate_id,instr(r.candidate_id,':')+1)=? ORDER BY r.preview_revision",(external_id,)):
-        latest[row['import_id'],row['candidate_id']]=json.loads(row['decision_json']).get('decision')
-    for (import_id,candidate_id),decision in latest.items():
+        latest[row['import_id'],row['candidate_id']]=json.loads(row['decision_json']).get('decision'),row['created_at']
+    for (import_id,candidate_id),(decision,moment) in latest.items():
         if decision!='ignore':
             continue
         stored=connection.execute('SELECT normalized_preview_json FROM import_previews WHERE import_id=?',(import_id,)).fetchone()
@@ -117,9 +128,10 @@ def ignored_before(connection,item,event_ids):
                 continue
             moved=[entry for entry in value.get('movements') or () if entry.get('movement_type')=='cash']
             if (len(moved)==1 and (moved[0].get('account_id'),moved[0].get('currency'),moved[0].get('date'))
-                    ==(movement.account_id,movement.currency,movement.date.isoformat())
-                    and wanted & {entry.get('related_event_id') for entry in value.get('conflicts') or ()}):
-                return True
+                    ==(movement.account_id,movement.currency,movement.date.isoformat())):
+                named={entry.get('related_event_id') for entry in value.get('conflicts') or ()}-{None}
+                if named and named<=wanted and not any(evidence_since(connection,event_id,import_id,moment) for event_id in named):
+                    return True
     return False
 
 
