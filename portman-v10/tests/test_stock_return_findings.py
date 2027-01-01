@@ -201,6 +201,75 @@ class StockReturnFindingsTest(unittest.TestCase):
         self.assertEqual((amounts["neutral_transfers"], amounts["capital_gains"]), (R(0), R(0)))
         self.assertNotIn("report_difference", notes)
 
+    # V10-505: Zu- und Abfluss zählen an dem Tag, an dem der Report den neuen Bestand ausweist
+    def _shown_exchange(self):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+        self._prices(self.b, (date(2025, 3, 31), "44"), (date(2025, 4, 30), "44"))
+        self._report(date(2025, 2, 28), (self.b, "20", "42"))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+
+    def test_months_between_an_early_report_and_the_exchange_have_a_return(self):
+        self._shown_exchange()
+        self.assertEqual(self._months(date(2025, 4, 30))[1:], [("complete", R(1, 20)), ("complete", R(1, 21)), ("complete", R(0))])
+
+    def test_months_between_an_early_report_and_the_sale_have_a_return(self):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._trade("n", "BUY", date(2025, 1, 10), "-200", "10", self.b)
+        self._report(date(2025, 1, 31), (self.a, "40", "20"), (self.b, "10", "20"))
+        self._prices(self.b, (date(2025, 2, 28), "20"), (date(2025, 3, 31), "22"))
+        self._report(date(2025, 2, 28), (self.b, "10", "20"))
+        self._trade("s", "SELL", date(2025, 3, 3), "900", "-40")
+        self.assertEqual(self._months(date(2025, 3, 31))[1:], [("complete", R(1, 10)), ("complete", R(1, 10))])
+        for start, end, gains in ((date(2025, 1, 31), date(2025, 2, 28), 100), (date(2025, 2, 28), date(2025, 3, 31), 20),
+                                  (date(2025, 1, 31), date(2025, 3, 31), 120)):
+            amounts, _notes = self._bridge(start, end)
+            self.assertEqual(amounts["capital_gains"] + amounts["realized_capital_gains"], R(gains), (start, end))
+
+    def test_taxes_of_a_sale_shown_earlier_stay_on_the_payment_day(self):
+        self.store.record_opening(OpeningBalanceInput("cash", self.cash, date(2024, 12, 31), "EUR", ExactValue("1000")))
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+        self._report(date(2025, 2, 28), (self.b, "0", "20"))
+        self._trade("s", "SELL", date(2025, 3, 3), "880", "-40")
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE event_components SET amount_decimal='20' WHERE component_id='s-t'")
+            self.store._bump_metadata_revision(connection)
+        for everything in ((), (self.depot,), (self.cash,), (self.cash, self.depot)):
+            for start, end, taxes in ((date(2025, 1, 31), date(2025, 2, 28), 0), (date(2025, 2, 28), date(2025, 3, 31), 20),
+                                      (date(2025, 1, 31), date(2025, 3, 31), 20)):
+                result = build_performance_bridge(self.store, start, end, everything)
+                self.assertEqual(result.difference, R(0), (everything, start, end))
+                if everything != (self.cash,):
+                    amounts = {item.category: item.amount for item in result.categories}
+                    self.assertEqual(amounts["taxes"], R(taxes), (everything, start, end))
+
+    def test_exchange_whose_sides_are_shown_in_different_months_stays_unknown(self):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+        self._report(date(2025, 2, 28), (self.b, "0", "20"))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+        self._prices(self.b, (date(2025, 3, 31), "44"), (date(2025, 4, 30), "44"))
+        self.assertEqual([status for status, _ratio in self._months(date(2025, 4, 30))], ["complete", "unknown", "unknown", "complete"])
+
+    def test_early_report_imported_later_renews_the_months(self):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+        self._prices(self.b, (date(2025, 3, 31), "44"))
+        self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+        self._months(date(2025, 3, 31))
+        self._report(date(2025, 2, 28), (self.b, "20", "42"), feed=True)
+        kept = self._months(date(2025, 3, 31))
+        for cache in (bridge_module._MONTH_CACHE, bridge_module._CACHE, bridge_module._SHARED, bridge_module._HOLDINGS_CACHE):
+            cache.clear()
+        self.assertEqual(kept, self._months(date(2025, 3, 31)))
+        self.assertEqual(kept[1:], [("complete", R(1, 20)), ("complete", R(1, 21))])
+
     def test_sale_after_a_report_without_the_position_does_not_go_below_zero(self):
         self._empty_report()
         self._lot("l", date(2025, 1, 10), "40", "800")

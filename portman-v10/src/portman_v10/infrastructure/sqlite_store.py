@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.infrastructure.connection_reuse import BUSY_TIMEOUT_SECONDS, ConnectionReuse
-from portman_v10.infrastructure.duplicate_evidence import NEEDS_DECISION, OWN_BOOKING
+from portman_v10.infrastructure.duplicate_evidence import NEEDS_DECISION, OWN_BOOKING, manual_booking_of_another_day
 from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX as MANUAL_CASH_PREFIX
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.pending_purchases import pending_purchases, recent, with_pending_cost, without_pending
@@ -8610,6 +8610,13 @@ class SQLiteStore:
                 (event_id, value.account_id, value.currency, value.amount.text))]
             if len(days) == 1 and days[0]:
                 item = replace(item, movements=(replace(value, date=date.fromisoformat(days[0])),))
+        manual_booking = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS
+                          and event_id.startswith(MANUAL_CASH_PREFIX))
+        moved_manual = manual_booking and manual_booking_of_another_day(connection, item, event_id)
+        if (manual_booking and not moved_manual and len(item.movements) == 1 and item.movements[0].date is not None
+                and not connection.execute("SELECT 1 FROM positions WHERE event_id=? AND effective_date=?",
+                                           (event_id, item.movements[0].date.isoformat())).fetchone()):
+            raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Die Handbuchung ist schon einem anderen Beleg zugeordnet oder liegt an einem anderen Tag")
         online_pair = online_pdf_pair(connection,item,event_id)
         online_before = capture(connection,event_id) if online_pair and not has_pdf(connection,event_id) else None
         existing_documents = {row[0] for row in connection.execute("SELECT document_id FROM event_documents WHERE event_id=?", (event_id,))}
@@ -8636,8 +8643,6 @@ class SQLiteStore:
                     or incoming[0].instrument_id != statement_purchase["instrument_id"]
                     or self._decimal(incoming[0].amount) != statement_purchase["quantity_decimal"]):
                 raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Stückposition der Abrechnung weicht von der bereits gebuchten Stückzahl ab")
-        manual_booking = (item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS
-                          and event_id.startswith(MANUAL_CASH_PREFIX))
         report_transaction_pair = online_pair or manual_booking or statement_purchase is not None or (
             (event["kind"] == "CASH_BOOKING" and (item.plugin_id, item.handler_id, item.kind) in TRANSACTION_DOCUMENT_KINDS)
             or ((item.kind == "CASH_BOOKING" and (item.plugin_id, item.handler_id) in STATEMENT_CASH_HANDLERS)
@@ -8738,7 +8743,7 @@ class SQLiteStore:
                         and compare_decimal_text(movement.amount.text, "0") > 0):
                     self._complete_existing_purchase_lot(connection, item, event_id, import_id, position_id, now)
                 continue
-            if income_report_pair and movement.movement_type == "cash":
+            if (income_report_pair or moved_manual) and movement.movement_type == "cash":
                 # 4.73: Die Reportzeile ist die tatsächliche Gutschrift (netto, Buchungstag der Bank). Sie übernimmt
                 # Betrag und Tag der brutto gebuchten Geldposition; die Rücknahme stellt beide Werte wieder her.
                 cash_rows = tuple(row for row in existing_positions if row["instrument_id"] is None)
@@ -8751,7 +8756,7 @@ class SQLiteStore:
                     "SELECT booking_date,value_date FROM events WHERE event_id=?", (event_id,)).fetchone()
                 # Nachprüfung N4 (Nutzerentscheidung 7. Dezember 2026): Das Steuerjahr folgt der Valuta der Abrechnung.
                 # Ohne belegte Valuta hält ``value_date`` den Tag der Gutschrift fest, bevor der Bankbuchungstag gilt.
-                tax_day = value_day or cash_row["effective_date"]
+                tax_day = (movement.value_date or movement.date).isoformat() if moved_manual else value_day or cash_row["effective_date"]
                 previous = json.dumps({"amount": cash_row["amount_decimal"], "effective_date": cash_row["effective_date"],
                                        "booking_date": event_day, "value_date": value_day}, sort_keys=True)
                 replacement = json.dumps({"amount": signature[2], "effective_date": signature[5],
@@ -8766,6 +8771,7 @@ class SQLiteStore:
                     "VALUES(?,?,?,?,'import','event',?,'set',?,?,?)",
                     (uuid4().hex, import_id, event_id, item.document_id, f"cash_booking:{cash_row['position_id']}", previous, replacement, now))
                 metadata_conflict_notices.append(
+                    "Der Beleg bestätigt die von Hand erfasste Buchung; ihr Buchungstag folgt dem Beleg." if moved_manual else
                     "Reportbuchung bestätigt die Gutschrift; Betrag und Buchungstag der Geldposition folgen der Reportbuchung (nach Steuern).")
                 event_changed = True
                 continue
@@ -9034,6 +9040,8 @@ class SQLiteStore:
                 connection, item, event_ids=(event_id,)):
             # 4.73: Textbeweis gegen eine schon brutto gebuchte Gutschrift; Betrag und Tag übernimmt die Reportbuchung.
             return True
+        if report_candidate and manual_booking_of_another_day(connection, item, event_id):
+            return True  # V10-505: Tag und Beleg übernimmt die Zuordnung
         if report_candidate:
             report_cash = tuple(movement for movement in item.movements if movement.movement_type == "cash")
             target = connection.execute("SELECT booking_date FROM events WHERE event_id=?", (event_id,)).fetchone()

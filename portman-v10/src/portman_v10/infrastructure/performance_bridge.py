@@ -521,8 +521,28 @@ def _shared(store, stamp, key, compute):
             entry = _SHARED[store] = (stamp, {})
         entry[1][key] = value
         while len(entry[1]) > _SHARED_SIZE:  # beliebige Zeiträume der Oberfläche begrenzen; älteste zuerst
-            del entry[1][next(old for old in entry[1] if old != ("events-all",))]  # Gesamtbündel bleibt
+            del entry[1][next(old for old in entry[1] if old not in (("events-all",), ("report-days",)))]  # Gesamtbündel bleibt
     return value
+
+
+def _report_days(store, connection) -> dict[tuple[str, str, str], str]:
+    """V10-505: (Vorgang, Depot, Wertpapier) → Reporttag für Stücke, die ein Report schon vor ihrer Buchung ausweist.
+
+    Der Bestand ändert sich an diesem Tag; Zu- und Abfluss zählen deshalb dort und nicht erst am Buchungstag."""
+    def compute():
+        depots = [row[0] for row in connection.execute("SELECT DISTINCT depot_account_id FROM depot_report_snapshots WHERE complete=1")]
+        return {(event_id, depot, instrument): day for depot in depots
+                for (event_id, instrument), day in store._outflows_shown_earlier(connection, depot).items()}
+    return _shared(store, _cache_stamp(connection), ("report-days",), compute)
+
+
+def _events_between(store, connection, start: date, end: date) -> list[tuple[str, str]]:
+    """(Vorgang, Tag) aller Positionen in (start, end], vorzeitig ausgewiesene Stücke zusätzlich an ihrem Reporttag."""
+    first, last = start.isoformat(), end.isoformat()
+    rows = [(row[0], row[1]) for row in connection.execute(
+        "SELECT event_id,effective_date FROM positions WHERE effective_date>? AND effective_date<=?", (first, last))]
+    rows += [(key[0], day) for key, day in _report_days(store, connection).items() if first < day <= last]
+    return rows
 
 
 def _shared_holdings(store, stamp, day, depot_ids, all_depot_ids, include_costs):
@@ -568,9 +588,7 @@ def _shared_events(store, connection, stamp, start, end, currency):
         return loaded, loader.movement_types, loader.tax_confirmed, loader.net_reports
 
     def compute():
-        return [row[0] for row in connection.execute(
-            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
-            (start.isoformat(), end.isoformat()))]
+        return list(dict.fromkeys(event_id for event_id, _day in _events_between(store, connection, start, end)))
     bundle = _shared(store, stamp, ("events-all",), load_all)
     return _shared(store, stamp, ("events", start, end), compute), bundle
 
@@ -669,6 +687,8 @@ class _Builder:
         self.deliveries: list[tuple] = []
         self.exchanges: dict[str, tuple] = {}
         self.shown_earlier: dict[str, dict[tuple[str, str], str]] = {}
+        # V10-505: Vorgänge, deren Stücke ein Report schon vor der Buchung ausweist; sie zählen am Reporttag.
+        self.shown_events: set[str] = set()
         self.categories = {name: {} for name in ("capital_gains", "realized_capital_gains", "earnings", "fees",
                                                  "taxes", "currency_gains", "neutral_transfers")}
         self.flows: dict[str, RationalAmount | None] = {}
@@ -832,15 +852,15 @@ class _Builder:
     # --- Vorgänge ---------------------------------------------------------------------------------------------------
     def _load_events(self, event_ids=None):
         if event_ids is None:
-            event_ids = [row[0] for row in self.c.execute(
-                "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?",
-                (self.date_from.isoformat(), self.date_to.isoformat()))]
+            event_ids = dict.fromkeys(event_id for event_id, _day in _events_between(self.store, self.c, self.date_from, self.date_to))
         event_ids = list(event_ids)
         events = {row["event_id"]: row for row in _rows_for(
             self.c, "SELECT event_id,kind,booking_date FROM events WHERE event_id IN ({marks})", event_ids)}
         positions: dict[str, list] = {}
+        report_days = _report_days(self.store, self.c)
         for row in _rows_for(self.c, "SELECT * FROM positions WHERE event_id IN ({marks}) ORDER BY position_id", event_ids):
-            positions.setdefault(row["event_id"], []).append(row)
+            day = report_days.get((row["event_id"], row["account_id"], row["instrument_id"])) if report_days else None
+            positions.setdefault(row["event_id"], []).append(row if day is None else {**dict(row), "effective_date": day})
         components: dict[str, list] = {}
         for row in _rows_for(self.c, "SELECT event_id,component_type,component_subtype,amount_decimal,currency "
                                      "FROM event_components WHERE event_id IN ({marks}) ORDER BY component_id", event_ids):
@@ -940,6 +960,7 @@ class _Builder:
                                    if event_id in movement_types}
             self.tax_confirmed = tax_confirmed & month_ids
             self.net_reports = net_reports & month_ids
+        self.shown_events = {key[0] for key in _report_days(self.store, self.c)}
         for event_id in ordered:
             event = events[event_id]
             rows = positions.get(event_id, [])
@@ -1053,7 +1074,9 @@ class _Builder:
                         self.notes.add("capital_action", event_id, row["instrument_id"])
                     if not spin_off:
                         self._note_exchange(event_id, stock_all, stock_in)
-                    if not cash_all:
+                    # Weisen Reports beider Seiten verschiedene Tage aus, liegt nur eine Hälfte im Zeitraum: nicht bewertbar.
+                    torn = event_id in self.shown_events and len(stock_in) != sum(row["account_id"] in self.perimeter for row in stock_all)
+                    if not cash_all and not torn:
                         self.capital_exchanges[event_id] = [
                             (row["instrument_id"], ZERO if row["position_id"] == f"{event_id}:source" and spin_off
                              else _rational(row["quantity_decimal"])) for row in stock_in]
@@ -1126,6 +1149,17 @@ class _Builder:
                     self.quantityless.setdefault((depot, instrument), []).append(depot_day)
                     if category == "buy" and len(scoped) == 1:
                         self.cash_buys.setdefault((depot, instrument), []).append((depot_day, event_id, gross))
+        # Brücke und Zahlungen: Gebühren und Steuern bleiben am Zahltag, auch wenn die Stücke schon früher ausgewiesen sind.
+        apart = event_id in self.shown_events and (self.exact_flows or self.payments_only)
+        own = {row["instrument_id"] for row in stock_all if row["account_id"] in self.perimeter} if apart else set()
+        if apart and depot_day is None and cash_in_period and len(own) == 1:
+            key = (next(iter(own)), None, None)
+            self._put("fees", key, fees, event_id)
+            self._put("taxes", key, taxes, event_id)
+            self._neutral(cash_key if cash_key[1] else key, _add(_add(a_in, fees), taxes), event_id)
+            return
+        if apart and depot_day is not None and not cash_in_period:
+            fees = taxes = ZERO
         if depot_day is None or not instruments:
             if a_in != ZERO:
                 self._neutral(cash_key, a_in, event_id)
@@ -1295,7 +1329,7 @@ class _Builder:
                           if other not in (*seen, event_id) and entry[0] == day and entry[3] == source]
                 ranks[event_id] = 1 + max(before, default=1)
             return ranks[event_id]
-        operations = [(op[0], 1 if op[2] == "deliver" else 0, op[1], *op[2:]) for op in self.fifo_ops if op[1] not in self.exchanges]
+        operations = [(op[0], 1 if op[2] == "deliver" or op[1] in self.shown_events else 0, op[1], *op[2:]) for op in self.fifo_ops if op[1] not in self.exchanges]
         operations += [(entry[0], rank(event_id), event_id, "exchange", entry[1], None, None) for event_id, entry in self.exchanges.items()]
         return sorted(operations, key=lambda op: op[:3])
 
@@ -2305,8 +2339,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
 
     def measured(start, end, depth):
         """Rendite eines Monatsteils aus eigener Brücke; Bestand und Kurse des Teilungstags wie an einem Monatsende."""
-        event_ids = [row[0] for row in connection.execute(
-            "SELECT DISTINCT event_id FROM positions WHERE effective_date>? AND effective_date<=?", (start.isoformat(), end.isoformat()))]
+        event_ids = list(dict.fromkeys(event_id for event_id, _day in _events_between(store, connection, start, end)))
         builder = _Builder(store, connection, start, end, set(depot_ids), False, currency)
         builder.prices, builder.rates = prices, rates
         builder.forward_price_days = RETURN_PRICE_MAX_AGE_DAYS
@@ -2330,9 +2363,7 @@ def build_period_returns(store, date_to: date, account_ids: tuple[str, ...] = ()
         ends = [day.isoformat() for day in boundaries[1:]]
         by_month: list[dict] = [{} for _ in range(total)]
         if any((boundaries[index], boundaries[index + 1]) not in known for index in range(total)):
-            for event_id, day_text in connection.execute(
-                    "SELECT event_id,effective_date FROM positions WHERE effective_date>? AND effective_date<=?",
-                    (boundaries[0].isoformat(), boundaries[-1].isoformat())):
+            for event_id, day_text in _events_between(store, connection, boundaries[0], boundaries[-1]):
                 by_month[bisect_left(ends, day_text)].setdefault(event_id, None)
         holdings = _month_end_holdings(store, depot_ids, sorted({day for index in range(total)
                                                                  if (boundaries[index], boundaries[index + 1]) not in known

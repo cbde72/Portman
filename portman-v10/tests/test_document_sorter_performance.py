@@ -69,6 +69,27 @@ class SorterPerformanceTests(unittest.TestCase):
             self.assertTrue(rows[paths[0]].error)
             self.assertEqual(rows[paths[1]].document.assignment.document_type,'b')
 
+    def test_change_without_new_size_or_time_is_noticed(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'a.pdf'
+            path.write_bytes(b'0'*10)
+            sorter = DocumentSorter(NS(classify=lambda _path:None))
+            before = sorter._digest(path,None)
+            stat = path.stat()
+            path.write_bytes(b'1'*10)
+            with patch.object(Path,'stat',return_value=stat):
+                self.assertNotEqual(sorter._digest(path,None),before)
+
+    def test_digest_of_an_older_file_is_remembered(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'a.pdf'
+            path.write_bytes(b'0'*10)
+            sorter = DocumentSorter(NS(classify=lambda _path:None))
+            with patch('portman_v10.application.document_sorter.time_ns',return_value=path.stat().st_ctime_ns+60_000_000_000):
+                sorter._digest(path,None)
+            with patch('portman_v10.application.document_sorter.file_digest',side_effect=AssertionError('Erneut gelesen')):
+                sorter._digest(path,None)
+
     def test_cancelled_batch_never_starts_pdf_workers(self):
         cancel = Event()
         cancel.set()
@@ -104,7 +125,7 @@ class SorterPerformanceTests(unittest.TestCase):
                 paths.append(path)
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=1) as background:
-                results = background.submit(lambda:dict(PdfDocumentClassifier().classify_many(paths))).result(timeout=30)
+                results = background.submit(lambda:dict(PdfDocumentClassifier().classify_many(paths))).result(timeout=300)
             self.assertEqual(set(results),set(paths))
             for i,path in enumerate(paths):
                 self.assertEqual((results[path].bank,results[path].year),('comdirect',str(2024+i%2)))

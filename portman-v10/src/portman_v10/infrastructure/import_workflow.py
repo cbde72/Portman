@@ -30,8 +30,9 @@ from portman_v10.infrastructure.document_storage import DocumentStorage
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter
 from portman_v10.infrastructure.openfigi import FigiLookup
 from portman_v10.infrastructure.preview_codec import decode_preview, encode_preview
-from portman_v10.infrastructure.duplicate_evidence import (NEEDS_DECISION, OWN_BOOKING, contained, covering_opening, follows_printed_opening, from_other_source,
-                                                            is_manual_booking, mark, without_sibling_matches)
+from portman_v10.infrastructure.duplicate_evidence import (CARD_SETTLEMENT_PREFIX, MANUAL_BOOKING_DAYS, NEEDS_DECISION, OWN_BOOKING, contained, covering_opening, follows_printed_opening, from_other_source,
+                                                            is_manual_booking, manual_booking_of_another_day, mark, receipt_texts,
+                                                            without_sibling_matches)
 from portman_v10.infrastructure.sqlite_store import IN_DOCUMENT_DUPLICATE_MESSAGE, SQLiteStore
 from portman_v10.infrastructure.result_store import ResultStore, code_version
 from portman_v10.infrastructure.result_dependencies import Dependency, ResultDependencies, dependency
@@ -3763,7 +3764,7 @@ class ImportWorkflow(OnlineServiceMixin):
             document_candidates.setdefault(value.document_id, set()).add(value.candidate_id)
         deka_in_preview: dict[tuple, str] = {}
         for item in sorted(items, key=lambda value: (value.document_id, value.candidate_id)):
-            from .online_precedence import classify as classify_online_priority
+            from .online_precedence import classify as classify_online_priority, ignored_before, skip_ignored
             priority = classify_online_priority(reader,item,items)
             if priority is not None:
                 result.append(priority)
@@ -3895,11 +3896,14 @@ class ImportWorkflow(OnlineServiceMixin):
                         manual = tuple(row for row in rows if row["kind"] == "CASH_BOOKING"
                                        and self._duplicate_metadata_diff(item, None, row["counterparty"], row["purpose"])
                                        and is_manual_booking(connection, row["event_id"]))
+                        confirmed = {row["event_id"] for row in rows if row["kind"] == "CASH_BOOKING" and any(
+                            not self._duplicate_metadata_diff(item, None, counterparty, purpose)
+                            for counterparty, purpose in receipt_texts(connection, row["event_id"]))}
                         cut_day = opening == movement.date or follows_printed_opening(connection, item, [row["event_id"] for row in rows])
                     finally:
                         connection.close()
                     if rows:
-                        comparable = tuple(row for row in rows if row["kind"] != "CASH_BOOKING"
+                        comparable = tuple(row for row in rows if row["kind"] != "CASH_BOOKING" or row["event_id"] in confirmed
                                            or not self._duplicate_metadata_diff(item, row["bank_reference"], row["counterparty"], row["purpose"]))
                         if manual and not comparable:
                             # V10-447: Von Hand erfasst heißt eigener Text; ein anderer Text im Beleg belegt keine zweite Zahlung.
@@ -3970,9 +3974,12 @@ class ImportWorkflow(OnlineServiceMixin):
                             "WHERE p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
                             "AND e.booking_date BETWEEN ? AND ? AND e.booking_date<>? ORDER BY e.event_id",
                             (movement.account_id, movement.currency, movement.amount.text,
-                             (movement.date - timedelta(days=3)).isoformat(), (movement.date + timedelta(days=3)).isoformat(),
-                             movement.date.isoformat()),
+                             (movement.date - timedelta(days=MANUAL_BOOKING_DAYS)).isoformat(),
+                             (movement.date + timedelta(days=MANUAL_BOOKING_DAYS)).isoformat(), movement.date.isoformat()),
                         ).fetchall()
+                        # V10-505: Der Tag einer Handbuchung ist oft geschätzt; nur für sie gilt der weitere Abstand.
+                        nearby = tuple(row for row in nearby if abs((date.fromisoformat(row["booking_date"]) - movement.date).days) <= 3
+                                       or is_manual_booking(connection, row["event_id"]) and not row["event_id"].startswith(CARD_SETTLEMENT_PREFIX))
                         nearby = tuple(row for row in nearby if not contained(opening, item, row["effective_date"]))
                         # V10-447: Onlineabruf, Auszug und Handbuchung nennen Text und Tag oft verschieden; zwischen den Quellen
                         # wird deshalb gefragt, außer der Treffer gehört zu einer anderen Zeile desselben Tages.
@@ -4011,8 +4018,19 @@ class ImportWorkflow(OnlineServiceMixin):
                         finally:
                             connection.close()
                     if nearby:
+                        connection = self.store.connect()
+                        try:
+                            known = ignored_before(connection, item, [row["event_id"] for row in nearby])
+                            by_hand = {row["event_id"] for row in nearby if manual_booking_of_another_day(connection, item, row["event_id"])}
+                        finally:
+                            connection.close()
+                        if known:
+                            result.append(skip_ignored(item))
+                            continue
                         conflicts = tuple(Conflict(
                             ErrorCode.SOURCE_CONFLICT,
+                            "Von Hand erfasste Buchung mit gleichem Betrag an einem anderen Tag: zuordnen, wenn es dieselbe Zahlung ist (der Buchungstag folgt dann dem Beleg), sonst eigene Buchung"
+                            if row["event_id"] in by_hand else
                             "Möglicher Treffer mit gleichem Konto, gleicher Währung und gleichem Betrag, aber abweichendem Datum: ignorieren, wenn es dieselbe Zahlung ist, sonst eigene Buchung.",
                             item.candidate_id, row["event_id"],
                         ) for row in nearby)
@@ -4051,7 +4069,7 @@ class ImportWorkflow(OnlineServiceMixin):
                             (movement.account_id, movement.currency, movement.amount.text, movement.date.isoformat()),
                         ).fetchall()
                         exact_matches = tuple(row for row in exact if row["report_source"] or not self._duplicate_metadata_diff(
-                            item, row["bank_reference"], row["counterparty"], row["purpose"]))
+                            item, row["bank_reference"], row["counterparty"], row["purpose"]) or is_manual_booking(connection, row["event_id"]))
                         if exact_matches:
                             conflicts = tuple(Conflict(
                                 ErrorCode.POSSIBLE_DUPLICATE,
