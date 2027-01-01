@@ -5,6 +5,10 @@ contains immutable DTOs, deterministic plugin selection, evidence tracking and
 bank-independent financial validation. It has no dependency on Portman V09,
 PDF Lab, GUI frameworks or persistence code.
 
+## Version 0.72.0
+
+- `chase.kontoauszug` (Version 1.1): Die Steuerabzüge einer Zinsgutschrift (Kapitalertragsteuer, Solidaritätszuschlag, Kirchensteuer) stehen als `TaxEvent` an der Zinsbuchung, mit Ertrag vor Steuern. Der gebuchte Betrag bleibt der gedruckte Nettobetrag. Nicht sicher lesbare Abzüge meldet `CHASE_TAX_UNRECOGNIZED`.
+
 ## Version 0.71.2
 
 - `user.comdirect-ertraege`: Stammt die Depotkennung einer Steuermitteilung aus der Kundennummer, steht das im Attribut `depot_number_source` (`CUSTOMER_NUMBER`).

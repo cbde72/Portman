@@ -102,6 +102,41 @@ def test_statement_reads_account_balances_and_bookings_across_pages():
     assert first.cash_movements[0].value_date in (None, MissingValue.UNKNOWN)
 
 
+TAXED = "31. März 2026 Zinsen\nSteuerabzüge:\n0,15 € Kapitalertragssteuer\n0,01 € Solidaritätszuschlag\n0,00 € Kirchensteuer\n+0,45 €"
+
+
+def _taxed(block=TAXED):
+    return _parse(PAGE_1, PAGE_2.replace("31. März 2026 Zinsen\n+0,45 €", block))
+
+
+def test_interest_tax_deductions_are_read_without_changing_the_booking():
+    result = _taxed()
+    assert _codes(result) == []
+    interest = result.events[-1]
+    assert (interest.kind, interest.cash_movements[0].amount) == ("INTEREST_CREDIT", Decimal("0.45"))
+    tax, = interest.tax_events
+    assert [(item.kind, item.amount) for item in tax.components] == [
+        ("CAPITAL_GAINS_TAX", Decimal("0.15")), ("SOLIDARITY_SURCHARGE", Decimal("0.01")), ("CHURCH_TAX", Decimal("0.00"))]
+    assert tax.gross_income == tax.assessment_basis == Decimal("0.61")
+    assert tax.actually_withheld_tax == Decimal("0.16")
+    assert (tax.tax_year, tax.cash_movement_id) == (2026, interest.cash_movements[0].movement_id)
+    assert all(not event.tax_events for event in result.events[:-1])
+
+
+def test_interest_without_deductions_has_no_tax_details():
+    assert all(not event.tax_events for event in _parse(PAGE_1, PAGE_2).events)
+
+
+def test_unreadable_tax_deductions_are_reported_and_not_guessed():
+    for block in (TAXED.replace("Solidaritätszuschlag", "Sonderabgabe"), TAXED.replace("0,15 € ", ""),
+                  TAXED.replace("Steuerabzüge:\n", ""), TAXED.replace("Solidaritätszuschlag", "Kirchensteuer"),
+                  TAXED.replace("0,15 € Kapitalertragssteuer\n", "")):
+        result = _taxed(block)
+        assert _codes(result) == ["CHASE_TAX_UNRECOGNIZED"], block
+        assert result.events[-1].cash_movements[0].amount == Decimal("0.45")
+        assert result.events[-1].tax_events == ()
+
+
 def test_registry_detects_chase_statement_and_nothing_else():
     detections = default_registry().detect(_document(PAGE_1, PAGE_2))
     assert [(item.plugin_id, item.handler_id) for item in detections] == [("chase.kontoauszug", "kontoauszug")]

@@ -1,5 +1,12 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.72.0 (1. Januar 2027) – Chase: Steuerabzüge der Zinsgutschrift
+
+- Chase schreibt Zinsen netto gut und druckt die Abzüge nur als Folgezeilen der Buchung. Sie werden jetzt als Steuerbestandteile
+  der Zinsbuchung gelesen; Ertrag vor Steuern = Gutschrift + Abzüge. Buchungskennung, Betrag und Verwendungszweck bleiben
+  unverändert, sodass schon importierte Auszüge per Nachauswertung ergänzt werden können.
+- Unbekannte, doppelte oder unlesbare Steuerzeilen werden nicht geraten, sondern als `CHASE_TAX_UNRECOGNIZED` gemeldet.
+
 ## 0.71.2 (31. Dezember 2026) – comdirect: Herkunft der Depotkennung
 
 - Die Kundennummer gilt für alle Depots eines Kunden. Das Attribut `depot_number_source` = `CUSTOMER_NUMBER` macht das für
