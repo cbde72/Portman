@@ -31,7 +31,7 @@ KIND_TEXT = {**transactions.KIND_LABELS, **SUBTYPE_LABELS, **INSTRUMENT_TYPE_LAB
              "RIGHTS_ALLOCATION": "Bezugsrechte", "RIGHTS_EXPIRY": "Verfall von Bezugsrechten"}
 SETTING_TEXT = {"dashboard-konten.json": "Cash-Kachel im Dashboard", "haushalt.json": "Haushaltsbuch", "optimierung.json": "Portfolio-Optimierung",
                 "wertpapier-angaben.json": "Angaben zu Wertpapieren", "zielschema.json": "Zielschema", "rebalancing-plan.json": "Rebalancing-Plan", "kursmarken.json": "Kursmarken",
-                "ueberblick.json": "Überblick", "analyse-einstellungen.json": "Portfolioanalyse", "online-account-assignments.json": "Konten im Onlineabruf",
+                "ueberblick.json": "Überblick", "vermoegen-verlauf.json": "Vermögen je Monat", "analyse-einstellungen.json": "Portfolioanalyse", "online-account-assignments.json": "Konten im Onlineabruf",
                 "online-balance-confirmations.json": "Bestätigte Salden im Onlineabruf"}
 STATES = (("new", "Nur auf diesem PC", "kommt neu auf den Server"), ("changed", "Auf beiden, aber verschieden", "der Server bekommt die Fassung dieses PCs"),
           ("gone", "Nur auf dem Server", "entfällt dort mit der Übertragung"))

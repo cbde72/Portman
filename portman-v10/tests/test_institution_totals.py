@@ -4,7 +4,8 @@ from datetime import date
 import unittest
 
 from portman_v10.application.contracts import Account, BalanceLine, DepotMetricTotal, Overview
-from portman_v10.application.institution_totals import NO_INSTITUTION, wealth_by_institution
+from portman_v10.application.institution_totals import NO_INSTITUTION, CurrencyTotal, previous_month_end, profile_change, wealth_by_institution
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 
 DAY = date(2026, 12, 31)
@@ -86,6 +87,17 @@ class WealthByInstitutionTests(unittest.TestCase):
         self.assertEqual(texts(result.institutions[1].totals), [("EUR", "7500", 0)])
         self.assertEqual(texts(result.wealth), [("EUR", "18500.35", 0)])
         self.assertEqual(texts(result.cash), [("EUR", "6000.25", 0)])
+
+    def test_change_to_previous_month_end(self):
+        def totals(amount, missing=0, currency="EUR"):
+            return (CurrencyTotal(currency, ExactValue(amount) if amount else None, 1, missing),)
+        since = previous_month_end(date(2026, 3, 31))
+        self.assertEqual(since, date(2026, 2, 28))
+        found = profile_change(since, totals("800"), totals("1000", 1))
+        self.assertEqual((found.amount, found.ratio, found.complete), (RationalAmount(200), RationalAmount(1, 4), False))
+        self.assertIsNone(profile_change(since, totals("-5"), totals("5")).ratio, "kein Prozentwert ohne positiven Ausgangswert")
+        for before, after in ((totals(None), totals("5")), (totals("5"), totals("5", currency="USD")), ((), totals("5"))):
+            self.assertIsNone(profile_change(since, before, after))
 
     def test_bank_totals_require_complete_values_and_profile_totals_count_missing(self):
         accounts = (cash("g1", "Giro", "Bank A"), depot("d1", "Depot ohne Kurswert", "Bank A"),

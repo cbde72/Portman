@@ -70,7 +70,7 @@
           {% if profile_totals.cash_by_bank|selectattr("other_currency")|list %}<p>Guthaben anderer Währungen sind separat ausgewiesen.</p>{% endif %}
         </div>
         {% endif %}
-      </dd></div>
+      </dd>{% with change = profile_totals.changes[key] %}{% if change %}<dd class="db-profile-change" title="Veränderung gegenüber dem Stand am {{ change.since }}, dem Ende des Vormonats"><span class="{{ change.tone }}">{{ change.amount.text }}&nbsp;€{% if change.ratio %} ({{ change.ratio.text }}&nbsp;%){% endif %}{% if not change.complete %}<sup title="An einem der beiden Tage fehlen einzelne Werte">*</sup>{% endif %}</span> zum Vormonat</dd>{% endif %}{% endwith %}</div>
       {% endfor %}
     </dl>
   </section>

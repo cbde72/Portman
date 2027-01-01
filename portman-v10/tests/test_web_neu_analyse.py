@@ -549,7 +549,7 @@ class NeuDashboardTests(NeuAnalysePageTests):
                                        {"d": (DepotMetricTotal("market_value", "EUR", ExactValue("4000"), "complete", 1, 0),)})
         with patch.object(ImportWorkflow, "get_wealth_by_institution", return_value=result) as totals_call:
             html = self._get("/neu?date=2026-03-31&depot=" + self.depot.account_id)
-        self.assertEqual(totals_call.call_args.args, (date(2026, 3, 31),))
+        self.assertEqual([call.args for call in totals_call.call_args_list], [(date(2026, 3, 31),), (date(2026, 2, 28),)])
         self.assertIn('id="db-profile-cash"', html)
         self.assertIn("Cash-Bestand", html)
         self.assertIn("1.000,00\xa0€", html)

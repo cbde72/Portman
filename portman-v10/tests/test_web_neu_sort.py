@@ -11,7 +11,7 @@ SCRIPT = (WEB / "static" / "js" / "neu.js").read_text(encoding="utf-8")
 # Reihenfolge gehört zum Inhalt (Rechenweg, Raster, Kurve) oder die Liste ist nur seitenweise geladen.
 FIXED = {"_ist_soll.html": 2, "_korrelation.html": 1, "_korrelation_klassen.html": 1, "_optimization_budget_details.html": 1, "_optimization_constraints.html": 1, "_optimization_details.html": 1,
          "_server_abgleich_lauf.html": 1, "_steuer_belege.html": 1, "_steuer_vorab.html": 1, "analyse.html": 2, "dashboard.html": 2, "dividenden.html": 1,
-         "import.html": 1, "imports_reprocessing.html": 1, "kurscache.html": 1, "optimierung.html": 1, "_ueberblick.html": 1, "_rebalancing.html": 4}
+         "import.html": 1, "imports_reprocessing.html": 1, "kurscache.html": 1, "optimierung.html": 1, "_ueberblick.html": 1, "_rebalancing.html": 4, "_vermoegen_monate.html": 1}
 
 
 class NeuSortTests(unittest.TestCase):

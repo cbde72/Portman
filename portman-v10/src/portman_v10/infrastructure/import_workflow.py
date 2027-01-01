@@ -3301,6 +3301,19 @@ class ImportWorkflow(OnlineServiceMixin):
         self._setting_saved("Pauschbetrag und Sparziel")
         return result
 
+    def get_wealth_table(self, today):
+        """V10-502: Haus, Gesamtvermögen, Cash und Wertpapiere je Monat."""
+        from portman_v10.infrastructure.wealth_table import build_wealth_table
+
+        return build_wealth_table(self, today)
+
+    def save_wealth_entries(self, changes, *, replace=False):
+        """V10-502: eingetragene Monatswerte speichern."""
+        from portman_v10.infrastructure.wealth_table import save_entries
+
+        save_entries(self.store.path.parent, changes, replace=replace)
+        self._setting_saved("Vermögen je Monat")
+
     def list_statement_gaps(self):
         """V10-499: aktive Geldkonten, deren jüngste Auszüge nicht an den gebuchten Stand anschließen."""
         from portman_v10.infrastructure.statement_gaps import list_statement_gaps

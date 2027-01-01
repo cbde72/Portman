@@ -76,5 +76,6 @@
   <form method="post" action="{{ url_for('neu_everyday_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="section" value="ziel-entfernen"><button class="btn">Sparziel entfernen</button></form>
   {% endif %}
   <p class="note">Rechnung mit gleichbleibender Rendite und Sparrate, vor Steuern. Tatsächliche Kurse schwanken; das Ergebnis ist keine Zusage.</p>
+  {% if data.table_error %}<p class="alert" role="alert">Vermögen je Monat: {{ data.table_error }}</p>{% else %}{% with table = data.table %}{% include "neu/_vermoegen_monate.html" %}{% endwith %}{% endif %}
   {% endif %}
 </div>

@@ -2254,6 +2254,13 @@ class FakeService(OfflineOnlineService):
         self.everyday_settings = value
         return value
 
+    def get_wealth_table(self, today):
+        from portman_v10.application.wealth_table import WealthTable
+        return WealthTable()
+
+    def save_wealth_entries(self, changes, *, replace=False):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Testanwendung speichert keine Monatswerte")
+
     def get_household_settings(self):
         from portman_v10.application.household import HouseholdSettings
         return getattr(self, "household_settings", HouseholdSettings())
