@@ -96,6 +96,38 @@ def returning_target(connection,item):
     return found[0] if len(found)==1 else None
 
 
+def ignored_before(connection,item,event_ids):
+    """V10-505: Diese Bankzeile wurde bei einem früheren Abruf wegen einer dieser Buchungen schon ignoriert."""
+    external_id=dict(item.references).get('online_external_id')
+    movement=cash(item)
+    if not online(item) or not external_id or movement is None:
+        return False
+    wanted=set(event_ids)
+    latest={}
+    for row in connection.execute(
+            "SELECT r.import_id,r.candidate_id,r.decision_json FROM import_review_decisions r JOIN imports i ON i.import_id=r.import_id "
+            "AND i.status='committed' WHERE substr(r.candidate_id,instr(r.candidate_id,':')+1)=? ORDER BY r.preview_revision",(external_id,)):
+        latest[row['import_id'],row['candidate_id']]=json.loads(row['decision_json']).get('decision')
+    for (import_id,candidate_id),decision in latest.items():
+        if decision!='ignore':
+            continue
+        stored=connection.execute('SELECT normalized_preview_json FROM import_previews WHERE import_id=?',(import_id,)).fetchone()
+        for value in json.loads(stored[0])['items'] if stored else ():
+            if value['candidate_id']!=candidate_id or value.get('document_name')!=item.document_name:
+                continue
+            moved=[entry for entry in value.get('movements') or () if entry.get('movement_type')=='cash']
+            if (len(moved)==1 and (moved[0].get('account_id'),moved[0].get('currency'),moved[0].get('date'))
+                    ==(movement.account_id,movement.currency,movement.date.isoformat())
+                    and wanted & {entry.get('related_event_id') for entry in value.get('conflicts') or ()}):
+                return True
+    return False
+
+
+def skip_ignored(item):
+    return replace(item,review_status='information',disposition='existing',conflicts=(),
+        description='Online-Umsatz übersprungen: bei einem früheren Abruf als vorhandene Buchung ignoriert.')
+
+
 def orphaned_purchase(connection,event_id):
     """V10-504: Kauf, der nach der Rücknahme aller seiner Belege stehen geblieben ist, weil er von Hand eingeordnet war."""
     return connection.execute(
@@ -172,6 +204,8 @@ def classify(connection,item,items=()):
             if len(exact_targets) == 1:
                 return replace(item, review_status="information", disposition="existing", conflicts=(),
                                description="Online-Umsatz übersprungen: identische Bankbuchung bereits vorhanden.")
+            if ignored_before(connection, item, [row["event_id"] for row in online_targets]):
+                return skip_ignored(item)
             # Derselbe Betrag am selben Tag kann bei zwei tatsächlichen Zahlungen vorkommen.
             return replace(item, disposition="conflict", review_status="needs_review", references=mark(item.references, OWN_BOOKING),
                            conflicts=tuple(Conflict(ErrorCode.POSSIBLE_DUPLICATE,

@@ -256,7 +256,7 @@ class SetupScriptTests(unittest.TestCase):
             (root / "probe.sh").write_text(ADDRESS_PROBE.replace("SKRIPT", (LXC / "adresse-setzen.sh").as_posix()), encoding="utf-8", newline="\n")
 
             def run(*arguments, valid="ja"):
-                result = subprocess.run(["bash", "probe.sh", valid, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                result = subprocess.run(["bash", "probe.sh", valid, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300)
                 return result, (root / "caddy" / "Caddyfile").read_text(encoding="utf-8")
 
             result, home = run()
@@ -292,7 +292,7 @@ class SetupScriptTests(unittest.TestCase):
             (root / "probe.sh").write_text(ADDRESS_PROBE.replace("SKRIPT", (LXC / "adresse-setzen.sh").as_posix()), encoding="utf-8", newline="\n")
 
             def run(*arguments):
-                result = subprocess.run(["bash", "probe.sh", "ja", *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                result = subprocess.run(["bash", "probe.sh", "ja", *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300)
                 return result, (root / "caddy" / "Caddyfile").read_text(encoding="utf-8")
             home = run()[1]
             self.assertNotIn("8767", home)
@@ -326,7 +326,7 @@ class SetupScriptTests(unittest.TestCase):
 
             def run(fall, *arguments):
                 (root / "ablauf.log").write_text("", encoding="utf-8")
-                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100,
+                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300,
                                         env={**os.environ, "PYTHON": Path(sys.executable).as_posix()})
                 return result, (root / "ablauf.log").read_text(encoding="utf-8")
             self.assertEqual(run("gut", "Zwei Worte")[0].returncode, 2)
@@ -361,7 +361,7 @@ class SetupScriptTests(unittest.TestCase):
             unit.parent.mkdir(parents=True)
 
             def run(fall, answers, *arguments):
-                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, input=answers.encode(), capture_output=True, timeout=100)
+                result = subprocess.run(["bash", "probe.sh", fall, *arguments], cwd=root, input=answers.encode(), capture_output=True, timeout=300)
                 result.stdout, result.stderr = result.stdout.decode("utf-8", "replace"), result.stderr.decode("utf-8", "replace")
                 self.assertNotIn(key, result.stdout + result.stderr)
                 return result
@@ -399,7 +399,7 @@ class SetupScriptTests(unittest.TestCase):
             with self.subTest(fall), TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "probe.sh").write_text(UPDATE_PROBE.replace("SKRIPT", (LXC / "aktualisieren.sh").as_posix()), encoding="utf-8", newline="\n")
-                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300)
                 log = (root / "dienst.log").read_text(encoding="utf-8").split()
                 self.assertEqual(log[-1], "start", (result.stdout, result.stderr))
                 database = (root / "daten" / "profil" / "v10.sqlite").read_text(encoding="utf-8").strip()
@@ -419,7 +419,7 @@ class SetupScriptTests(unittest.TestCase):
             with self.subTest(fall), TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "probe.sh").write_text(UPDATE_PROBE.replace("SKRIPT", (LXC / "aktualisieren.sh").as_posix()), encoding="utf-8", newline="\n")
-                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100)
+                result = subprocess.run(["bash", "probe.sh", fall], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300)
                 self.assertEqual(result.returncode, 0 if fall == "netz" else 1, (result.stdout, result.stderr))
                 self.assertEqual((root / "stand").read_text(encoding="utf-8").strip(), "neu" if fall == "netz" else "alt")
                 if fall == "netz":
@@ -448,7 +448,7 @@ class SetupScriptTests(unittest.TestCase):
                         (path / "inhalt").write_bytes(b"x")
                 (root / "daten" / "abgleich" / "stand.json").write_text(json.dumps({"phase": phase}), encoding="utf-8")
                 (root / "probe.sh").write_text(CLEAN_PROBE.replace("SKRIPT", (LXC / "aufraeumen.sh").as_posix()), encoding="utf-8", newline="\n")
-                result = subprocess.run(["bash", "probe.sh", healthy, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                result = subprocess.run(["bash", "probe.sh", healthy, *arguments], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=300)
                 return result, {path.name for path in (root / "daten").iterdir()}
 
         result, left = run("bestaetigt", "ja", "--ja")

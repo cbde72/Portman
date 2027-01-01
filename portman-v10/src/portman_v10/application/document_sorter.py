@@ -6,6 +6,7 @@ import errno
 from pathlib import Path
 import re
 from threading import Event
+from time import time_ns
 from typing import Iterator, Protocol
 
 
@@ -88,6 +89,11 @@ def _linked(path):
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
+# Dateizeiten sind je nach Datenträger nur auf bis zu zwei Sekunden genau (FAT): Eine gerade erst geänderte Datei kann sich bei
+# gleicher Größe noch einmal ändern, ohne dass die Zeit es zeigt. Ihre Prüfsumme wird deshalb nicht gemerkt.
+SETTLED_AFTER_NS = 3_000_000_000
+
+
 class DocumentSorter:
     def __init__(self, classifier: DocumentClassifier, journal: CopyJournal | None = None):
         self.classifier = classifier
@@ -116,11 +122,15 @@ class DocumentSorter:
         cached = self._digest_cache.get(path)
         if cached and cached[0] == stamp:
             return cached[1]
+        started = time_ns()
         digest = file_digest(path,cancel)
         after = path.stat()
         if stamp != (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns):
             raise ValueError("Datei wurde während der Inhaltsprüfung verändert. Vorschau erneut erstellen.")
-        self._digest_cache[path] = (stamp,digest)
+        if max(stat.st_mtime_ns,stat.st_ctime_ns)+SETTLED_AFTER_NS < started:
+            self._digest_cache[path] = (stamp,digest)
+        else:
+            self._digest_cache.pop(path,None)
         return digest
 
     def find_pdfs(self, source: Path, target: Path, recursive=True, cancel: Event | None = None):

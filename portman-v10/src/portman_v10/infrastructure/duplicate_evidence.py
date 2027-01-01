@@ -12,6 +12,8 @@ from datetime import date
 from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX
 
 OWN_BOOKING = ("own_booking_possible", "1")            # „Eigene Buchung“ ist als Einzelentscheidung möglich
+MANUAL_BOOKING_DAYS = 10                               # so weit darf der Tag einer Handbuchung vom Beleg abweichen
+CARD_SETTLEMENT_PREFIX = EVENT_PREFIX + "karte-"       # Gutschriften des Kartenausgleichs haben eigene Regeln
 NEEDS_DECISION = ("duplicate_needs_decision", "1")     # nie automatisch ignorieren oder zuordnen
 
 
@@ -60,6 +62,32 @@ def is_manual_booking(connection, event_id: str) -> bool:
         "SELECT 1 FROM event_documents WHERE event_id=? LIMIT 1", (event_id,)).fetchone() is None
 
 
+def manual_booking_of_another_day(connection, item, event_id: str) -> bool:
+    """V10-505: Die Kontozeile kann diese Handbuchung belegen, obwohl sie an einem anderen Tag erfasst ist."""
+    if len(item.movements) != 1 or event_id.startswith(CARD_SETTLEMENT_PREFIX) or not is_manual_booking(connection, event_id):
+        return False
+    movement = item.movements[0]
+    if movement.movement_type != "cash" or not movement.account_id or movement.amount is None or movement.date is None:
+        return False
+    days = [row[0] for row in connection.execute(
+        "SELECT p.effective_date FROM positions p WHERE p.event_id=? AND p.account_id=? AND p.currency=? "
+        "AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL", (event_id, movement.account_id, movement.currency, movement.amount.text))]
+    return len(days) == 1 and 0 < abs((date.fromisoformat(days[0]) - movement.date).days) <= MANUAL_BOOKING_DAYS
+
+
+def receipt_texts(connection, event_id: str) -> tuple[tuple[str | None, str | None], ...]:
+    """V10-505: (Gegenpartei, Verwendungszweck) laut den Belegen, die eine Handbuchung bestätigen; der Vorgang behält den eigenen Text."""
+    if not event_id.startswith(EVENT_PREFIX):
+        return ()
+    texts: dict[str, dict[str, str]] = {row[0]: {} for row in connection.execute(
+        "SELECT DISTINCT document_id FROM event_documents WHERE event_id=?", (event_id,))}
+    for row in connection.execute("SELECT document_id,field_name,value_text FROM import_contributions WHERE event_id=? "
+                                  "AND field_name IN ('counterparty','purpose')", (event_id,)):
+        if row[0] in texts:
+            texts[row[0]][row[1]] = row[2]
+    return tuple((value.get("counterparty"), value.get("purpose")) for value in texts.values())
+
+
 def from_other_source(connection, item, event_id: str) -> bool:
     """Buchung stammt nur aus einer anderen Quellenart als die Zeile (Onlineabruf, Auszug, Hand); Texte weichen dort üblich ab."""
     from portman_v10.infrastructure.online_precedence import MEDIA, online
@@ -90,4 +118,5 @@ def without_sibling_matches(rows, item, items) -> tuple:
     return tuple(kept)
 
 
-__all__ = ["NEEDS_DECISION", "OWN_BOOKING", "contained", "covering_opening", "follows_printed_opening", "from_other_source", "is_manual_booking", "mark", "without_sibling_matches"]
+__all__ = ["NEEDS_DECISION", "OWN_BOOKING", "contained", "covering_opening", "follows_printed_opening", "from_other_source", "is_manual_booking",
+           "manual_booking_of_another_day", "mark", "receipt_texts", "without_sibling_matches"]

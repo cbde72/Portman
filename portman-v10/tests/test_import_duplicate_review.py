@@ -302,6 +302,100 @@ class DuplicateReviewTests(unittest.TestCase):
         self._commit(rest.import_id)
         self.assertEqual(self._balance(), 0)
 
+    # V10-505
+    def test_ignored_neighbour_day_row_is_not_asked_again(self):
+        self._import(1, YEAR_START, 1000, [(date(2025, 1, 10), "Miete Januar", -500)], date(2025, 1, 31))
+        row = ("m", date(2025, 1, 11), "-500", "R1", "Dauerauftrag Vermieter")
+        _done, rest = self._online(row)
+        self._decide(rest.import_id, "ignore")
+        self._commit(rest.import_id)
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("completed", 500))
+        _done, rest = self._online(row, ("n", date(2025, 1, 11), "-500", "R2", "Dauerauftrag Vermieter"))
+        self.assertEqual((rest.state, self._balance()), ("needs_review", 500), "eine andere Zahlung wird weiter gefragt")
+
+    def test_ignored_row_is_booked_once_its_booking_is_gone(self):
+        receipt = self._import(1, YEAR_START, 1000, [(date(2025, 1, 10), "Miete Januar", -500)], date(2025, 1, 31))
+        row = ("m", date(2025, 1, 11), "-500", "R1", "Dauerauftrag Vermieter")
+        _done, rest = self._online(row)
+        self._decide(rest.import_id, "ignore")
+        self._commit(rest.import_id)
+        self._undo(receipt)
+        self.assertEqual(self._balance(), 1000)
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("completed", 500))
+
+    def test_rolled_back_ignore_is_asked_again(self):
+        self._import(1, YEAR_START, 1000, [(date(2025, 1, 10), "Miete Januar", -500)], date(2025, 1, 31))
+        row = ("m", date(2025, 1, 11), "-500", "R1", "Dauerauftrag Vermieter")
+        _done, rest = self._online(row)
+        self._decide(rest.import_id, "ignore")
+        self._commit(rest.import_id)
+        self._undo(rest.import_id)
+        _done, rest = self._online(row)
+        self.assertEqual(rest.state, "needs_review")
+
+    def _by_hand(self, day, amount="-40", key="hand"):
+        self.workflow.record_manual_cash_booking(ManualCashBookingInput(
+            key, self.account, day, ExactValue(amount), "EUR", self.workflow._data_revision(), "Einkauf"))
+
+    def _days(self):
+        with closing(self.store.connect()) as connection:
+            return [tuple(row) for row in connection.execute(
+                "SELECT e.booking_date,e.value_date,p.effective_date FROM events e JOIN positions p ON p.event_id=e.event_id WHERE e.kind='CASH_BOOKING'")]
+
+    def test_receipt_of_another_day_takes_over_the_manual_booking(self):
+        self._by_hand(date(2025, 1, 10))
+        receipt = self._preview(statement(1, YEAR_START, 1000, [(date(2025, 1, 17), "Karte Markt", -40)], date(2025, 1, 31)))
+        self.assertEqual(self._allowed(receipt), (None, {"ignore", "accept_unmatched", "link"}))
+        self._decide(receipt, "link", self._events()[0])
+        self._commit(receipt)
+        self.assertEqual((self._balance(), self._days()), (960, [("2025-01-17",) * 3]))
+        with self.assertRaises(ApplicationError):
+            self.workflow.delete_manual_cash_booking("hand", self.workflow._data_revision())
+        again = self._preview(statement(1, YEAR_START, 1000, [(date(2025, 1, 17), "Karte Markt", -40)], date(2025, 1, 31)) + "\n ")
+        self._commit(again)
+        self.assertEqual((self._balance(), len(self._events())), (960, 1))
+        self._undo(again)
+        self._undo(receipt)
+        self.assertEqual((self._balance(), self._days()), (960, [("2025-01-10",) * 3]), "Handbuchung wieder am erfassten Tag")
+        self.workflow.delete_manual_cash_booking("hand", self.workflow._data_revision())
+        self.assertEqual(self._balance(), 1000)
+
+    def test_second_file_of_a_statement_finds_the_manual_booking_it_confirmed(self):
+        self._by_hand(date(2025, 1, 10))
+        rows = (1, YEAR_START, 1000, [(date(2025, 1, 10), "Karte Markt", -40)], date(2025, 1, 31))
+        receipt = self._preview(statement(*rows))
+        self._decide(receipt, "link", self._events()[0])
+        self._commit(receipt)
+        self._commit(self._preview(statement(*rows) + "\n "))
+        self.assertEqual((self._balance(), len(self._events())), (960, 1))
+
+    def test_online_row_of_another_day_takes_over_the_manual_booking(self):
+        self._by_hand(date(2025, 1, 10))
+        row = ("a", date(2025, 1, 12), "-40", "R1", "Markt")
+        _done, rest = self._online(row)
+        self.assertEqual(self._allowed(rest.import_id), (None, {"ignore", "accept_unmatched", "link"}))
+        self._decide(rest.import_id, "link", self._events()[0])
+        self._commit(rest.import_id)
+        self.assertEqual((self._balance(), self._days()), (960, [("2025-01-12",) * 3]))
+        _done, rest = self._online(row)
+        self.assertEqual((rest.state, self._balance()), ("completed", 960))
+
+    def test_two_rows_cannot_both_take_over_one_manual_booking(self):
+        self._by_hand(date(2025, 1, 10))
+        receipt = self._preview(statement(1, YEAR_START, 1000, [(date(2025, 1, 12), "Markt A", -40), (date(2025, 1, 14), "Markt B", -40)], date(2025, 1, 31)))
+        event, = self._events()
+        self._decide(receipt, "link", event)
+        with self.assertRaises(ApplicationError):
+            self._commit(receipt)
+        self.assertEqual((self._balance(), self._days()), (960, [("2025-01-10",) * 3]))
+
+    def test_manual_booking_far_away_is_another_payment(self):
+        self._by_hand(date(2025, 1, 2))
+        self._import(1, YEAR_START, 1000, [(date(2025, 1, 20), "Karte Markt", -40)], date(2025, 1, 31))
+        self.assertEqual((self._balance(), len(self._events())), (920, 2))
+
     def test_core_refuses_an_own_booking_for_a_row_it_links_itself(self):
         rows = (1, YEAR_START, 1000, [(date(2025, 1, 10), "Miete", -50)], date(2025, 1, 31))
         self._import(*rows)
