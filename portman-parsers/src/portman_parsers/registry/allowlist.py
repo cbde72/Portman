@@ -153,7 +153,7 @@ APPROVED_PLUGINS: tuple[PluginMetadata, ...] = (
         ("freistellungsauftrag", "Renault Freistellungsauftrag"),
         ("archiv", "Renault Archivdokument"),
     )),
-    PluginMetadata("chase.kontoauszug", "Chase", "1.1", (
+    PluginMetadata("chase.kontoauszug", "Chase", "1.2", (
         HandlerMetadata("kontoauszug", "Chase Kontoauszug", True),
     )),
     # 0.68.0: Miles & More Kreditkarte (Deutsche Bank) – monatliche Umsatzabrechnung des Kartenkontos.

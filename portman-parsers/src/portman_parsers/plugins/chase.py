@@ -5,6 +5,7 @@ laufenden Kontostand. Jede Buchung wird gegen den laufenden Kontostand, die Sald
 Abweichungen werden gemeldet, nicht korrigiert.
 
 0.72.0: Chase schreibt Zinsen netto gut und nennt die einbehaltenen Steuern nur als Folgezeilen („Steuerabzüge:“).
+0.72.1: Fehlt die Zeile des Solidaritätszuschlags, wird das gemeldet statt als vollständiger Abzug übernommen.
 """
 
 from datetime import date, timedelta
@@ -92,7 +93,8 @@ def _withheld_taxes(details) -> tuple[tuple[str, Decimal], ...] | None:
         if kind is None or any(kind == known for known, _amount in found):
             return None
         found.append((kind, _money(match["amount"])))
-    return tuple(found) if any(kind == "CAPITAL_GAINS_TAX" for kind, _amount in found) else None
+    # 0.72.1: Chase druckt beide Zeilen immer, auch mit 0,00 €; fehlt eine, wurde der Auszug nicht vollständig gelesen.
+    return tuple(found) if {"CAPITAL_GAINS_TAX", "SOLIDARITY_SURCHARGE"} <= {kind for kind, _amount in found} else None
 
 
 class ChasePlugin:
