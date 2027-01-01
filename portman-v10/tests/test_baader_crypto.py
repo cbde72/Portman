@@ -260,6 +260,30 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(self._query("SELECT e.kind,p.quantity_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
                                      "WHERE e.kind<>'opening_balance'"), [])
 
+    def test_remaining_statement_keeps_the_coin_of_the_booking_in_either_order(self, _link):
+        """V10-507: Zuordnung zum Coin und Buchungsart bleiben, solange ein Beleg den Kauf trägt."""
+        coin = self._coin()
+        imports = {}
+
+        def book(name, text):
+            job, preview, _review = self._import(name, text)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+            imports[name] = job.import_id
+
+        def evidence():
+            return (self._query("SELECT a.import_id,a.depot_account_id,a.instrument_id FROM event_instrument_attributions a"),
+                    self._query("SELECT movement_type,import_id FROM position_cash_types"))
+        for order in (("abrechnung", "auszug"), ("auszug", "abrechnung")):
+            with self.subTest(order=order):
+                for name in order:
+                    book(name + "-".join(order), {"abrechnung": NOTE, "auszug": STATEMENT}[name] + "\n" * (order[0] == "auszug"))
+                statement = imports["auszug" + "-".join(order)]
+                self._rollback(imports["abrechnung" + "-".join(order)])
+                self.assertEqual(evidence(), ([(statement, self.crypto.account_id, coin.instrument_id)], [("SECURITY_BUY", statement)]))
+                self._rollback(statement)
+                self.assertEqual(evidence(), ([], []))
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
     def test_position_without_report_is_valued_at_price_of_last_trade(self, _link):
         """Nutzerauftrag 8. Dezember 2026: Kryptokonto ohne Report → letzter bekannter Kurs = gedruckter Kurs der
         letzten Abrechnung bzw. Auszugszeile; Kurswert = Bestand × Kurs, Wertentwicklung gegen den FIFO-Einstand.

@@ -14,12 +14,12 @@ import sqlite3
 import time
 import zlib
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock, Thread
 from uuid import uuid4
 
-from portman_v10.application.server_sync import (BATCH_BYTES, DATABASE, GROUPS, LOCAL_FILES, MAX_BATCH_SEGMENTS, SETTINGS, SyncError, checked_groups,
+from portman_v10.application.server_sync import (BATCH_BYTES, DATABASE, GROUPS, KNOWN_SETTINGS, LOCAL_FILES, MAX_BATCH_SEGMENTS, SETTINGS, SyncError, checked_groups,
                                                  checked_manifest, group_of, is_local)
 from portman_v10.infrastructure import server_sync_details as details, server_sync_profile as profile
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
@@ -131,6 +131,13 @@ class SyncReceiver:
     def _new(self) -> Path:
         return work_folder(self.data_dir) / "neu"
 
+    def _own_settings(self) -> dict:
+        try:
+            base = datetime.fromtimestamp((self.data_dir.parent / MARKER).stat().st_mtime, UTC)
+        except OSError:
+            base = None
+        return profile.own_settings(self.data_dir, base)
+
     def status(self) -> dict:
         state = read_state(self.data_dir)
         try:
@@ -139,7 +146,7 @@ class SyncReceiver:
             base = 0
         return {"seite": asdict(profile.side(self.store, self.commit)), "schema": profile.supported_schema(self.store), "rechencode": self.code,
                 "stand": profile.change_key(self.store), "aenderungen": profile.change_rows(self.store, base),
-                "letzter": {"id": state.get("id"), "phase": state.get("phase"), "am": state.get("am")}, "einzelheiten": details.inventory(self.store)}
+                "letzter": {"id": state.get("id"), "phase": state.get("phase"), "am": state.get("am")}, "eigene_einstellungen": self._own_settings(), "einzelheiten": details.inventory(self.store)}
 
     def items(self, wanted) -> dict:
         """V10-438: Texte zu einzelnen Einträgen, damit der PC Abweichungen benennen kann."""
@@ -284,6 +291,10 @@ class SyncReceiver:
                 raise SyncError(problem)
             if profile.change_key(self.store) != self._key:
                 raise SyncError("Auf dem Server wurde während des Abgleichs etwas geändert. Bitte neu vergleichen.")
+            if "einstellungen" in self._groups:
+                profile.remember_settings(self._new, details.settings_inventory(self._new))
+            elif not (self._new / KNOWN_SETTINGS).is_file():   # erste Übertragung ohne Einstellungen: eigene bleiben als solche erkennbar
+                profile.remember_settings(self._new, {} if self._own_settings()["dateien"] else details.settings_inventory(self._new))
             write_state(self.data_dir, phase="bereit", id=self._id)
             self._phase, self._text = "neustart", "Der Server startet mit den neuen Daten"
         except Exception as error:

@@ -2,14 +2,14 @@
 
 Stand 26. Dezember 2026. Einzelpunkte zu den gebündelten Zeilen in [Offene Punkte](Offene-Punkte.html). Abgehakt wird nur dort. Maßgeblich bleibt [TASKS.md](TASKS.md).
 
-## Server: übertragen, vergleichen, aufräumen, sichern
+## Server: aufräumen und sichern
 
 Punkt `server-abschliessen`
 
-- **Daten zum Server übertragen (V10-404)** (`server-abgleich`, seit 25.12.2026): Im Container `portman-aktualisieren` ausführen, auf dem PC das Tray-Programm neu starten. Dann „Zum Server“ öffnen, Stände vergleichen und übertragen. Danach auf dem Server Datenrevision und Dashboard mit dem PC vergleichen.
-- **Übertragung zum Server wiederholen (V10-411)** (`server-abgleich-neustart`, seit 26.12.2026): Im Container `portman-aktualisieren` ausführen, danach am PC noch einmal „Zum Server“ übertragen. Am Ende muss der Server denselben Stand melden.
+- **Daten zum Server übertragen (V10-404)** (`server-abgleich`, seit 25.12.2026): Im Container `portman-aktualisieren` ausführen, auf dem PC das Tray-Programm neu starten. Entfällt: Seit 31.12.2026 wird nur auf dem Server gebucht, nichts mehr übertragen.
+- **Übertragung zum Server wiederholen (V10-411)** (`server-abgleich-neustart`, seit 26.12.2026): Im Container `portman-aktualisieren` ausführen. Die Wiederholung der Übertragung entfällt aus demselben Grund.
 - **Neues Aktualisierungsskript auf dem Server (V10-410)** (`server-aktualisierung-rueckkehr`, seit 26.12.2026): Im Container einmal `portman-aktualisieren` ausführen, danach `install -m 755 /opt/portman/repo/portman-v10/scripts/lxc/aktualisieren.sh /usr/local/sbin/portman-aktualisieren`. Ab dann erneuert sich das Skript selbst.
-- **Server aufräumen (V10-412)** (`server-aufraeumen`, seit 26.12.2026): Im Container `portman-aktualisieren` zweimal nacheinander ausführen; der zweite Lauf richtet den neuen Befehl ein. Erst nach einer gelungenen Übertragung `portman-aufraeumen` starten, die Liste prüfen und mit `ja` bestätigen.
+- **Server aufräumen (V10-412)** (`server-aufraeumen`, seit 26.12.2026): Im Container `portman-aktualisieren` zweimal nacheinander ausführen; der zweite Lauf richtet den neuen Befehl ein. Danach `portman-aufraeumen` starten, die Liste prüfen und mit `ja` bestätigen.
 - **Portman auf Proxmox einrichten (V10-383)** (`proxmox-container`, seit 24.12.2026): Läuft seit 24.12.2026 im LXC. Noch zu tun: am Handy anmelden, Dashboard mit dem PC vergleichen, Sicherung in Proxmox einrichten und festlegen, ob künftig am PC oder im Container gebucht wird.
 
 ## Haushaltsbuch
@@ -17,7 +17,7 @@ Punkt `server-abschliessen`
 Punkt `sicht-haushaltsbuch`
 
 - **Haushaltsbuch einrichten und prüfen (V10-397)** (`haushaltsbuch`, seit 25.12.2026): Nach Tray-Neustart in der bisherigen Oberfläche „Auswertungen“ → „Haushaltsbuch“ öffnen (`/haushalt`): Konten unter „Einstellungen“ speichern, unter „Zuordnen“ die Vorschläge übernehmen und Umbuchungen bestätigen. Danach einen Monat mit dem Kontoauszug vergleichen.
-- **Kreditkartenumsätze prüfen** (`miles-more-neues-profil`, seit 26.12.2026): Die 11 Abrechnungen sind im aktuellen Profil. Im Haushaltsbuch neue Kartenumsätze zuordnen; die Daten bei Bedarf zum Server übertragen.
+- **Kreditkartenumsätze prüfen** (`miles-more-neues-profil`, seit 26.12.2026): Die 11 Abrechnungen sind im aktuellen Profil. Im Haushaltsbuch neue Kartenumsätze auf dem Server zuordnen.
 
 ## Dashboard
 

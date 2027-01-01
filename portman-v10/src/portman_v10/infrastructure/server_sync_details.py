@@ -55,10 +55,10 @@ def inventory(store: SQLiteStore) -> dict:
                 if row[0] in entries:
                     entries[row[0]].append(list(row)[1:])
             areas[area] = [[key, _digest(values)] for key, values in entries.items()]
-    return {"bereiche": areas, "einstellungen": _settings(store.path.parent)}
+    return {"bereiche": areas, "einstellungen": settings_inventory(store.path.parent)}
 
 
-def _settings(folder: Path) -> dict[str, str]:
+def settings_inventory(folder: Path) -> dict[str, str]:
     """Prüfsumme je Einstellungsdatei nach Inhalt, nicht nach Schreibweise; das Datum der letzten Änderung zählt nicht."""
     found = {}
     for path in sorted(folder.glob("*.json")):

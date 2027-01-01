@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
-from portman_v10.application.server_sync import BLOCK_BYTES, DATABASE, SyncSide
-from portman_v10.infrastructure.last_change import OWN_CHANGE, last_change
+from portman_v10.application.server_sync import BLOCK_BYTES, DATABASE, FETCH_FILES, KNOWN_SETTINGS, SyncSide
+from portman_v10.infrastructure.last_change import OWN_CHANGE, last_change, last_setting
+from portman_v10.infrastructure.server_sync_details import settings_inventory
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 
 
@@ -35,12 +38,38 @@ def side(store: SQLiteStore, commit: str) -> SyncSide:
                         store.get_last_import_at(), f"{changed[0].isoformat()} {changed[1]}" if changed else None)
 
 
+def _user_settings(folder: Path) -> dict[str, str]:
+    return {name: value for name, value in settings_inventory(folder).items() if name not in FETCH_FILES}
+
+
 def change_key(store: SQLiteStore) -> str:
-    """Ändert sich mit jeder eigenen Änderung, nicht mit abgerufenen Kursen."""
+    """Ändert sich mit jeder eigenen Änderung (auch an Einstellungen, V10-507), nicht mit abgerufenen Kursen."""
     with closing(store.connect()) as connection:
         audit = connection.execute(f"SELECT max(audit_id) FROM manual_change_log WHERE {OWN_CHANGE}").fetchone()[0] or 0
         feed = connection.execute("SELECT max(entry_id) FROM change_feed").fetchone()[0] or 0
-    return f"{audit}-{feed}"
+    settings = json.dumps(_user_settings(store.path.parent), sort_keys=True)
+    return f"{audit}-{feed}-{hashlib.blake2b(settings.encode(), digest_size=8).hexdigest()}"
+
+
+def own_settings(folder: Path, base: datetime | None) -> dict:
+    """V10-507: Einstellungen, die seit der letzten Übertragung auf diesem Server geändert wurden: {„dateien“, „stempel“}.
+
+    Verglichen wird mit dem gemerkten Stand der Übertragung. Ohne ihn (ältere Übertragung) zählt, ob danach gespeichert wurde
+    (``base``); ist auch das unbekannt, entscheidet der PC anhand des Stempels, ob er die Änderung kennt."""
+    current = _user_settings(folder)
+    try:
+        known = json.loads((folder / KNOWN_SETTINGS).read_text(encoding="utf-8"))
+        return {"dateien": sorted(name for name in {*current, *known} - FETCH_FILES if current.get(name) != known.get(name)), "stempel": None}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    saved = last_setting(folder)
+    if saved is None or base is not None and saved[0] <= base:
+        return {"dateien": [], "stempel": None}
+    return {"dateien": sorted(current), "stempel": saved[0].isoformat() if base is None else None}
+
+
+def remember_settings(folder: Path, known: dict[str, str]) -> None:
+    (folder / KNOWN_SETTINGS).write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
 
 
 def change_rows(store: SQLiteStore, after_revision: int = 0) -> list[list]:
@@ -88,4 +117,4 @@ def database_problem(folder: Path, manifest: dict[str, tuple[str, int]], documen
     return None
 
 
-__all__ = ["block_hashes", "change_key", "change_rows", "copy_database", "database_problem", "file_hash", "revision", "side", "supported_schema"]
+__all__ = ["block_hashes", "change_key", "change_rows", "copy_database", "database_problem", "file_hash", "own_settings", "remember_settings", "revision", "side", "supported_schema"]

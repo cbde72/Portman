@@ -16,11 +16,12 @@ from werkzeug.serving import make_server
 
 from portman_v10 import tray
 from portman_v10.application.contracts import AccountIdentifier, AccountInput
-from portman_v10.application.server_sync import MAX_ITEMS, SyncError, checked_manifest, compare_entries, foreign_changes, is_local
+from portman_v10.application.server_sync import GROUPS, MAX_ITEMS, SyncError, checked_manifest, compare_entries, foreign_changes, is_local
 from portman_v10.infrastructure import server_sync_client as client_module, server_sync_details, server_sync_receiver as receiver_module
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.server_sync_client import ServerConnection, ServerSyncClient, checked_address
 from portman_v10.infrastructure.server_sync_receiver import SyncReceiver, apply_pending, confirm, read_state, work_folder
+from portman_v10.infrastructure.last_change import record_setting
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
 from portman_v10.web.server import create_app
 
@@ -184,7 +185,7 @@ class ServerSyncTests(unittest.TestCase):
         client, job = self.compared()
         self.assertEqual((job.phase, job.comparison.foreign), ("bereit", ()))
         self.assertEqual((job.comparison.pc.documents, job.comparison.server.documents), (2, 1))
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.assertEqual(self.count(self.server), 1)   # bis zum Neustart gilt der alte Stand
         self.stop()
@@ -207,7 +208,7 @@ class ServerSyncTests(unittest.TestCase):
         # zweiter Vergleich: nichts Fremdes, unveränderte Belege werden nicht erneut gesendet
         client, job = self.compared()
         self.assertEqual(job.comparison.foreign, ())
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.assertNotIn("documents/neu.pdf", self.receiver._missing)
         self.assertIn("v10.sqlite", self.receiver._missing)
@@ -215,21 +216,101 @@ class ServerSyncTests(unittest.TestCase):
         self.assertIn("v10.sqlite", self.receiver._based)
         self.assertLess(client.job().total_bytes, (self.pc / "v10.sqlite").stat().st_size)
 
-    def test_own_server_changes_need_confirmation_but_prices_do_not(self):
+    def test_newer_server_locks_the_transfer_but_prices_do_not(self):
         log_change(self.server, "market_price", "p1", "kurs-api:yahoo")
         self.start()
-        self.assertEqual(self.compared()[1].comparison.foreign, ())
-        log_change(self.server, "event", "e1")
         client, job = self.compared()
-        self.assertEqual(job.comparison.foreign, (("event", 1),))
-        with self.assertRaisesRegex(SyncError, "verworfen"):
-            client.transfer(job.id, False)
-        log_change(self.server, "event", "e2")   # nach dem Vergleich: der Server lehnt ab
-        client.transfer(job.id, True)
+        self.assertEqual((job.comparison.foreign, job.comparison.server_newer), ((), False))
+        log_change(self.server, "event", "e1")   # nach dem Vergleich: der Server lehnt ab
+        client.transfer(job.id)
         job = self.wait(client, "fehler")
         self.assertIn("neu vergleichen", job.text)
         self.assertEqual((self.restarts, read_state(self.server)), ([], {}))
         self.assertFalse((work_folder(self.server) / "neu").exists())
+        client, job = self.compared()
+        self.assertEqual((job.comparison.foreign, job.comparison.server_newer), ((("event", 1),), True))
+        with self.assertRaisesRegex(SyncError, "gesperrt"):
+            client.transfer(job.id)
+        self.assertEqual(client.job().phase, "bereit")
+
+    def _transferred(self, client, job, groups=GROUPS):
+        client.transfer(job.id, groups)
+        self.until(lambda: self.restarts or client.job().phase == "fehler")
+        if self.restarts:
+            self.stop()
+            self.start(self.port)
+        return self.wait(client, "fertig", "fehler").phase
+
+    def _setting(self, folder, text, name="sparziel.json"):
+        (folder / name).write_text(text, encoding="utf-8")
+        record_setting(folder, "Sparziel")
+
+    def _settings_ready(self):
+        add_booking(self.server, "e1", add_account(self.server, "Giro"), "1")
+        copytree(self.server, self.pc, dirs_exist_ok=True)
+        self._setting(self.pc, '"PC"')
+        self.start()
+
+    def test_setting_changed_on_the_server_locks_only_the_settings(self):
+        """V10-507: auch wenn der PC danach selbst etwas speichert; ohne die Einstellungen geht die Übertragung."""
+        self._settings_ready()
+        client, job = self.compared()
+        self.assertFalse(job.comparison.settings_newer)
+        self.assertEqual(self._transferred(client, job), "fertig")
+        client, job = self.compared()
+        self.assertFalse(job.comparison.settings_newer, "der Server hat genau die Einstellungen des PCs")
+        self._setting(self.server, '"Server"')
+        self._setting(self.pc, '"PC neu"', "zielschema.json")   # jüngere Änderung am PC
+        for _round in range(2):   # die Sperre überdauert eine Übertragung ohne Einstellungen
+            client, job = self.compared()
+            self.assertEqual((job.comparison.server_newer, job.comparison.server_settings), (False, ("sparziel.json",)))
+            with self.assertRaisesRegex(SyncError, "Gesperrt ist nur dieser Teil"):
+                client.transfer(job.id)
+            self.assertEqual(self._transferred(client, job, ["belege"]), "fertig")
+            self.assertEqual((self.server / "sparziel.json").read_text(encoding="utf-8"), '"Server"')
+            self.assertFalse((self.server / "zielschema.json").exists())
+
+    def test_lock_is_no_deselection_and_fetch_files_do_not_lock(self):
+        self._settings_ready()
+        client, job = self.compared()
+        self.assertEqual(self._transferred(client, job), "fertig")
+        for name in ("online-balance-confirmations.json", "online-documents.json"):   # schreibt der Onlineabruf selbst
+            (self.server / name).write_text('{"abruf": 1}', encoding="utf-8")
+        client, job = self.compared()
+        self.assertFalse(job.comparison.settings_newer)
+        self._setting(self.server, '"Server"')
+        client, job = self.compared()
+        self.assertEqual(self._transferred(client, job, ["belege"]), "fertig")
+        self.assertEqual(client.groups(), {"belege", "einstellungen"})
+
+    def test_setting_saved_before_the_first_transfer_is_recognised(self):
+        self._settings_ready()
+        self._setting(self.server, '"Server"')
+        self._setting(self.pc, '"PC"')
+        self.assertTrue(self.compared()[1].comparison.settings_newer)
+        copytree(self.server, self.pc, dirs_exist_ok=True)   # der PC hat jetzt dieselbe Fassung
+        self.assertFalse(self.compared()[1].comparison.settings_newer)
+        (self.pc / "kursmarken.json").write_text('{"PC": 1}', encoding="utf-8")
+        self.assertFalse(self.compared()[1].comparison.settings_newer)
+
+    def test_setting_saved_after_the_comparison_stops_the_transfer(self):
+        self._settings_ready()
+        client, job = self.compared()
+        self._setting(self.server, '"Server"')
+        self.assertEqual(self._transferred(client, job), "fehler")
+        self.assertIn("neu vergleichen", client.job().text)
+        self.assertEqual((self.server / "sparziel.json").read_text(encoding="utf-8"), '"Server"')
+
+    def test_older_server_is_judged_by_the_time_of_its_last_change(self):
+        self._settings_ready()
+        self._setting(self.server, '"Server"')
+        status = self.receiver.status
+        with patch.object(self.receiver, "status", lambda: {key: value for key, value in status().items() if key != "eigene_einstellungen"}):
+            client, job = self.compared()
+        self.assertIsNone(job.comparison.server_settings)
+        self.assertTrue(job.comparison.settings_newer)
+        with self.assertRaisesRegex(SyncError, "Gesperrt ist nur dieser Teil"):
+            client.transfer(job.id)
 
     def test_comparison_names_the_differing_entries(self):
         account = add_account(self.pc, "Giro A")
@@ -298,8 +379,8 @@ class ServerSyncTests(unittest.TestCase):
         client, job = self.compared()
         self.assertEqual({name for name, _size in job.comparison.sizes}, {"belege", "einstellungen", "kursdaten", "auswertungen"})
         with self.assertRaises(SyncError):
-            client.transfer(job.id, False, ["datenbank"])
-        client.transfer(job.id, False, ["kursdaten"])
+            client.transfer(job.id, ["datenbank"])
+        client.transfer(job.id, ["kursdaten"])
         self.until(lambda: self.restarts)
         self.stop()
         self.start(self.port)
@@ -311,7 +392,7 @@ class ServerSyncTests(unittest.TestCase):
         self.assertFalse((self.server / "logos").exists())                            # gewählt: wie auf dem PC
         self.assertEqual(ServerSyncClient(self.pc, "pc1", self.code, self.vault).groups(), {"kursdaten"})   # Auswahl gemerkt
         client, job = self.compared()                                                # später doch mit Belegen
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.stop()
         self.start(self.port)
@@ -324,7 +405,7 @@ class ServerSyncTests(unittest.TestCase):
         self.start()
         client, job = self.compared()
         self.assertTrue(job.comparison.same_code, "verschiedene Commits, gleicher Rechencode")
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.assertIn("rechenstand.sqlite", self.receiver._manifest)
         for code in ("code-2", ""):
@@ -332,7 +413,7 @@ class ServerSyncTests(unittest.TestCase):
             client, job = self.compared()
             self.assertFalse(job.comparison.same_code)
         self.restarts.clear()
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.assertNotIn("rechenstand.sqlite", self.receiver._manifest)
 
@@ -360,7 +441,7 @@ class ServerSyncTests(unittest.TestCase):
     def test_failed_start_takes_the_old_profile_back(self):
         self.start()
         client, job = self.compared()
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.stop()
         self.start(broken=True)                  # eingesetzt, aber nie bestätigt
@@ -389,7 +470,7 @@ class ServerSyncTests(unittest.TestCase):
     def _received(self):
         self.start()
         client, job = self.compared()
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.until(lambda: self.restarts)
         self.stop()
 
@@ -494,7 +575,7 @@ class ServerSyncTests(unittest.TestCase):
         self.start()
         (self.pc / "documents" / "neu.pdf").unlink()
         client, job = self.compared()
-        client.transfer(job.id, False)
+        client.transfer(job.id)
         self.assertIn("Beleg", self.wait(client, "fehler").text)
         with closing(SQLiteStore(self.pc / "v10.sqlite").connect()) as connection:
             connection.execute("PRAGMA user_version=9999")
@@ -516,22 +597,37 @@ class ServerSyncTests(unittest.TestCase):
             return browser.post(path, base_url=BASE, headers={"Origin": BASE}, data={"_csrf_token": token, **fields})
         self.assertEqual(browser.post("/neu/server-abgleich/vergleich", base_url=BASE, data={}).status_code, 403)
         self.assertEqual(post("/neu/server-abgleich/vergleich", adresse="http://192.168.1.50", kennwort="x").status_code, 400)
-        log_change(self.server, "event", "e1")
         add_booking(self.pc, "e2", add_account(self.pc, "Giro <A>"), "-1234.5", purpose="Beispielkauf")
         self.assertEqual(post("/neu/server-abgleich/vergleich", adresse=self.address, kennwort="geheim-123").status_code, 303)
         job = self.wait(sync, "bereit", "fehler")
         text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
-        self.assertIn("1 Buchungen", text)
         self.assertIn("Kontobuchung: Giro &lt;A&gt; · Beispielkauf", text)
         self.assertIn("−1.234,50 EUR", text)
         self.assertIn("Dem Server fehlt 1 Beleg (", text)
         self.assertIn("Einstellungen mit anderem Inhalt: Kursmarken", text)
         self.assertIn("Was soll übertragen werden?", text)
         self.assertEqual(text.count('name="teil"'), 4)
-        self.assertIn("Diese Änderungen auf dem Server verwerfen", text)
+        self.assertNotIn("gesperrt: Der Server", text)
         self.assertNotIn("geheim-123", text)
-        self.assertEqual(post("/neu/server-abgleich/uebertragen", vorgang=job.id).status_code, 400)
-        self.assertEqual(post("/neu/server-abgleich/uebertragen", vorgang="falsch", verwerfen="1").status_code, 400)
+        self.assertEqual(post("/neu/server-abgleich/uebertragen", vorgang="falsch").status_code, 400)
+        self._setting(self.server, '{"Server": 1}', "kursmarken.json")
+        sync.compare(self.address, "geheim-123")
+        self.wait(sync, "bereit", "fehler")
+        text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn('value="einstellungen" disabled', text)
+        self.assertIn("die dieser PC nicht kennt (Kursmarken)", text)
+        self.assertIn("Jetzt zum Server übertragen", text)
+        log_change(self.server, "event", "e1")
+        sync.compare(self.address, "geheim-123")
+        job = self.wait(sync, "bereit", "fehler")
+        text = browser.get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
+        self.assertIn("Übertragung gesperrt: Der Server hat neuere Daten als dieser PC.", text)
+        self.assertIn("Nur dort gibt es: 1 Buchungen.", text)
+        self.assertNotIn("Jetzt zum Server übertragen", text)
+        self.assertNotIn("bekommt die Fassung dieses PCs", text)
+        refused = post("/neu/server-abgleich/uebertragen", vorgang=job.id, verwerfen="1")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("gesperrt, weil sie dort verloren gingen", refused.get_data(as_text=True))
         fragment = browser.get("/neu/server-abgleich/lauf", base_url=BASE, headers={"HX-Request": "true"}).get_data(as_text=True)
         self.assertNotIn("<html", fragment)
         server_page = create_app(self.workflow, sync_receiver=self.receiver).test_client().get("/neu/server-abgleich", base_url=BASE).get_data(as_text=True)
