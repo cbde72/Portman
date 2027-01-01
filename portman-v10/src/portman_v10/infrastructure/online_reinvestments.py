@@ -50,7 +50,7 @@ def _open_online_trades(store, connection):
     return [row for row in result if counts[row["event_id"]] == 1]
 
 
-def _dividend(connection, row):
+def _dividend(connection, row, own_event=None):
     first_day = (date.fromisoformat(row["effective_date"]) - timedelta(days=7)).isoformat()
     amount = canonical_decimal(str(-Decimal(row["amount_decimal"])))
     candidates = connection.execute(
@@ -79,9 +79,9 @@ def _dividend(connection, row):
         "SELECT 1 FROM events e JOIN positions p ON p.event_id=e.event_id AND p.currency IS NOT NULL "
         "JOIN positions q ON q.event_id=e.event_id AND q.instrument_id=? AND q.account_id=? "
         "WHERE e.kind='BUY' AND p.account_id=? AND p.currency=? AND p.amount_decimal=? COLLATE PORTMAN_DECIMAL "
-        "AND p.effective_date BETWEEN ? AND ? LIMIT 1",
+        "AND p.effective_date BETWEEN ? AND ? AND e.event_id IS NOT ? LIMIT 1",
         (row["instrument_id"], row["depot_account_id"], row["cash_account_id"], row["currency"],
-         row["amount_decimal"], dividend["effective_date"], last_day)).fetchone():
+         row["amount_decimal"], dividend["effective_date"], last_day, own_event)).fetchone():
         return None
     origins = tuple(r[0] for r in connection.execute(
         "SELECT DISTINCT c.import_id FROM import_contributions c JOIN imports i ON i.import_id=c.import_id "
@@ -177,6 +177,34 @@ def _dividend_already_used(connection, row):
         "WHERE c.field_name LIKE 'position:%' AND CASE WHEN json_valid(c.value_text) "
         "THEN json_extract(c.value_text,'$.reinvestment_basis.dividend_event_id') END=? LIMIT 1",
         (row["dividend_event_id"],)).fetchone() is not None
+
+
+def renew_basis(connection, import_id):
+    """V10-504: Ein neuer Abruf belegt einen Kauf wieder, dessen früherer Abruf zurückgenommen wurde. Auch die Grundlage der
+    Wiederanlage gehört dann wieder dazu; sonst fände die Kaufabrechnung ihn nicht und die Depotstände wären nicht mehr geschützt."""
+    rows = connection.execute(
+        "SELECT c.contribution_id,c.value_text,c.event_id,q.instrument_id,q.account_id depot_account_id,p.account_id cash_account_id,"
+        "p.currency,p.amount_decimal,p.effective_date,e.original_text,e.purpose,(SELECT o.value_text FROM import_contributions o "
+        "JOIN imports r ON r.import_id=o.import_id AND r.status='rolled_back' WHERE o.event_id=c.event_id AND o.field_name=c.field_name "
+        "AND CASE WHEN json_valid(o.value_text) THEN json_type(o.value_text,'$.reinvestment_basis') END='object' "
+        "ORDER BY o.created_at DESC LIMIT 1) former FROM import_contributions c JOIN events e ON e.event_id=c.event_id AND e.kind='BUY' "
+        "JOIN positions q ON q.event_id=c.event_id AND c.field_name='position:'||q.position_id AND q.instrument_id IS NOT NULL "
+        "JOIN positions p ON p.event_id=c.event_id AND p.currency IS NOT NULL "
+        "WHERE c.import_id=? AND c.action='create' AND CASE WHEN json_valid(c.value_text) "
+        "THEN json_type(c.value_text,'$.reinvestment_basis') IS NULL END", (import_id,)).fetchall()
+    for row in rows:
+        if row["former"] is None:
+            continue
+        basis = json.loads(row["former"])["reinvestment_basis"]
+        dividend = _dividend(connection, dict(row, isin=ing_security_movement(row["original_text"] or row["purpose"])[1]), row["event_id"])
+        sources = [connection.execute(
+            "SELECT s.import_id FROM depot_report_snapshot_sources s JOIN imports i ON i.import_id=s.import_id AND i.status='committed' "
+            "WHERE s.report_id=? ORDER BY s.import_id LIMIT 1", (basis[key],)).fetchone() for key in ("previous_report_id", "following_report_id")]
+        if dividend is None or None in sources or _dividend_already_used(connection, {"dividend_event_id": dividend[0]}):
+            continue
+        basis.update(dividend_event_id=dividend[0], basis_import_ids=sorted({*(source[0] for source in sources), *dividend[1]}))
+        connection.execute("UPDATE import_contributions SET value_text=? WHERE contribution_id=?",
+                           (json.dumps(dict(json.loads(row["value_text"]), reinvestment_basis=basis), sort_keys=True), row["contribution_id"]))
 
 
 def book_reinvestments(connection, plans, revision, now):

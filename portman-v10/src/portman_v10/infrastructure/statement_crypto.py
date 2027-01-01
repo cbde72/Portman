@@ -138,7 +138,8 @@ def book_statement_purchases(store, connection, import_id: str, items, now: str,
             same = (len(held) == 1 and len(accounts) == 1 and held[0]["account_id"] == accounts[0]
                     and canonical_decimal(held[0]["quantity_decimal"]) == quantity
                     and (not securities or instruments == [held[0]["instrument_id"]]))
-            if same and securities:
+            # V10-504: auch bei Krypto; sonst verschwänden die Stücke mit der Abrechnung, obwohl der Auszug sie noch nennt.
+            if same and (securities or held[0]["instrument_id"] in instruments):
                 _record_quantity_source(connection, import_id, item, event_id, held[0], "link", now)
             bump(f"{label}: Stückzahl bereits gleich" if same else f"{label}: Stückzahl abweichend")
             continue

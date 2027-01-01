@@ -22,9 +22,12 @@ def register_opening_history(app, workflow, *, chrome, all_accounts) -> None:
             "revision": plan.data_revision,
             "accounts": [{"name": names.get(item.account_id, "Konto"), "old_day": item.old_opening, "new_day": item.new_opening,
                           "before": _money(item.balance_before, item.currency), "after": _money(item.balance_after, item.currency),
-                          "changed": item.balance_before != item.balance_after} for item in plan.accounts],
-            "closings": [{"name": names.get(item.account_id, "Konto"), "day": item.day, "amount": _money(item.amount, item.currency)}
+                          "changed": item.balance_before != item.balance_after, "unbalanced": item.unbalanced} for item in plan.accounts],
+            "closings": [{"name": names.get(item.account_id, "Konto"), "day": item.day, "amount": _money(item.amount, item.currency),
+                          "new_amount": _money(item.new_amount, item.currency) if item.new_amount else None, "credit_kept": item.credit_kept}
                          for item in plan.closings],
+            "late_start": any(item.old_opening != item.new_opening for item in plan.accounts),
+            "unbalanced": any(item.unbalanced for item in plan.accounts),
             "manual": [{"id": item.entry_id, "name": names.get(item.account_id, "Konto"), "day": item.day, "text": item.text,
                         "amount": _money(item.amount, item.currency), "selected": item.selected} for item in plan.manual_bookings],
             "gaps": [names.get(item.account_id, "Konto") for item in plan.remaining_gaps]}

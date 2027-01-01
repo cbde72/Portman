@@ -7,12 +7,8 @@ from contextlib import closing
 from pathlib import Path
 
 from portman_v10.application.server_sync import BLOCK_BYTES, DATABASE, SyncSide
-from portman_v10.infrastructure.last_change import last_change
+from portman_v10.infrastructure.last_change import OWN_CHANGE, last_change
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
-
-# Abgerufene Kurse und Entscheidungen in einer Importvorschau sind keine eigenen Änderungen (wie last_change).
-_OWN = ("entity_type<>'import_review_decision' AND (entity_type NOT IN ('market_price','exchange_rate') OR operation='delete' "
-        "OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%')")
 
 
 def file_hash(path: Path) -> str:
@@ -42,14 +38,14 @@ def side(store: SQLiteStore, commit: str) -> SyncSide:
 def change_key(store: SQLiteStore) -> str:
     """Ändert sich mit jeder eigenen Änderung, nicht mit abgerufenen Kursen."""
     with closing(store.connect()) as connection:
-        audit = connection.execute(f"SELECT max(audit_id) FROM manual_change_log WHERE {_OWN}").fetchone()[0] or 0
+        audit = connection.execute(f"SELECT max(audit_id) FROM manual_change_log WHERE {OWN_CHANGE}").fetchone()[0] or 0
         feed = connection.execute("SELECT max(entry_id) FROM change_feed").fetchone()[0] or 0
     return f"{audit}-{feed}"
 
 
 def change_rows(store: SQLiteStore, after_revision: int = 0) -> list[list]:
     with closing(store.connect()) as connection:
-        manual = connection.execute(f"SELECT entity_type,entity_id,operation,occurred_at FROM manual_change_log WHERE {_OWN} AND data_revision>?",
+        manual = connection.execute(f"SELECT entity_type,entity_id,operation,occurred_at FROM manual_change_log WHERE {OWN_CHANGE} AND data_revision>?",
                                     (after_revision,)).fetchall()
         feed = connection.execute("SELECT entity_type,entity_id FROM change_feed WHERE data_revision>?", (after_revision,)).fetchall()
     return [list(row) for row in (*manual, *feed)]

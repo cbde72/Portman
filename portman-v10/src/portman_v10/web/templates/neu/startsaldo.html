@@ -7,7 +7,8 @@
     {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
     {% if not plan %}{% if not error %}<p class="note">Kein Startsaldo ist zu berichtigen. <a href="{{ url_for('neu_import_page') }}">Zum Import</a></p>{% endif %}
     {% else %}
-    <p>Der Startsaldo des ersten Auszugs gilt bei diesen Konten einen Tag zu spät. Die Buchungen dieses Tages fehlen deshalb im Kontostand.</p>
+    {% if not plan.late_start %}<p>Ein später importierter Auszug hat den Saldo eines aufgelösten Kontos geändert. Die Umbuchung des Restsaldos passt deshalb nicht mehr.</p>
+    {% else %}<p>Der Startsaldo des ersten Auszugs gilt bei diesen Konten einen Tag zu spät. Die Buchungen dieses Tages fehlen deshalb im Kontostand.</p>{% endif %}
     {% if plan.manual %}
     <form method="get" class="card">
       <h2>Manuelle Buchungen</h2>
@@ -22,17 +23,18 @@
       </tbody></table></div>
     </section>
     {% if plan.closings %}<section class="card">
-      <h2>Umbuchungen, die entfallen</h2>
-      <p class="note">Diese Restsalden gab es nicht; die Umbuchung wird auf beiden Konten entfernt.</p>
-      <ul>{% for item in plan.closings %}<li>{{ item.day.strftime('%d.%m.%Y') }} · {{ item.name }} · {{ item.amount }}</li>{% endfor %}</ul>
+      <h2>Umbuchungen, die {% if plan.closings|selectattr("new_amount")|list %}sich ändern{% else %}entfallen{% endif %}</h2>
+      <p class="note">Diese Restsalden gab es nicht oder nicht in dieser Höhe. Die Umbuchung wird auf beiden Konten berichtigt.</p>
+      <ul>{% for item in plan.closings %}<li>{{ item.day.strftime('%d.%m.%Y') }} · {{ item.name }} · {{ item.amount }}{% if item.new_amount %} → {{ item.new_amount }}{% elif item.credit_kept %} (die belegte Gutschrift auf dem Zielkonto bleibt){% else %} entfällt{% endif %}</li>{% endfor %}</ul>
     </section>{% endif %}
     {% for name in plan.gaps %}<p class="alert" role="alert">{{ name }}: Auch danach passt ein Auszug nicht zum Kontostand.</p>{% endfor %}
+    {% if plan.unbalanced %}<p class="alert" role="alert">Ein aufgelöstes Konto hätte danach noch einen Saldo. Wähle oben die manuellen Buchungen aus, die diesen Fehler ausgeglichen haben.</p>{% else %}
     <form method="post" class="card">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_data_revision" value="{{ plan.revision }}">
       {% for item in plan.manual if item.selected %}<input type="hidden" name="buchung" value="{{ item.id }}">{% endfor %}
       <p><label><input type="checkbox" name="bestaetigt" value="ja" required> Die Kontostände unter „Danach“ stimmen mit der Bank überein.</label></p>
       <button class="btn btn-primary">Berichtigen</button>
-    </form>
+    </form>{% endif %}
     {% endif %}
   </div>
 </div>

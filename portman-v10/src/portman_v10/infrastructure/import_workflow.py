@@ -444,6 +444,13 @@ class ImportWorkflow(OnlineServiceMixin):
                     if section.account_id and section.closing_date and section.closing_balance and section.currency:
                         history.setdefault((section.account_id, section.currency), []).append(
                             (section.closing_date, section.closing_balance, row["import_id"]))
+        # Manche Banken nennen als Beginn erst den Tag der ersten Buchung; der Abstand zum letzten Abschluss ist dann keine Lücke.
+        first_days = {}
+        for item in items:
+            for movement in item.movements:
+                if movement.movement_type == "cash" and movement.report_section_id and movement.date:
+                    key = (item.document_id, movement.report_section_id)
+                    first_days[key] = min(first_days.get(key, movement.date), movement.date)
         updated_items = []
         for item in items:
             updated_movements = []
@@ -462,7 +469,8 @@ class ImportWorkflow(OnlineServiceMixin):
                     continue
                 previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
                 matched = Decimal(previous_balance.text) == Decimal(movement.section_opening_balance.text)
-                has_gap = bool(movement.section_opening_date) and movement.section_opening_date - previous_date > timedelta(days=1)
+                has_gap = (bool(movement.section_opening_date) and movement.section_opening_date - previous_date > timedelta(days=1)
+                           and not (matched and movement.section_opening_date == first_days.get((item.document_id, movement.report_section_id))))
                 status = "mismatch" if not matched else ("gap" if has_gap else "matched")
                 message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
                            if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")
@@ -488,7 +496,8 @@ class ImportWorkflow(OnlineServiceMixin):
                     continue
                 previous_date, previous_balance, _source_import = max(earlier, key=lambda entry: entry[0])
                 matched = Decimal(previous_balance.text) == Decimal(section.opening_balance.text)
-                has_gap = bool(section.opening_date) and section.opening_date - previous_date > timedelta(days=1)
+                has_gap = (bool(section.opening_date) and section.opening_date - previous_date > timedelta(days=1)
+                           and not (matched and section.opening_date == first_days.get((document.document_id, section.section_id))))
                 status = "mismatch" if not matched else ("gap" if has_gap else "matched")
                 message = ("Alter Saldo stimmt mit dem vorherigen Abschnittsabschluss überein."
                            if matched else "Alter Saldo weicht vom vorherigen Abschnittsabschluss ab.")
@@ -1362,8 +1371,10 @@ class ImportWorkflow(OnlineServiceMixin):
                     saved_rates.add((close.currency, close.day))
                     result["rates"] += 1
             if close is not None:
-                self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
-                                                              close.currency, price_source(close), fetched_at, "complete"))
+                # Revision 0: genau diesen Kurs hat der Nutzer als falsch gelöscht (V10-501); er zählt nicht als gespeichert.
+                if not self.store.save_market_price(MarketPriceInput(instrument_id, close.day, ExactValue(str(close.price)),
+                                                                     close.currency, price_source(close), fetched_at, "complete")).revision:
+                    close = None
             if online:
                 if live is not None and live.currency != "EUR" and (live.currency, live.day) not in saved_rates:
                     rate = rate_cache.latest_reference_rate(live.currency, live.day)
@@ -1376,9 +1387,11 @@ class ImportWorkflow(OnlineServiceMixin):
                         saved_rates.add((live.currency, live.day))
                         result["rates"] += 1
                 if live is not None:
-                    self.store.save_market_price(MarketPriceInput(instrument_id, live.day, ExactValue(format(live.price, "f")),
-                                                                  live.currency, price_source(live), live.quote_time, "complete"))
-                    result["online"] += 1
+                    if self.store.save_market_price(MarketPriceInput(instrument_id, live.day, ExactValue(format(live.price, "f")),
+                                                                     live.currency, price_source(live), live.quote_time, "complete")).revision:
+                        result["online"] += 1
+                    else:
+                        live = None
                 elif close is not None:
                     result["online_fallback"] += 1
             if close is not None or live is not None:

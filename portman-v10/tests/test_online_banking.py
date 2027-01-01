@@ -701,6 +701,13 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.event_row(event_id)['value_date'],old['value_date'])
 
     def test_online_reinvestment_uses_report_difference_and_existing_debit(self):
+        self._reinvestment()
+
+    def test_repeated_fetch_restores_the_basis_of_a_reinvestment(self):
+        """V10-504: von Hand eingeordnet, Abruf zurückgenommen und wiederholt."""
+        self._reinvestment(repeat=True)
+
+    def _reinvestment(self, repeat=False):
         from portman_v10.application.contracts import InstrumentInput
         cash = self.account
         depot = self.workflow.save_account(AccountInput("Testdepot", "position", "depot", "ING", None,
@@ -760,6 +767,20 @@ class ImportTests(unittest.TestCase):
             self.assertTrue(self.store._can_link_finanzreport_evidence(connection, purchase_receipt, event_id, "BUY"))
         dependent = self.workflow.preview_rollback(RollbackSelection((following.import_id,)))
         self.assertTrue(any("Wiederanlage" in reason for reason in dependent.unresolved_dependencies))
+
+        if repeat:
+            from portman_v10.application.contracts import CashFlowClassificationInput
+            with closing(self.store.connect()) as connection:
+                revision, = connection.execute("SELECT data_revision FROM app_state").fetchone()
+            self.workflow.classify_cash_flow(CashFlowClassificationInput(event_id, "expense", revision))
+            plan = self.workflow.preview_rollback(RollbackSelection((cash_job.import_id, repeated.import_id)))
+            self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "reinvestment-orphan"))
+            self.assertNotIn(event_id, self.store.purchase_instrument_targets(purchase_receipt))
+            self.workflow.automatically_commit_online_import(self.preview(value)[0])
+            self.assertIn(event_id, self.store.purchase_instrument_targets(purchase_receipt))
+            dependent = self.workflow.preview_rollback(RollbackSelection((following.import_id,)))
+            self.assertTrue(any("Wiederanlage" in reason for reason in dependent.unresolved_dependencies))
+            return
         plan = self.workflow.preview_rollback(RollbackSelection((cash_job.import_id, following.import_id)))
         self.assertFalse(plan.unresolved_dependencies)
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "reinvestment-rollback"))

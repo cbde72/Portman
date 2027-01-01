@@ -246,6 +246,20 @@ class BaaderCryptoTest(unittest.TestCase):
         self.assertEqual(plan.unresolved_dependencies, ())
         self.workflow.execute_rollback(ExecuteRollback(plan.plan_id, plan.revision, "zurueck-" + "-".join(import_ids)))
 
+    def test_statement_keeps_the_coins_after_rollback_of_the_settlement(self, _link):
+        """V10-504: Abrechnung zuerst, dann der Auszug mit denselben Stücken."""
+        self._coin()
+        job, preview, _review = self._import("baader-krypto.pdf", NOTE)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "abrechnung"))
+        statement, preview, _review = self._import("auszug.pdf", STATEMENT)
+        self.workflow.commit_import(CommitImport(statement.import_id, preview.revision, "auszug"))
+        self._rollback(job.import_id)
+        self.assertEqual(self._query("SELECT e.kind,p.quantity_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
+                                     "WHERE p.instrument_id IS NOT NULL"), [("BUY", "0.0005")])
+        self._rollback(statement.import_id)
+        self.assertEqual(self._query("SELECT e.kind,p.quantity_decimal FROM events e JOIN positions p ON p.event_id=e.event_id "
+                                     "WHERE e.kind<>'opening_balance'"), [])
+
     def test_position_without_report_is_valued_at_price_of_last_trade(self, _link):
         """Nutzerauftrag 8. Dezember 2026: Kryptokonto ohne Report → letzter bekannter Kurs = gedruckter Kurs der
         letzten Abrechnung bzw. Auszugszeile; Kurswert = Bestand × Kurs, Wertentwicklung gegen den FIFO-Einstand.

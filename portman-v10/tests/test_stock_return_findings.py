@@ -386,6 +386,29 @@ class StockReturnFindingsTest(unittest.TestCase):
         self._action("s2", "split", date(2025, 4, 3), self.a, self.a, "25", "50")
         self.assertEqual((self._index(self.a, date(2025, 4, 3)), self._cost(date(2025, 4, 30))), (("50", "complete"), R(150)))
 
+    def test_second_split_after_a_purchase_on_the_day_of_the_first(self):
+        """V10-504: Der Zukauf am Splittag ist nicht umgestellt und gehört beim nächsten Split dazu."""
+        self._empty_report()
+        self._lot("l", date(2025, 1, 10), "10", "100")
+        self._action("s1", "split", date(2025, 2, 3), self.a, self.a, "10", "20")
+        self._trade("n", "BUY", date(2025, 2, 3), "-50", "5")
+        self._action("s2", "split", date(2025, 4, 3), self.a, self.a, "25", "50")
+        self.assertEqual((self._index(self.a, date(2025, 4, 3)), self._cost(date(2025, 4, 30))), (("50", "complete"), R(150)))
+
+    def test_exchange_into_a_security_already_held(self):
+        """V10-504: Nur ein um die neuen Stücke gewachsener Reportbestand enthält den Umtausch schon."""
+        for stated, name in (("5", "noch nicht enthalten"), ("25", "schon enthalten")):
+            with self.subTest(name):
+                self.setUp()
+                self._empty_report()
+                self._lot("l", date(2025, 1, 10), "40", "800")
+                self._trade("y", "BUY", date(2025, 1, 11), "-200", "5", self.b)
+                self._report(date(2025, 1, 31), (self.a, "40", "20"), (self.b, "5", "40"))
+                self._report(date(2025, 2, 28), (self.b, stated, "40"))
+                self._action("m", "merger", date(2025, 3, 3), self.a, self.b, "40", "20")
+                self.assertEqual((self._index(self.a, date(2025, 3, 3)), self._index(self.b, date(2025, 3, 3))),
+                                 (("0", "complete"), ("25", "complete")))
+
     def test_opening_with_zero_does_not_replace_sold_lots(self):
         self._empty_report()
         self._lot("l", date(2025, 1, 10), "20", "400")

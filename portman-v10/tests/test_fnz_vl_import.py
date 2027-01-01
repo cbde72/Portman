@@ -335,6 +335,23 @@ class FnzVlImportTests(unittest.TestCase):
         self.assertNotEqual(review[item.candidate_id].automatic_action, "accept")
         self.assertTrue(item.conflicts or item.disposition in {"existing", "complement"}, (item.disposition, item.conflicts))
 
+    def test_sale_before_a_split_cannot_be_rolled_back(self, _link):
+        """V10-504: Der Split hat nur den Rest nach dem Verkauf umgestellt; ohne den Verkauf stünden dessen Stücke zusätzlich im Depot."""
+        from portman_v10.application.contracts import CapitalActionInput
+        from portman_v10.domain.values import ExactValue
+        jobs = []
+        for name, body in (("kauf.pdf", VL_BUY.replace("0,117702", "1,000000").replace("355,0000", "41,6900")),
+                           ("verkauf.pdf", SMALL_SALE.replace("0,100000", "0,400000").replace("400,0000", "100,0000"))):
+            job, preview, _review = self._preview(name, body)
+            self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+            jobs.append(job.import_id)
+        self.assertEqual(self.workflow.preview_rollback(RollbackSelection((jobs[1],))).unresolved_dependencies, ())
+        self.workflow.apply_capital_action(CapitalActionInput(
+            "split", "split", date(2026, 4, 1), self.depot.account_id, self.fund.instrument_id, self.depot.account_id,
+            self.fund.instrument_id, ExactValue("0.6"), ExactValue("1.2"), "Split 1:2", self.store.check_integrity().data_revision))
+        reason, = self.workflow.preview_rollback(RollbackSelection((jobs[1],))).unresolved_dependencies
+        self.assertIn("am 01.04.2026 die Kapitalmaßnahme split", reason)
+
     def test_distribution_with_reinvestment_is_one_income_with_quantity_and_no_cash(self, _link):
         job, preview, review = self._preview("wiederanlage.pdf", REINVESTED)
         (item,) = preview.items

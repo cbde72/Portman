@@ -18,6 +18,12 @@ LABELS = {"account": "Konto", "opening": "Eröffnungsbestand", "position": "Posi
           "instrument": "Wertpapier", "loss_pot_opening": "Verlusttopf", "fund_characteristic": "Fondsangabe", "market_price": "Kurs", "exchange_rate": "Wechselkurs"}
 
 
+# Eigene Änderung: gelöschte, danach wiederhergestellte (gleiche Kennung) und von Hand erfasste Kurse, nicht die abgerufenen.
+OWN_CHANGE = ("entity_type<>'import_review_decision' AND (entity_type NOT IN ('market_price','exchange_rate') OR operation='delete' "
+              "OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%' OR (operation='create' AND entity_id IN "
+              "(SELECT entity_id FROM manual_change_log WHERE entity_type='market_price' AND operation='delete')))")
+
+
 def record_setting(folder: Path, label: str) -> None:
     """Merkt eine gespeicherte Einstellung; ein Fehler hier darf das Speichern selbst nicht scheitern lassen."""
     temporary = (folder / CHANGE_NAME).with_suffix(".tmp")
@@ -41,8 +47,7 @@ def last_change(store, folder: Path) -> tuple[datetime, str] | None:
     """Zeitpunkt in Ortszeit und Art der jüngsten Änderung; None ohne protokollierte Änderung."""
     with closing(store.connect()) as connection:
         row = connection.execute(
-            "SELECT occurred_at,entity_type FROM manual_change_log WHERE entity_type<>'import_review_decision' AND (entity_type NOT IN "
-            "('market_price','exchange_rate') OR operation='delete' OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%') "
+            f"SELECT occurred_at,entity_type FROM manual_change_log WHERE {OWN_CHANGE} "
             "ORDER BY audit_id DESC LIMIT 1").fetchone()
     found = [_setting(folder)]
     if row:

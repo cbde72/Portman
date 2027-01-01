@@ -1,13 +1,15 @@
 """V10-501: falsche Kurse löschen; der Abruf legt sie nicht wieder an. Nur synthetische Daten."""
 import re
 import unittest
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from html import unescape
 
 import test_instrument_returns
 from portman_v10.application.contracts import ApplicationError, ErrorCode, MarketPriceInput
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.last_change import last_change
+from portman_v10.infrastructure.price_api import ApiClose
 from portman_v10.infrastructure.server_sync_profile import change_key
 from portman_v10.web.server import create_app
 from test_web_neu_analyse import BASE_URL
@@ -79,6 +81,31 @@ class StoredPricesTests(test_instrument_returns.StoredReturnsTests):
             with self.assertRaises(ApplicationError):
                 self.workflow.delete_stored_prices(self.fund, chosen)
         self.assertEqual(len(self.stored().prices), 2)
+
+    def test_restored_price_is_an_own_change(self):
+        """V10-504: Der Server-Abgleich und „letzte Änderung“ erkennen auch das Wiederherstellen."""
+        price = self.delete_wrong()
+        key = change_key(self.store)
+        self.workflow.restore_stored_price(self.fund, price.price_id)
+        self.assertNotEqual(change_key(self.store), key)
+        key = change_key(self.store)
+        self.quote("101", DAY + timedelta(days=1))
+        self.assertEqual(change_key(self.store), key, "abgerufene Kurse zählen weiter nicht")
+
+    def test_fetch_does_not_count_a_deleted_price_as_saved(self):
+        yesterday = date.today() - timedelta(days=1)
+
+        class Api:
+            api_url, unreachable = "x", False
+
+            def latest_close(self, symbol, as_of, **_options):
+                return ApiClose(yesterday, Decimal("110"), "EUR", "yahoo", symbol) if symbol else None
+
+        first = self.workflow.fetch_api_prices(date.today(), (self.depot,), Api())
+        price, = (item for item in self.workflow.list_stored_prices(self.fund, yesterday.year).prices if item.day == yesterday)
+        self.workflow.delete_stored_prices(self.fund, ((price.price_id, price.revision),))
+        second = self.workflow.fetch_api_prices(date.today(), (self.depot,), Api())
+        self.assertEqual((first["saved"], second["saved"]), (1, 0))
 
     def test_returns_are_recalculated_and_the_deletion_is_an_own_change(self):
         def value():
