@@ -42,7 +42,7 @@ def last_change(store, folder: Path) -> tuple[datetime, str] | None:
     with closing(store.connect()) as connection:
         row = connection.execute(
             "SELECT occurred_at,entity_type FROM manual_change_log WHERE entity_type<>'import_review_decision' AND (entity_type NOT IN "
-            "('market_price','exchange_rate') OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%') "
+            "('market_price','exchange_rate') OR operation='delete' OR json_extract(coalesce(after_json,before_json),'$.source') LIKE 'manuell%') "
             "ORDER BY audit_id DESC LIMIT 1").fetchone()
     found = [_setting(folder)]
     if row:

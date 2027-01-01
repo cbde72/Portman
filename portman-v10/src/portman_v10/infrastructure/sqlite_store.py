@@ -27,6 +27,7 @@ from portman_v10.infrastructure.manual_cash_bookings import EVENT_PREFIX as MANU
 from portman_v10.infrastructure.lot_openings import LOT_ORDER_DAY_SQL, SUPERSEDED_LOT_SQL, opening_days
 from portman_v10.infrastructure.pending_purchases import pending_purchases, recent, with_pending_cost, without_pending
 from portman_v10.infrastructure.split_prices import SplitPriceAdjuster
+from portman_v10.infrastructure.stored_prices import deleted_price_keys
 from portman_v10.infrastructure.tax_notice_depot import (
     assign_linked_tax_account, customer_depots, refresh_linked_tax_accounts, settle_customer_items, withdraw_other_accounts,
 )
@@ -14460,6 +14461,11 @@ class SQLiteStore:
                 return MarketPrice(existing["price_id"], value.instrument_id, value.as_of, ExactValue(existing["price_decimal"]),
                                    existing["currency"], existing["source"], existing["fetched_at"], existing["completeness"],
                                    existing["revision"])
+            if (value.instrument_id, value.as_of.isoformat(), value.source.strip(), self._decimal(value.price),
+                    value.currency.strip().upper()) in deleted_price_keys(connection):
+                # V10-501: Der Nutzer hat genau diesen Kurs als falsch gelöscht; nichts speichern, keine neue Datenrevision.
+                return MarketPrice("", value.instrument_id, value.as_of, value.price, value.currency.strip().upper(),
+                                   value.source.strip(), value.fetched_at, value.completeness, 0)
             price_id = existing["price_id"] if existing else uuid4().hex
             before = dict(existing) if existing else None
             revision = existing["revision"] + 1 if existing else 1
@@ -14487,6 +14493,7 @@ class SQLiteStore:
         changed = 0
         with self.transaction() as connection:
             known = {row[0] for row in connection.execute("SELECT instrument_id FROM instruments")}
+            deleted = deleted_price_keys(connection)
             data_revision = None
             for value in values:
                 if value.instrument_id not in known:
@@ -14504,6 +14511,8 @@ class SQLiteStore:
                     continue
                 if existing is not None and source == "kurs-api:yahoo-live" and existing["fetched_at"] > value.fetched_at:
                     continue
+                if (value.instrument_id, value.as_of.isoformat(), source, price, currency) in deleted:
+                    continue  # V10-501: vom Nutzer als falsch gelöscht
                 price_id = existing["price_id"] if existing else uuid4().hex
                 connection.execute(
                     "INSERT INTO market_prices(price_id,instrument_id,as_of,price_decimal,currency,source,fetched_at,completeness,revision) "

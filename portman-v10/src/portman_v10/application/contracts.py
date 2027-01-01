@@ -541,6 +541,26 @@ class MarketPrice:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredPrice:
+    """V10-501: ein gespeicherter oder gelöschter Kurs."""
+    price_id: str
+    day: date
+    price: str | None
+    currency: str
+    source: str
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPrices:
+    """V10-501: Kurse eines Wertpapiers in einem Jahr, neueste zuerst; dazu alle gelöschten."""
+    years: tuple[int, ...]
+    year: int | None
+    prices: tuple[StoredPrice, ...]
+    deleted: tuple[StoredPrice, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class MarketValueLine:
     instrument_id: str
     quantity: ExactValue | None
@@ -4091,6 +4111,9 @@ class ApplicationService(OnlineBankingService, Protocol):
     def recalculate_advance_tax(self, tax_year: int) -> AdvanceTaxRecalculation: ...
     def forecast_advance_tax(self, as_of: date) -> AdvanceTaxForecast: ...
     def save_market_price(self, value: MarketPriceInput) -> MarketPrice: ...
+    def list_stored_prices(self, instrument_id: str, year: int | None = None) -> StoredPrices: ...
+    def delete_stored_prices(self, instrument_id: str, prices: tuple[tuple[str, int], ...]) -> int: ...
+    def restore_stored_price(self, instrument_id: str, price_id: str) -> None: ...
     def get_market_values(self, as_of: date, account_ids: tuple[str, ...] = ()) -> MarketValueReport: ...
     def save_exchange_rate(self, value: ExchangeRateInput) -> ExchangeRate: ...
     def get_exchange_rate(self, rate_id: str) -> ExchangeRate: ...

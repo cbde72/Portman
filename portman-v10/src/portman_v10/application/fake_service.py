@@ -27,7 +27,7 @@ from portman_v10.application.contracts import (
     BaseRate, BaseRateInput, FundCharacteristic, FundCharacteristicInput,
     ExportPage,
     RecurringSuggestion,
-    AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport,
+    AuditChange, AuditPage, ChangeFeedItem, ChangeFeedPage, MarketPrice, MarketPriceInput, MarketValueLine, MarketValueReport, StoredPrices,
     ExchangeRate, ExchangeRateInput, CurrencyConversion, CurrencyConversionInput,
 )
 from portman_v10.application.depot_totals import holdings_totals
@@ -2284,6 +2284,15 @@ class FakeService(OfflineOnlineService):
 
     def list_statement_gaps(self):
         return ()
+
+    def list_stored_prices(self, instrument_id, year=None):
+        return StoredPrices((), None, (), ())
+
+    def delete_stored_prices(self, instrument_id, prices):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Die Testanwendung löscht keine Kurse")
+
+    def restore_stored_price(self, instrument_id, price_id):
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Gelöschter Kurs nicht gefunden")
 
     def preview_opening_correction(self, manual_booking_ids=()):
         return None

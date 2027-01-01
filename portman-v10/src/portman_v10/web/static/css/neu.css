@@ -1347,6 +1347,7 @@ html:not(.js) .import-view .js-only { display: none; }
 .sync-view input[type="text"], .sync-view input[type="password"], .sync-view textarea { width: 100%; box-sizing: border-box; }
 /* Wertpapierseite (V10-402) */
 .sec-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
+.stored-prices .card + .card { margin-top: 14px; }
 .sec-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .sec-title h1, .sec-title p { margin: 0; }
 .sec-actions, .sec-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }

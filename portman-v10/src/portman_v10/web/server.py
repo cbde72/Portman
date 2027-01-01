@@ -6791,6 +6791,11 @@ def create_app(
         kind_labels=KIND_LABELS, logo=lambda isin: url_for("instrument_logo", isin=normalize_isin(isin)) if normalize_isin(isin) else None,
         chrome=lambda: {"nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
                         "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
+    from portman_v10.web.stored_prices import register_stored_prices
+
+    register_stored_prices(app, workflow, chrome=lambda: {
+        "nav": neu_view.NEU_NAV, "branch": branch, "commit": commit, "profile": profile,
+        "csrf_token": session.setdefault("v10_csrf_token", secrets.token_urlsafe(32))})
     from portman_v10.web.rebalancing import register_rebalancing
     rebalancing_view = register_rebalancing(app, workflow, euro=plain_euro, percent=percent_points, number=parse_german_decimal,
                                             count=share_count, class_labels=ASSET_CLASS_LABELS)

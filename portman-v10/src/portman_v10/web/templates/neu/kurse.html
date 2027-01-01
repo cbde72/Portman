@@ -1,0 +1,40 @@
+{% extends "neu/base.html" %}
+{% block title %}Kurse {{ instrument.name }}{% endblock %}
+{% block content %}
+<div class="analysis-view stored-prices">
+  <header class="analysis-head sec-head">
+    <div><h1 class="page-title">Gespeicherte Kurse</h1><p class="section-sub"><a href="{{ url_for('neu_security_page', instrument_id=instrument.id) }}">{{ instrument.name }}</a></p></div>
+    {% if years|length > 1 %}<form method="get" class="sec-actions"><label for="kurs-jahr">Jahr</label><select class="select" id="kurs-jahr" name="jahr">{% for item in years %}<option{% if item == year %} selected{% endif %}>{{ item }}</option>{% endfor %}</select><button class="btn">Anzeigen</button></form>{% endif %}
+  </header>
+  <div class="analysis-body">
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    {% for message in get_flashed_messages(category_filter=["kurs-ok"]) %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
+    {% if selected %}
+    <form method="post" action="{{ url_for('neu_stored_prices_delete', instrument_id=instrument.id) }}" class="card" id="kurs-loeschen">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="jahr" value="{{ year }}">
+      <h2 class="section-title">{{ "Diesen Kurs" if selected|length == 1 else "Diese %d Kurse"|format(selected|length) }} löschen?</h2>
+      <ul>{% for item in selected %}<li>{{ item.day }} · {{ item.price }} · {{ item.source }}<input type="hidden" name="kurs" value="{{ item.key }}"></li>{% endfor %}</ul>
+      <p class="note">Kurswert und Rendite werden danach ohne {{ "ihn" if selected|length == 1 else "sie" }} berechnet. Löschen lässt sich rückgängig machen.</p>
+      <button class="btn btn-primary">Löschen</button> <a class="btn" href="{{ url_for('neu_stored_prices', instrument_id=instrument.id, jahr=year) }}">Abbrechen</a>
+    </form>
+    {% endif %}
+    {% if prices %}
+    <form method="get" class="card" id="kurs-liste">
+      <input type="hidden" name="jahr" value="{{ year }}">
+      <h2 class="section-title">Kurse {{ year }}</h2>
+      <p class="section-sub">Mit diesen Kursen bewertet Portman das Wertpapier, wenn kein neuerer Kurs aus einem Beleg vorliegt. Falsche Kurse ankreuzen und löschen; der Kursabruf legt sie nicht wieder an.</p>
+      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Auswahl</th><th scope="col">Tag</th><th scope="col" class="num">Kurs</th><th scope="col">Quelle</th></tr></thead><tbody>
+      {% for item in prices %}<tr><td><input type="checkbox" name="kurs" value="{{ item.key }}" aria-label="Kurs vom {{ item.day }} auswählen"{% if item in selected %} checked{% endif %}></td><td>{{ item.day }}</td><td class="num">{{ item.price }}</td><td>{{ item.source }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      <p><button class="btn">Auswahl löschen …</button></p>
+    </form>
+    {% else %}<div class="card empty"><p class="empty-title">Für dieses Wertpapier ist kein Kurs gespeichert.</p></div>{% endif %}
+    {% if deleted %}
+    <section class="card" id="kurs-geloescht"><h2 class="section-title">Gelöschte Kurse</h2>
+      <div class="fee-table-wrap"><table class="fee-table"><thead><tr><th scope="col">Tag</th><th scope="col" class="num">Kurs</th><th scope="col">Quelle</th><th scope="col"><span class="visually-hidden">Aktion</span></th></tr></thead><tbody>
+      {% for item in deleted %}<tr><td>{{ item.day }}</td><td class="num">{{ item.price }}</td><td>{{ item.source }}</td><td><form method="post" action="{{ url_for('neu_stored_prices_restore', instrument_id=instrument.id) }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="jahr" value="{{ year or '' }}"><input type="hidden" name="kurs" value="{{ item.id }}"><button class="btn" aria-label="Kurs vom {{ item.day }} wiederherstellen">Wiederherstellen</button></form></td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>{% endif %}
+  </div>
+</div>
+{% endblock %}

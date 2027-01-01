@@ -42,6 +42,7 @@
   <section class="card sec-block" id="kursverlauf">
     {% set price_url = url_for('neu_security_price', instrument_id=instrument.id, zeit=zeit, date=as_of, depot=depot or none) %}
     <div id="sec-price" hx-get="{{ price_url }}" hx-trigger="load" hx-swap="outerHTML"><h2 class="section-title">Kursverlauf</h2><p class="empty-title">Kurse werden geladen …</p></div>
+    <p class="note"><a href="{{ url_for('neu_stored_prices', instrument_id=instrument.id) }}">Gespeicherte Kurse ansehen und falsche löschen</a></p>
   </section>
 
   {% if charts %}
