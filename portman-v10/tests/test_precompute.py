@@ -1,7 +1,7 @@
 """Stufe 3 der Hintergrundanwendung (docs/Hintergrunddienst.md): vorberechnete Ansichten in rechenstand.sqlite."""
 import sqlite3
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -94,24 +94,25 @@ class PrecomputeTests(unittest.TestCase):
             self.assertEqual(restarted.get_period_returns(AS_OF, ()).call, 2)
 
     def test_stale_result_only_with_running_background_and_only_precomputed(self):
+        day = date.today() + timedelta(days=1)  # weder archivierter Vormonat noch heute (Livekurse): nur dann gilt ein alter Stand
         counter = _Counter(self.workflow)
         with patch(BRIDGE, counter):
-            self.workflow.get_period_returns(AS_OF, ("oberflaeche",))  # von der Oberfläche gerechnet
-            report = self.workflow.precompute_views(AS_OF)
+            self.workflow.get_period_returns(day, ("oberflaeche",))  # von der Oberfläche gerechnet
+            report = self.workflow.precompute_views(day)
             self.assertTrue(report.complete)
-            precomputed = self.workflow.get_period_returns(AS_OF, ()).call
+            precomputed = self.workflow.get_period_returns(day, ()).call
             self._change_data()
             self.workflow.serve_stale_results = True
             # Vorberechnet und veraltet: alter Stand sofort, ohne Rechnung.
-            self.assertEqual(self.workflow.get_period_returns(AS_OF, ()).call, precomputed)
+            self.assertEqual(self.workflow.get_period_returns(day, ()).call, precomputed)
             calls = counter.calls
             # Nur von der Oberfläche gerechnet: kein alter Stand, frisch rechnen.
-            self.assertEqual(self.workflow.get_period_returns(AS_OF, ("oberflaeche",)).call, calls + 1)
+            self.assertEqual(self.workflow.get_period_returns(day, ("oberflaeche",)).call, calls + 1)
             status = self.workflow.get_precompute_status()
             self.assertTrue(status.stale)
             self.assertIsNotNone(status.computed_at)
             self.workflow.serve_stale_results = False
-            self.assertEqual(self.workflow.get_period_returns(AS_OF, ()).call, calls + 2)
+            self.assertEqual(self.workflow.get_period_returns(day, ()).call, calls + 2)
 
     def test_stale_result_of_other_code_version_is_recomputed(self):
         """15.12.2026: Ein mit älterem Code gespeicherter Stand kann andere Dataclass-Felder haben (pickle setzt sie

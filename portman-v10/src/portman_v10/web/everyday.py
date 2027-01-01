@@ -12,6 +12,7 @@ from portman_v10.application.contracts import ApplicationError
 from portman_v10.application.everyday import SavingsGoal, month_change
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.web import neu as neu_view
+from portman_v10.web.statement_gaps import gap_view
 
 VIEWS = (("hinweise", "Hinweise"), ("monat", "Monat"), ("ziel", "Sparziel"))
 MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
@@ -55,6 +56,9 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
                     "läuft heute aus" if hint.days == 0 else f"läuft in {hint.days} Tag{'en' if hint.days != 1 else ''} aus"
                 title, text = f"{accounts.get(hint.subject, 'Konto')}: Laufzeit {when}", f"Ende am {hint.day:%d.%m.%Y}. Wiederanlage prüfen und die neue Kondition eintragen."
                 link, action = url_for("neu_dashboard_page") + "#db-cash", "Konditionen"
+            elif hint.kind == "saldo":
+                view = gap_view(hint.gap, accounts.get(hint.subject, "Konto"))
+                title, text, link, action = view["title"], view["text"], view["link"], view["action"]
             elif hint.kind == "rebalancing":
                 buy = hint.amount is not None and ZERO < hint.amount
                 size = euro(hint.amount if buy or hint.amount is None else ZERO - hint.amount)

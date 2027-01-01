@@ -120,6 +120,7 @@ def build_hints(service, as_of: date) -> HintReport:
     active = {account.account_id for account in accounts if account.active}
     settings = service.get_analysis_settings()
     checks = (
+        ("Kontosalden", lambda: tuple(Hint("saldo", True, gap.account_id, gap.day, gap=gap) for gap in service.list_statement_gaps())),
         ("Laufzeiten", lambda: term_hints(service.list_cash_terms(), active, as_of)),
         ("Freistellungsaufträge", lambda: exemption_hints(build_exemption_plan(service, as_of))),
         ("Zielgewichte", lambda: drift_hints(service.get_allocation_drift(as_of)) if settings.targets else ()),

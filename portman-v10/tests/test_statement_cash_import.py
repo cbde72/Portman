@@ -4,6 +4,7 @@ Vorher lehnte die Übernahme typisierte Auszugszeilen (Zinsgutschrift, Überweis
 """
 from datetime import date
 from decimal import Decimal
+from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,10 +14,12 @@ from portman_parsers.api import CashMovement, CashMovementType, CashStatus, Fina
 from portman_v10.application.contracts import (
     AccountIdentifier, AccountInput, CommitImport, DocumentUpload, ImportStart, OpeningBalanceInput,
 )
+from portman_v10.domain.rational import RationalAmount
 from portman_v10.domain.values import ExactValue
 from portman_v10.infrastructure.import_workflow import ImportWorkflow
 from portman_v10.infrastructure.parser_adapter import PortmanParserAdapter, V10_STATEMENT_TAX_LINE_HANDLERS
 from portman_v10.infrastructure.sqlite_store import SQLiteStore
+from portman_v10.web.server import create_app
 from synthetic_pdf import make_text_pdf
 
 PBB = """pbb direkt
@@ -75,6 +78,50 @@ IBAN: DE00 9999 8888 7777 6666 55
 Einlage
 +250,00 € 250,00 €
 31. März 2026 Endsaldo 250,00 €
+Seite 1 von 1
+"""
+
+# V10-498/499: Folgemonate mit Steuerabzügen; der Mai schließt an den April an.
+CHASE_APRIL = """Kontoauszug – Chase Tagesgeld
+Datum: 01. Mai 2026
+Zeitraum: 01. April 2026 – 30. April 2026
+IBAN: DE00 1234 5678 9012 3456 80
+BIC: CHASDEF2
+J.P. Morgan SE
+Startsaldo: 250,00 €
+Kontogutschriften: +7,37 €
+Kontobelastungen: -0,00 €
+Endsaldo: 257,37 €
+Transaktionsübersicht
+Datum Beschreibung Betrag Kontostand
+01. April 2026 Startsaldo 250,00 €
+30. April 2026 Zinsen
+Steuerabzüge:
+2,50 € Kapitalertragssteuer
+0,13 € Solidaritätszuschlag
+0,00 € Kirchensteuer
++7,37 € 257,37 €
+30. April 2026 Endsaldo 257,37 €
+Seite 1 von 1
+"""
+CHASE_MAI = """Kontoauszug – Chase Tagesgeld
+Datum: 01. Juni 2026
+Zeitraum: 01. Mai 2026 – 31. Mai 2026
+IBAN: DE00 1234 5678 9012 3456 80
+BIC: CHASDEF2
+J.P. Morgan SE
+Startsaldo: 257,37 €
+Kontogutschriften: +1,00 €
+Kontobelastungen: -0,00 €
+Endsaldo: 258,37 €
+Transaktionsübersicht
+Datum Beschreibung Betrag Kontostand
+01. Mai 2026 Startsaldo 257,37 €
+05. Mai 2026 Von Erika Musterfrau
+IBAN: DE00 9999 8888 7777 6666 55
+Einlage
++1,00 € 258,37 €
+31. Mai 2026 Endsaldo 258,37 €
 Seite 1 von 1
 """
 
@@ -161,6 +208,75 @@ class StatementCashImportTests(unittest.TestCase):
     def test_chase_statement_is_booked_once_4_76(self, _link):
         self._book_and_reimport(CHASE, self.chase.account_id, date(2026, 3, 5), Decimal("250"),
                                 "Von Erika Musterfrau – Einlage")
+
+    def _commit(self, name, text):
+        job, preview, review = self._import(name, text)
+        self.assertTrue(review.commit_ready, review.items)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, name))
+        return job
+
+    def test_chase_interest_keeps_net_booking_and_shows_deducted_taxes(self, _link):
+        """V10-498: Steuerabzüge stehen an der Zinsbuchung; Nachauswertung ergänzt sie an älteren Importen genau einmal."""
+        with patch("portman_parsers.plugins.chase._withheld_taxes", return_value=()):  # Import mit früherem Parser
+            self._commit("maerz.pdf", CHASE)
+            self._commit("april.pdf", CHASE_APRIL)
+        gross = lambda: self.workflow.get_payments(date(2025, 12, 31), date(2026, 4, 30), "interest", "month", (), "EUR").total
+        taxes = lambda: self.workflow.get_payments(date(2025, 12, 31), date(2026, 4, 30), "taxes", "month", (), "EUR").total
+        self.assertEqual(gross(), RationalAmount.from_decimal("7.37"))
+        for added in (3, 0):
+            self.workflow.start_reparse()
+            counts = dict(self.workflow.wait_reparse(30).counts)
+            self.assertEqual(counts.get("Steuerbeträge ergänzt", 0), added)
+            self.assertEqual(self._balance(self.chase.account_id, date(2026, 4, 30)), Decimal("257.37"))
+            self.assertEqual((gross(), taxes()), (RationalAmount.from_decimal("10"), RationalAmount.from_decimal("2.63")))
+
+    def test_chase_taxes_are_booked_with_a_new_import(self, _link):
+        self._commit("maerz.pdf", CHASE)
+        job = self._commit("april.pdf", CHASE_APRIL)
+        (item,) = self.workflow.get_import_preview(job.import_id).items
+        values = {(part.category, part.kind): part.amount.text for part in item.components if part.amount is not None}
+        self.assertEqual(Decimal(values["tax_detail", "gross_income"]), Decimal("10"))
+        self.assertEqual(Decimal(values["tax_detail", "actually_withheld_tax"]), Decimal("2.63"))
+        self.assertEqual(Decimal(values["tax", "CAPITAL_GAINS_TAX"]), Decimal("2.50"))
+
+    def test_consecutive_statements_match_and_a_missing_one_is_reported_until_it_is_imported(self, _link):
+        """V10-499: Die Warnung erscheint vor und nach der Übernahme und verschwindet mit dem fehlenden Auszug."""
+        client = create_app(self.workflow, profile="test-web").test_client()
+        get = lambda url: unescape(client.get(url, base_url="http://127.0.0.1:8765").get_data(as_text=True))
+        self._commit("maerz.pdf", CHASE)
+        self.assertEqual(self.workflow.list_statement_gaps(), ())
+        job, preview, _review = self._import("mai.pdf", CHASE_MAI)
+        (gap,) = self.workflow.get_import_statement_gaps(job.import_id)
+        self.assertEqual((gap.account_id, gap.day, gap.stated, gap.booked, gap.difference),
+                         (self.chase.account_id, date(2026, 4, 30), "257.37", "250", "7.37"))
+        self.assertIn("7,37 € zu wenig in Portman", get(f"/jobs/{job.job_id}"))
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "mai"))
+        (gap,) = self.workflow.list_statement_gaps()
+        self.assertEqual((gap.difference, gap.last_match), ("7.37", None))
+        for url in (f"/jobs/{job.job_id}", "/neu/import", "/neu/import/salden", "/neu/analyse?tab=ueberblick"):
+            self.assertIn("Chase Tagesgeld: Auszug schließt nicht an den Kontostand an", get(url), url)
+        self.assertIn("dringend", get("/neu/ueberblick/anzahl"))
+        april, preview, _review = self._import("april.pdf", CHASE_APRIL)
+        section, = preview.documents[0].account_sections
+        self.assertEqual(section.chain_status, "matched", "Der Abschluss am Tag des Alten Saldos ist der Vorgänger")
+        self.assertEqual(self.workflow.get_import_statement_gaps(april.import_id), ())
+        self.workflow.commit_import(CommitImport(april.import_id, preview.revision, "april"))
+        self.assertEqual(self.workflow.list_statement_gaps(), ())
+        self.assertEqual(self.workflow.get_import_statement_gaps(job.import_id), ())
+        self.assertEqual(get("/neu/import/salden").strip(), "")
+
+    def test_statement_gap_ignores_inactive_accounts_and_later_matching_statements(self, _link):
+        self._commit("maerz.pdf", CHASE)
+        self._commit("mai.pdf", CHASE_MAI)
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE accounts SET active=0 WHERE account_id=?", (self.chase.account_id,))
+        self.assertEqual(self.workflow.list_statement_gaps(), ())
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE accounts SET active=1 WHERE account_id=?", (self.chase.account_id,))
+            (import_id, document_id), = connection.execute("SELECT import_id,document_id FROM report_section_balances ORDER BY opening_date DESC LIMIT 1")
+            connection.execute("INSERT INTO report_section_balances(import_id,document_id,account_id,currency,opening_date,opening_balance_decimal) "
+                               "VALUES(?,?,?,'EUR','2026-05-31','251')", (import_id, document_id, self.chase.account_id))
+        self.assertEqual(self.workflow.list_statement_gaps(), (), "Der jüngste Auszug passt wieder")
 
 
 if __name__ == "__main__":
