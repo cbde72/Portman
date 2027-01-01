@@ -888,6 +888,7 @@ class StatementGap:
     difference: str
     last_match: date | None = None
     undercounted_start: bool = False  # V10-500: erste Buchungen fehlen im Saldo, Startsaldo ist berichtigbar
+    stale_closing: bool = False      # V10-504: Restsaldo einer Kontoauflösung passt nach einem späteren Import nicht mehr
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,6 +900,7 @@ class OpeningCorrectionAccount:
     new_opening: date | None
     balance_before: str | None
     balance_after: str | None
+    unbalanced: bool = False         # aufgelöstes Konto stand auf 0 und stünde danach nicht mehr auf 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -910,6 +912,8 @@ class OpeningCorrectionEntry:
     currency: str
     text: str | None
     selected: bool
+    new_amount: str | None = None    # Kontoauflösung: berichtigter Betrag, sonst entfällt die Umbuchung
+    credit_kept: bool = False        # Gutschrift ist belegt und bleibt; nur die Abbuchung am aufgelösten Konto entfällt
 
 
 @dataclass(frozen=True, slots=True)
@@ -4174,6 +4178,8 @@ class ApplicationService(OnlineBankingService, Protocol):
     # Überblick (application/everyday.py)
     def get_everyday_settings(self): ...
     def save_everyday_settings(self, value): ...
+    def get_wealth_table(self, today: date): ...
+    def save_wealth_entries(self, changes: dict, *, replace: bool = False) -> None: ...
     def get_hints(self, as_of: date): ...
     def list_statement_gaps(self) -> tuple[StatementGap, ...]: ...
     def get_import_statement_gaps(self, import_id: str) -> tuple[StatementGap, ...]: ...

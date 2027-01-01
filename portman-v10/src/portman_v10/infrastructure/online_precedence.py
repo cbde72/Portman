@@ -96,12 +96,22 @@ def returning_target(connection,item):
     return found[0] if len(found)==1 else None
 
 
+def orphaned_purchase(connection,event_id):
+    """V10-504: Kauf, der nach der Rücknahme aller seiner Belege stehen geblieben ist, weil er von Hand eingeordnet war."""
+    return connection.execute(
+        "SELECT 1 FROM events e WHERE e.event_id=? AND e.kind='BUY' AND EXISTS (SELECT 1 FROM import_contributions c "
+        "JOIN imports i ON i.import_id=c.import_id AND i.status='rolled_back' WHERE c.event_id=e.event_id AND c.field_name='event' AND c.action='create') "
+        "AND NOT EXISTS (SELECT 1 FROM import_contributions o JOIN imports r ON r.import_id=o.import_id "
+        "WHERE o.event_id=e.event_id AND r.status='committed')",(event_id,)).fetchone() is not None
+
+
 def adopt_purchase(connection,event_id,import_id,document_id,now):
     """V10-496: Der neue Abruf trägt auch die Stücke eines Kaufs, dessen früherer Abruf zurückgenommen wurde; sonst griffen
     weder Storno noch Rücknahme."""
     shares=connection.execute("SELECT p.position_id,p.account_id,p.instrument_id,p.quantity_decimal,p.effective_date FROM positions p "
         "WHERE p.event_id=? AND p.instrument_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM import_contributions c "
-        "WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id)",(event_id,)).fetchall()
+        "LEFT JOIN imports i ON i.import_id=c.import_id WHERE c.event_id=p.event_id AND c.field_name='position:'||p.position_id "
+        "AND (i.status IS NULL OR i.status<>'rolled_back'))",(event_id,)).fetchall()
     if not shares:
         return
     fields=[(f"position:{row['position_id']}",'create',None,json.dumps({'account_id':row['account_id'],'currency':None,'amount':None,

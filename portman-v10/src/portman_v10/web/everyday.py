@@ -13,6 +13,7 @@ from portman_v10.application.everyday import SavingsGoal, month_change
 from portman_v10.domain.rational import RationalAmount
 from portman_v10.web import neu as neu_view
 from portman_v10.web.statement_gaps import gap_view
+from portman_v10.web.wealth_table import register_wealth_table, table_view
 
 VIEWS = (("hinweise", "Hinweise"), ("monat", "Monat"), ("ziel", "Sparziel"))
 MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
@@ -139,6 +140,10 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
         result = {"form": {"target": text(goal.target), "monthly": text(goal.monthly), "rate": text(goal.rate), "inflation": text(goal.inflation),
                            "basis": goal.basis, "until": goal.until.isoformat() if goal.until else ""} if goal else
                   {"target": "", "monthly": "", "rate": "5", "inflation": "2", "basis": "wealth", "until": ""}, "projection": None}
+        try:
+            result["table"], result["table_error"] = table_view(workflow.get_wealth_table(today), today), None
+        except ApplicationError as failure:
+            result["table"], result["table_error"] = None, failure.message
         if goal is None:
             return result
         found = workflow.get_savings_projection(goal, today)
@@ -152,6 +157,8 @@ def register_everyday(app, workflow, *, all_pages, euro, number, class_labels, c
             "scenarios": [{"rate": text(item.rate), "reached": f"{item.reached:%m/%Y}" if item.reached else "nicht in 60 Jahren"} for item in found.scenarios],
             "chart": {**chart, "hits": [{**hit, "value": cell(hit["value"]), "invested": cell(hit["invested"])} for hit in chart["hits"]]}}
         return result
+
+    register_wealth_table(app, workflow, euros=euros)
 
     def overview(view: str | None) -> dict:
         view = view if view in dict(VIEWS) else "hinweise"

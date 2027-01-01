@@ -371,6 +371,18 @@ class OnlinePurchaseTests(unittest.TestCase):
         self.assertEqual((self._purchases(), self._lots()), ([], []))
         self.assertEqual(self.workflow.check_integrity().findings, ())
 
+    def test_statement_confirms_a_purchase_left_without_evidence(self, _link):
+        """V10-504: Auch der Kontoauszug darf einen solchen Kauf wieder belegen."""
+        self._orphaned_purchase()
+        job, preview, _review = self._import("auszug.pdf", STATEMENT_WITH_QUANTITY)
+        item = next(item for item in preview.items if item.conflicts)
+        target = next(conflict.related_event_id for conflict in item.conflicts if conflict.related_event_id)
+        preview = self.workflow.resolve_import_item(job.import_id, ConflictDecision(
+            item.candidate_id, "link", target_id=target, candidate_revision=item.revision), preview.revision)
+        self.workflow.commit_import(CommitImport(job.import_id, preview.revision, "auszug"))
+        self.assertEqual((len(self._purchases()), len(self._lots())), (1, 1))
+        self.assertEqual(self.workflow.check_integrity().findings, ())
+
     def test_repeated_rollback_leaves_no_stale_evidence(self, _link):
         """V10-496: Die Herkunftsmarke eines zurückgenommenen Abrufs hält keinen Beleglink am Leben."""
         event_id = self._orphaned_purchase()

@@ -1,0 +1,38 @@
+{# V10-502: Monatstabelle beim Sparziel; table = table_view(...) #}
+{% macro cell(value, mark=none) %}<td class="num{% if value.tone %} {{ value.tone }}{% endif %}">{{ value.text }}{% if mark %}<sup title="{{ mark }}">*</sup>{% endif %}</td>{% endmacro %}
+<section id="ev-monate">
+  <h2 class="section-title">Vermögen je Monat</h2>
+  {% if not table.entered %}<p class="note">Noch keine eigenen Monatswerte eingetragen. Unten kannst du deine Tabelle einfügen; bis dahin stehen hier nur Werte aus Portman.</p>{% endif %}
+  <div class="card fee-table-wrap wealth-months" tabindex="0" role="region" aria-label="Vermögen je Monat"><table class="fee-table" id="ev-monatstabelle" data-no-sort>
+    <thead>
+      <tr><th scope="col" rowspan="2">Monat</th><th scope="col" rowspan="2" class="num">Haus</th><th scope="colgroup" colspan="2" class="num" title="Gesamtvermögen einschließlich Altersvorsorge und Darlehen">Gesamt</th>
+        <th scope="colgroup" colspan="3" class="num">Festgeld (Cash)</th><th scope="colgroup" colspan="3" class="num">Wertpapiere</th><th scope="colgroup" colspan="3" class="num">Festgeld + Wertpapiere</th></tr>
+      <tr><th scope="col" class="num">Vermögen</th><th scope="col" class="num" title="Januar gegenüber Januar des Vorjahrs; jüngster Monat gegenüber Januar des Jahres">im Jahr</th>{% for _ in range(3) %}<th scope="col" class="num">Stand</th><th scope="col" class="num">± €</th><th scope="col" class="num">± %</th>{% endfor %}</tr>
+    </thead>
+    <tbody>
+      <tr class="wealth-sum"><th scope="row">Veränderung gesamt</th><td></td><td></td><td></td>{% for gain in table.gains %}<td></td>{{ cell(gain) }}<td></td>{% endfor %}</tr>
+      <tr class="wealth-sum"><th scope="row">Mittelwert je Monat</th><td></td><td></td><td></td>{% for mean in table.means %}<td></td>{{ cell(mean.amount) }}{{ cell(mean.ratio) }}{% endfor %}</tr>
+      {% for row in table.rows %}<tr{% if row.january %} class="wealth-january"{% endif %}><th scope="row">{{ row.label }}{% if row.computed %}<span class="sub">{{ "bis heute, " if row.running }}aus Portman</span>{% endif %}</th>
+        {{ cell(row.house) }}{{ cell(row.total, "Letztes eingetragenes Gesamtvermögen, fortgeführt mit der Veränderung in Portman" if row.carried and row.total.text != "–") }}{{ cell(row.growth) if row.growth else "<td></td>"|safe }}
+        {% for value, change in row.parts %}{{ cell(value, "Einzelne Konten oder Kurse fehlen" if row.partial) }}{{ cell(change.amount) }}{{ cell(change.ratio) }}{% endfor %}</tr>{% endfor %}
+    </tbody></table></div>
+  <p class="note">Eingetragene Monate zeigen deine Werte, alle Veränderungen rechnet Portman neu. Danach kommen Cashbestand und Depotwert automatisch aus Portman, und das Gesamtvermögen läuft mit deren Veränderung weiter. Beim Wechsel wird mit Portmans eigenem Vormonat verglichen, damit verschiedene Quellen keine falsche Veränderung ergeben.</p>
+  <details class="card"><summary>Monat eintragen oder ändern</summary>
+    <form method="post" action="{{ url_for('neu_wealth_table_save') }}" class="goal-form"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="aktion" value="monat">
+      <label>Monat<input class="input" type="month" name="month" required max="{{ table.month }}" value="{{ table.month }}"></label>
+      <label>Haus in €<input class="input" name="house" inputmode="decimal"></label>
+      <label>Übriges Vermögen in €, das Portman nicht kennt (abzüglich Darlehen)<input class="input" name="other" inputmode="decimal"></label>
+      <label>oder Gesamtvermögen in €<input class="input" name="total" inputmode="decimal"></label>
+      <label>Festgeld in € (leer: Cashbestand aus Portman)<input class="input" name="cash" inputmode="decimal"></label>
+      <label>Wertpapiere in € (leer: Depotwert aus Portman)<input class="input" name="securities" inputmode="decimal"></label>
+      <button class="btn btn-primary">Speichern</button></form>
+    <p class="note">Der Eintrag ersetzt den bisherigen dieses Monats; alle Felder leer entfernt ihn. Der Hauswert gilt danach auch für spätere Monate ohne eigene Angabe.</p></details>
+  <details class="card"{% if not table.entered %} open{% endif %}><summary>Tabelle aus Excel einfügen</summary>
+    <form method="post" action="{{ url_for('neu_wealth_table_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="aktion" value="einfuegen">
+      <label>Zeilen mit den Spalten Jahr, Monat, Haus, Gesamt, Prozent, Festgeld, ± €, ± %, Wertpapier, ± €, ± %, Summe<textarea class="input" name="tabelle" rows="8" required spellcheck="false"></textarea></label>
+      <button class="btn btn-primary">Übernehmen</button></form>
+    <p class="note">In Excel ab der Spalte mit dem Jahr markieren und kopieren. Schon eingetragene Monate werden dabei ersetzt.</p></details>
+  {% if table.entered %}<details class="card"><summary>Alle eingetragenen Monatswerte löschen</summary>
+    <form method="post" action="{{ url_for('neu_wealth_table_save') }}"><input type="hidden" name="_csrf_token" value="{{ csrf_token }}"><input type="hidden" name="aktion" value="leeren">
+      <p><label class="check"><input type="checkbox" name="bestaetigt" value="ja" required> Ja, alle eingetragenen Werte löschen</label></p><button class="btn">Löschen</button></form></details>{% endif %}
+</section>

@@ -130,7 +130,7 @@ def test_interest_without_deductions_has_no_tax_details():
 def test_unreadable_tax_deductions_are_reported_and_not_guessed():
     for block in (TAXED.replace("Solidaritätszuschlag", "Sonderabgabe"), TAXED.replace("0,15 € ", ""),
                   TAXED.replace("Steuerabzüge:\n", ""), TAXED.replace("Solidaritätszuschlag", "Kirchensteuer"),
-                  TAXED.replace("0,15 € Kapitalertragssteuer\n", "")):
+                  TAXED.replace("0,15 € Kapitalertragssteuer\n", ""), TAXED.replace("0,01 € Solidaritätszuschlag\n", "")):
         result = _taxed(block)
         assert _codes(result) == ["CHASE_TAX_UNRECOGNIZED"], block
         assert result.events[-1].cash_movements[0].amount == Decimal("0.45")

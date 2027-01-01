@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,11 @@ APPLE = [{"data": [{
 
 class OpenFigiInfrastructureTests(unittest.TestCase):
     def setUp(self):
+        # Der Tray-Start (test_background) setzt die Adresse des Kursservers für den ganzen Prozess.
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("PORTMAN_V10_DATASERVER_URL", None)
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

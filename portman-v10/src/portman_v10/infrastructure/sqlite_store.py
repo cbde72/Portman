@@ -1,5 +1,6 @@
 """Kleine SQLite-Migrations- und Persistenzbasis; kein vollständiger Importservice."""
 from bisect import bisect_left, bisect_right
+from itertools import groupby
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
@@ -2326,7 +2327,8 @@ class SQLiteStore:
                    or ((item.plugin_id or "").startswith("online.") and item.kind == "CASH_BOOKING")
                    or any(movement.direction in {"SECURITY_BUY", "DIVIDEND_CREDIT"} for movement in item.movements)
                    for item in preview.items):
-                from portman_v10.infrastructure.online_reinvestments import find_reinvestments, book_reinvestments
+                from portman_v10.infrastructure.online_reinvestments import find_reinvestments, book_reinvestments, renew_basis
+                renew_basis(connection, command.import_id)
                 reinvestments = find_reinvestments(self, connection, trigger_import=command.import_id)
                 reinvestment_touched = book_reinvestments(connection, reinvestments, revision, now)
                 if reinvestment_touched:
@@ -2435,6 +2437,8 @@ class SQLiteStore:
         (``redate``), weil Ausgleichsbuchungen daran hängen können.
         Manuelle Eröffnungen haben Vorrang; ohne passenden Report entfällt die automatische Eröffnung. Liefert die
         (Konto, Währung)-Paare, deren Eröffnung sich geändert hat."""
+        from portman_v10.infrastructure.opening_history import books_on_opening_day
+
         changed = set()
         for account_id, currency in sorted(keys):
             account = connection.execute("SELECT kind,currency FROM accounts WHERE account_id=?", (account_id,)).fetchone()
@@ -2449,10 +2453,7 @@ class SQLiteStore:
                     (account_id, currency)).fetchone()
                 if row is not None:
                     effective = following = (date.fromisoformat(row["opening_date"]) + timedelta(days=1)).isoformat()
-                    if connection.execute(
-                            "SELECT 1 FROM event_documents d JOIN positions p ON p.event_id=d.event_id WHERE d.document_id=? AND p.account_id=? "
-                            "AND p.currency=? AND p.effective_date=? AND p.instrument_id IS NULL AND NOT EXISTS(SELECT 1 FROM opening_entries o "
-                            "WHERE o.event_id=d.event_id) LIMIT 1", (row["document_id"], account_id, currency, row["opening_date"])).fetchone() \
+                    if books_on_opening_day(connection, account_id, currency, row) \
                             and (redate or connection.execute(
                                 "SELECT 1 FROM opening_entries o JOIN positions p ON p.position_id=o.position_id WHERE o.source_kind='report' "
                                 "AND p.account_id=? AND p.currency=? AND o.import_id=? AND o.document_id=? AND o.effective_date=?",
@@ -4677,6 +4678,19 @@ class SQLiteStore:
             if dependent_action:
                 dependencies.append(f"Position {position_id}: wird von späterer Kapitalmaßnahme {dependent_action[0]} verwendet")
 
+        # V10-504: Eine spätere Kapitalmaßnahme hat nur den Rest nach diesem Verkauf umgestellt. Ohne den Verkauf stünden seine
+        # Stücke zusätzlich zum neuen Bestand im Depot.
+        for position_id in sorted(remove_position_ids):
+            later = connection.execute(
+                "SELECT a.event_id,a.effective_date FROM positions p JOIN events e ON e.event_id=p.event_id AND e.kind='SELL' "
+                "JOIN positions a ON a.account_id=p.account_id AND a.instrument_id=p.instrument_id AND a.effective_date>=p.effective_date "
+                "AND a.quantity_decimal LIKE '-%' JOIN events k ON k.event_id=a.event_id AND k.kind LIKE 'capital_%' AND k.kind<>'capital_spin_off' "
+                "WHERE p.position_id=? AND p.quantity_decimal LIKE '-%' ORDER BY a.effective_date,a.event_id", (position_id,)).fetchall()
+            blocking = next((row for row in later if row["event_id"] not in removable_events), None)
+            if blocking:
+                dependencies.append(f"Position {position_id}: Nach diesem Verkauf wurde am {date.fromisoformat(blocking['effective_date']):%d.%m.%Y} "
+                                    f"die Kapitalmaßnahme {blocking['event_id']} gebucht; diese zuerst zurücknehmen")
+
         # Migration 0006 kann auf Datenstände treffen, deren ältere Imports noch keine
         # positionspezifischen Beiträge geschrieben haben. In dem Fall schützt eine
         # verbleibende Ereignis-/Belegquelle alle Positionen; eine manuelle Feldnotiz allein
@@ -4920,6 +4934,11 @@ class SQLiteStore:
                 keep_clauses, keep_params = [], []
                 if retained_creation_ids:
                     keep_clauses.append("(target_type='event' AND field_name='event' AND action='create' AND event_id IN (" + ",".join("?" for _ in retained_creation_ids) + "))")
+                    keep_params.extend(retained_creation_ids)
+                    # V10-504: Die Grundlage einer Wiederanlage gilt wieder, sobald ein neuer Abruf den Kauf belegt.
+                    keep_clauses.append("(field_name LIKE 'position:%' AND CASE WHEN json_valid(value_text) THEN "
+                                        "json_type(value_text,'$.reinvestment_basis') END IS 'object' AND event_id IN ("
+                                        + ",".join("?" for _ in retained_creation_ids) + "))")
                     keep_params.extend(retained_creation_ids)
                 if retained_instrument_origins:
                     keep_clauses.append("(target_type='instrument' AND action='create' AND instrument_id IN (" + ",".join("?" for _ in retained_instrument_origins) + "))")
@@ -8568,9 +8587,9 @@ class SQLiteStore:
         if event is None or (event["kind"] != item.kind
                              and not self._can_link_finanzreport_evidence(connection, item, event_id, event["kind"])):
             raise ApplicationError(ErrorCode.SOURCE_CONFLICT, "Ergänzungsbeleg passt nicht zum vorhandenen Vorgang")
-        from .online_precedence import adopt_purchase, guard_online_link, pair as online_pdf_pair, has_pdf, capture, promote, returning_target
+        from .online_precedence import adopt_purchase, guard_online_link, orphaned_purchase, pair as online_pdf_pair, has_pdf, capture, promote, returning_target
         guard_online_link(connection,item,event_id)
-        returning = event["kind"] == "BUY" and returning_target(connection, item) == event_id
+        returning = event["kind"] == "BUY" and (returning_target(connection, item) == event_id or orphaned_purchase(connection, event_id))
         if item.kind == "SELL":
             # V10-481: Die Gutschrift ist ein Verkauf, kein Storno; der bisher aufgehobene Kauf muss vor dem Tranchenverbrauch stehen.
             from portman_v10.infrastructure.online_purchases import book_online_purchases
@@ -8999,7 +9018,7 @@ class SQLiteStore:
     @staticmethod
     def _can_link_finanzreport_evidence(connection, item, event_id, stored_kind):
         """Erlaubt Zweitbelege nur bei exakt gleicher Kontobewegung und passender Belegherkunft."""
-        from .online_precedence import pair as online_pdf_pair, returning_target
+        from .online_precedence import orphaned_purchase, pair as online_pdf_pair, returning_target
         if online_pdf_pair(connection,item,event_id):
             return True
         if stored_kind == "BUY" and returning_target(connection, item) == event_id:
@@ -9043,7 +9062,8 @@ class SQLiteStore:
                 ).fetchone()
                 # P7: Der Vorgang stammt aus einer Zeile desselben Kontoauszugstyps und wurde erst durch Stückangabe
                 # (4.71) oder Abrechnung (4.60) zum Kauf/Verkauf; ein Wiederimport des Auszugs ist dann Zweitbeleg.
-                if source_exists is None and not SQLiteStore._has_statement_origin(connection, item, event_id):
+                if source_exists is None and not SQLiteStore._has_statement_origin(connection, item, event_id) \
+                        and not orphaned_purchase(connection, event_id):
                     return False
         elif transaction_candidate:
             # 4.60: Ziel ist auch die Buchung im Baader-Perioden-Kontoauszug (CASH_BOOKING, Herkunft unten geprüft).
@@ -9219,7 +9239,8 @@ class SQLiteStore:
 
         Kennzeichen: Der letzte vollständige Report vor dem Abgang nennt das Wertpapier nicht mehr, ein früherer nannte es
         und danach kam nichts hinzu. Der Bestand stimmt dann schon; der Abgang zählt nicht erneut. V10-497: Das Gegenstück eines
-        Umtauschs entfällt nur, wenn ein Report vor dem Buchungstag es mit Bestand nennt; sonst fehlte es im Depot."""
+        Umtauschs entfällt nur, wenn ein Report vor dem Buchungstag es mit Bestand nennt; sonst fehlte es im Depot.
+        V10-504: War es schon vorher im Depot, muss der Bestand im Report um die neuen Stücke gewachsen sein."""
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('depot_report_snapshots','depot_report_positions')")}
         if len(tables) < 2:
@@ -9230,10 +9251,15 @@ class SQLiteStore:
             return {}
         # V10-497: Eine mit 0 Stück genannte Position ist nicht mehr im Bestand.
         named: dict[str, list[str]] = {}
-        for instrument, day in connection.execute(
-                "SELECT DISTINCT p.instrument_id,s.as_of FROM depot_report_snapshots s JOIN depot_report_positions p ON p.report_id=s.report_id "
-                "WHERE s.depot_account_id=? AND p.instrument_id IS NOT NULL AND p.quantity_decimal<>'0' ORDER BY s.as_of", (account_id,)):
-            named.setdefault(instrument, []).append(day)
+        stated: dict[tuple[str, str], RationalAmount] = {}
+        for report, rows in groupby(connection.execute(
+                "SELECT p.instrument_id,s.as_of,p.quantity_decimal,s.report_id FROM depot_report_snapshots s JOIN depot_report_positions p "
+                "ON p.report_id=s.report_id WHERE s.depot_account_id=? AND p.instrument_id IS NOT NULL AND p.quantity_decimal<>'0' "
+                "ORDER BY s.as_of,s.report_id,p.instrument_id", (account_id,)), key=lambda row: (row[0], row[1], row[3])):
+            days = named.setdefault(report[0], [])
+            if not days or days[-1] != report[1]:
+                days.append(report[1])
+            stated[report[:2]] = sum((RationalAmount.from_decimal(row[2]) for row in rows if row[2] is not None), RationalAmount(0))
         movements: dict[str, list] = {}
         for row in connection.execute(
                 "SELECT p.instrument_id,p.effective_date,p.quantity_decimal,p.event_id,e.kind FROM positions p JOIN events e ON e.event_id=p.event_id "
@@ -9243,7 +9269,16 @@ class SQLiteStore:
         for instrument, rows in movements.items():
             for row in rows:
                 if not row["quantity_decimal"].startswith("-"):
-                    received.setdefault(row["event_id"], []).append((instrument, row["effective_date"]))
+                    received.setdefault(row["event_id"], []).append((instrument, row["effective_date"], row["quantity_decimal"]))
+
+        def grown(event_id, other, before, day, quantity) -> bool:
+            """Enthält der Report vom ``day`` die Stücke des Vorgangs, gemessen am Report ``before`` und den übrigen Bewegungen?"""
+            expected = stated.get((other, before), RationalAmount(0))
+            for row in movements.get(other, ()):
+                if row["event_id"] != event_id and before < row["effective_date"] <= day:
+                    expected = expected + RationalAmount.from_decimal(row["quantity_decimal"])
+            # Reports runden Stückzahlen: näher am Zuwachs als am unveränderten Bestand genügt.
+            return not (stated[other, day] - expected) * RationalAmount(2) < RationalAmount.from_decimal(quantity)
         result: dict[tuple[str, str], str] = {}
         for instrument, days in named.items():
             for row in movements.get(instrument, ()):
@@ -9261,8 +9296,9 @@ class SQLiteStore:
                        and ended < other["effective_date"] <= row["effective_date"] for other in movements[instrument]):
                     continue
                 result[row["event_id"], instrument] = ended
-                for other, booked in received.get(row["event_id"], ()):
-                    shown = next((day for day in named.get(other, ()) if ended <= day < booked), None)
+                for other, booked, quantity in received.get(row["event_id"], ()):
+                    shown = next((day for day in named.get(other, ()) if ended <= day < booked
+                                  and grown(row["event_id"], other, days[last - 1], day, quantity)), None)
                     if other != instrument and shown is not None:
                         result[row["event_id"], other] = shown
         return result
@@ -14946,7 +14982,15 @@ class SQLiteStore:
                     (value.source_account_id, value.source_instrument_id, reset_row["event_id"], reset_row["effective_date"],
                      value.effective_date.isoformat())).fetchone()[0]
                 expected_quantity = sum_decimal_text((reset_row["residual_quantity"], later_lots, "-" + later_sales))
-                if available != expected_quantity:
+                # V10-504: Zukauf am Tag der letzten Maßnahme, der nicht schon in sie eingeflossen ist.
+                same_day = connection.execute(
+                    "SELECT COALESCE(portman_sum_decimal(l.original_quantity_decimal),'0') FROM acquisition_lots l "
+                    "JOIN positions p ON p.position_id=l.origin_position_id WHERE l.account_id=? AND l.instrument_id=? "
+                    "AND p.event_id<>? AND p.effective_date=? AND NOT EXISTS (SELECT 1 FROM corporate_action_lot_sources s "
+                    "WHERE s.event_id=? AND s.source_position_id=p.position_id)",
+                    (value.source_account_id, value.source_instrument_id, reset_row["event_id"], reset_row["effective_date"],
+                     reset_row["event_id"])).fetchone()[0]
+                if available not in (expected_quantity, sum_decimal_text((expected_quantity, same_day))):
                     raise ApplicationError(ErrorCode.VALIDATION_ERROR, "Lotrest stimmt nicht mit Kapitalmaßnahme und späteren Verkäufen überein")
             if available != value.source_quantity.text:
                 # Prüfbefund 22. November 2026: Fusion/Umtausch über den bekannten Bestand am Stichtag (Bankreport bzw.

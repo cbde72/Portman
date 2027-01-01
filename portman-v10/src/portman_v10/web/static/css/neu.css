@@ -591,9 +591,11 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 .db-head sup { color: var(--text-3); }
 .db-profile-totals { display: block; margin: 16px 28px 0; padding: 16px; }
 .db-profile-caption, .db-profile-note { margin: 0; color: var(--text-2); font-size: var(--type-2); }
-.db-profile-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; width: 100%; margin: 0; }
-.db-profile-kpi { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--type-5); font-weight: 600; letter-spacing: -.02em; }
-#db-profile-wealth { font-size: var(--type-5); }
+.db-profile-kpis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; width: 100%; margin: 0; }
+.db-profile-kpi { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font-size: var(--type-5); font-weight: 600; letter-spacing: -.02em; }
+#db-profile-wealth { align-items: flex-end; margin-left: auto; text-align: right; }
+.db-profile-kpi .db-profile-change { display: block; color: var(--text-2); font-size: var(--type-2); letter-spacing: normal; }
+.db-profile-change .tone-positive { color: var(--pos); } .db-profile-change .tone-negative { color: var(--neg); }
 .db-profile-kpi dt { color: var(--text); font-size: inherit; }
 .db-profile-kpi dd { display: flex; justify-content: flex-end; gap: 4px 12px; margin: 0; font-weight: 400; font-variant-numeric: tabular-nums; text-align: right; }
 .db-profile-total { color: var(--accent); font-size: inherit; white-space: nowrap; }
@@ -631,7 +633,6 @@ th[aria-sort="descending"] .sort-header::after { content: "\00a0▼"; opacity: .
 @media (max-width: 680px) {
   .db-profile-totals { margin-inline: 12px; }
   .db-head { margin-inline: 12px; padding-inline: 16px; }
-  .db-profile-kpis { grid-template-columns: 1fr; }
 }
 
 /* Portfolioanalyse, Reiter Steuern (9. Dezember 2026) */
@@ -1348,6 +1349,14 @@ html:not(.js) .import-view .js-only { display: none; }
 /* Wertpapierseite (V10-402) */
 .sec-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
 .stored-prices .card + .card { margin-top: 14px; }
+/* Vermögen je Monat (V10-502) */
+.wealth-months { max-height: 75vh; overflow: auto; } .wealth-months table { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wealth-months thead { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+.wealth-months .fee-table th, .wealth-months .fee-table td { padding-inline: 9px; }
+.wealth-months .fee-table tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface); color: var(--text); text-align: left; text-transform: none; letter-spacing: normal; font-size: inherit; font-weight: 500; }
+.wealth-months .sub { display: block; color: var(--text-3); font-size: var(--type-1); font-weight: 400; }
+.wealth-sum > * { font-weight: 600; } .wealth-january > * { border-bottom-width: 2px; }
+#ev-monate > details { margin-top: 12px; } #ev-monate textarea { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 10px; font-family: ui-monospace, monospace; white-space: pre; }
 .sec-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .sec-title h1, .sec-title p { margin: 0; }
 .sec-actions, .sec-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }

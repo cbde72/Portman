@@ -1,5 +1,10 @@
 # Parserauftrag – Bearbeitungsstand
 
+## 0.72.1 (1. Januar 2027) – Chase: unvollständige Steuerabzüge melden
+
+- Chase druckt Kapitalertragsteuer und Solidaritätszuschlag immer, auch mit 0,00 €. Fehlt eine der beiden Zeilen, meldet der
+  Parser `CHASE_TAX_UNRECOGNIZED`; vorher galt ein Auszug ohne Solidaritätszuschlag als vollständig gelesen.
+
 ## 0.72.0 (1. Januar 2027) – Chase: Steuerabzüge der Zinsgutschrift
 
 - Chase schreibt Zinsen netto gut und druckt die Abzüge nur als Folgezeilen der Buchung. Sie werden jetzt als Steuerbestandteile

@@ -7224,7 +7224,7 @@ def create_app(
         profile_totals = None
         try:
             totals = workflow.get_wealth_by_institution(as_of)
-            from portman_v10.application.institution_totals import profile_allocation
+            from portman_v10.application.institution_totals import previous_month_end, profile_allocation, profile_change
             allocation = profile_allocation(totals)
 
             def total_views(values):
@@ -7245,12 +7245,20 @@ def create_app(
                                      "incomplete": eur is not None and eur.unavailable_count > 0,
                                      "other_currency": any(total.currency != "EUR" for total in cash_values)})
             profile_totals = {"wealth": total_views(totals.wealth), "cash": total_views(totals.cash),
-                              "cash_by_bank": cash_by_bank,
+                              "cash_by_bank": cash_by_bank, "changes": {},
                               "allocation": {"cash": neu_view.percent_view(allocation.cash_ratio),
                                              "securities": neu_view.percent_view(allocation.securities_ratio),
                                              "incomplete": allocation.incomplete,
                                              "other_currency": allocation.other_currency}}
             data_revision = totals.data_revision
+            if since := previous_month_end(as_of):
+                earlier = workflow.get_wealth_by_institution(since)
+                for key in ("cash", "wealth"):
+                    if change := profile_change(since, getattr(earlier, key), getattr(totals, key)):
+                        profile_totals["changes"][key] = {
+                            "since": f"{since:%d.%m.%Y}", "amount": plain_euro(change.amount, True), "ratio": neu_view.percent_view(change.ratio),
+                            "complete": change.complete, "tone": "" if change.amount == ZERO_RATIONAL else
+                            "tone-positive" if ZERO_RATIONAL < change.amount else "tone-negative"}
         except ApplicationError as failure:
             error = error or failure.message
         try:

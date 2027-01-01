@@ -16,8 +16,14 @@ from portman_v10.domain.values import compare_decimal_text, sum_decimal_text
 def _compare(store, connection, account_id: str, currency: str, day: date, stated: str) -> tuple[bool | None, str | None]:
     """(Saldo passt, gebuchter Stand); (None, None) ohne vollständigen gebuchten Stand.
 
-    Manche Banken datieren den alten Saldo auf den Tag der ersten Buchung; dann gilt der Stand vor diesem Tag."""
+    Manche Banken datieren den alten Saldo auf den Tag der ersten Buchung; dann gilt der Stand vor diesem Tag. Beginnt das
+    Konto erst an diesem Tag, ist das sein Startsaldo."""
     values = [store._indexed_cash_balance(connection, account_id, currency, value) for value in (day, day - timedelta(days=1))]
+    if values[1] is None:
+        opening = connection.execute(
+            "SELECT p.amount_decimal FROM opening_entries o JOIN positions p ON p.position_id=o.position_id "
+            "WHERE p.account_id=? AND p.currency=? AND o.effective_date=?", (account_id, currency, day.isoformat())).fetchone()
+        values[1] = opening[0] if opening else None
     known = [value for value in values if value is not None]
     if not known:
         return None, None
@@ -46,7 +52,7 @@ def list_statement_gaps(store) -> tuple[StatementGap, ...]:
 
 def read_statement_gaps(store, connection) -> tuple[StatementGap, ...]:
     """Saldenlücken auf einer vorhandenen Verbindung, auch innerhalb einer laufenden Korrektur."""
-    from portman_v10.infrastructure.opening_history import has_undercounted_start
+    from portman_v10.infrastructure.opening_history import has_undercounted_start, stale_closings
 
     found = []
     statements: dict[tuple[str, str], dict[date, list[str]]] = {}
@@ -66,6 +72,9 @@ def read_statement_gaps(store, connection) -> tuple[StatementGap, ...]:
         if first is not None:
             found.append(replace(_gap(account_id, currency, *first, last_match),
                                  undercounted_start=has_undercounted_start(connection, account_id, currency)))
+    for item in stale_closings(store, connection):
+        found.append(replace(_gap(item["account_id"], item["currency"], date.fromisoformat(item["booking_date"]), "0", item["rest"]),
+                             stale_closing=True))
     return tuple(found)
 
 
@@ -75,16 +84,20 @@ def preview_statement_gaps(store, preview) -> tuple[StatementGap, ...]:
                 if section.account_id and section.currency and section.opening_date and section.opening_balance]
     if not sections:
         return ()
-    closings = {(section.account_id, section.currency, section.closing_balance.text): section.closing_date
-                for document in preview.documents for section in document.account_sections
-                if section.account_id and section.closing_balance and section.closing_date}
+    closings: dict[tuple, list] = {}
+    for document in preview.documents:
+        for section in document.account_sections:
+            if section.account_id and section.closing_balance and section.closing_date:
+                closings.setdefault((section.account_id, section.currency), []).append(section)
     found = {}
     with store._review_reader() as connection:
         _require_current_index(connection)
         for section in sections:
             stated, day = section.opening_balance.text, section.opening_date
-            if any(key[:2] == (section.account_id, section.currency) and compare_decimal_text(key[2], stated) == 0
-                   and day - timedelta(days=1) <= closing <= day for key, closing in closings.items()):
+            # Maßgeblich ist der jüngste Abschluss davor, auch mit Abstand: Manche Auszüge nennen als Beginn erst die erste Buchung.
+            earlier = [item for item in closings.get((section.account_id, section.currency), ()) if item is not section and item.closing_date <= day]
+            latest = max((item.closing_date for item in earlier), default=None)
+            if any(item.closing_date == latest and compare_decimal_text(item.closing_balance.text, stated) == 0 for item in earlier):
                 continue
             matches, booked = _compare(store, connection, section.account_id, section.currency, day, stated)
             if matches is False:

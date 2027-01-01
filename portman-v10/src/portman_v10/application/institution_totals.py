@@ -185,6 +185,30 @@ def profile_history_dates(first: date | None, as_of: date, date_from: date | Non
     return tuple(days)
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileChange:
+    """Veränderung der EUR-Summe gegenüber dem Ende des Vormonats (V10-503)."""
+    since: date
+    amount: RationalAmount
+    ratio: RationalAmount | None    # ohne positiven Ausgangswert kein Prozentwert
+    complete: bool
+
+
+def previous_month_end(as_of: date) -> date | None:
+    first = as_of.replace(day=1)
+    return first - timedelta(days=1) if first > date.min else None
+
+
+def profile_change(since: date, before: tuple[CurrencyTotal, ...], after: tuple[CurrencyTotal, ...]) -> ProfileChange | None:
+    """None, wenn an einem der Tage keine EUR-Summe bekannt ist."""
+    first, last = (next((total for total in totals if total.currency == "EUR" and total.amount is not None), None) for totals in (before, after))
+    if first is None or last is None:
+        return None
+    start, end = RationalAmount.from_decimal(first.amount.text), RationalAmount.from_decimal(last.amount.text)
+    return ProfileChange(since, end - start, (end - start) / start if RationalAmount(0) < start else None,
+                         not first.unavailable_count and not last.unavailable_count)
+
+
 def profile_value_point(day: date, totals: tuple[CurrencyTotal, ...]) -> ProfileValuePoint:
     """Dieselbe EUR-Teilsumme wie die Kennzahl im Dashboard; andere Währungen nicht addieren."""
     eur = next((total for total in totals if total.currency == "EUR"), None)
