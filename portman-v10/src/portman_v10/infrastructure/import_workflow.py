@@ -3896,12 +3896,22 @@ class ImportWorkflow(OnlineServiceMixin):
                         manual = tuple(row for row in rows if row["kind"] == "CASH_BOOKING"
                                        and self._duplicate_metadata_diff(item, None, row["counterparty"], row["purpose"])
                                        and is_manual_booking(connection, row["event_id"]))
-                        confirmed = {row["event_id"] for row in rows if row["kind"] == "CASH_BOOKING" and any(
-                            not self._duplicate_metadata_diff(item, None, counterparty, purpose)
-                            for counterparty, purpose in receipt_texts(connection, row["event_id"]))}
-                        cut_day = opening == movement.date or follows_printed_opening(connection, item, [row["event_id"] for row in rows])
+                        receipts = {row["event_id"]: receipt_texts(connection, row["event_id"]) for row in rows if row["kind"] == "CASH_BOOKING"}
+                        confirmed = {event_id for event_id, texts in receipts.items() if any(
+                            not self._duplicate_metadata_diff(item, None, counterparty, purpose) for counterparty, purpose in texts)}
+                        # V10-506: Ein Beleg ohne Text bestätigt eine Zeile mit Text nicht; dann entscheidet der Nutzer.
+                        textless = bool(item.counterparty or item.purpose) and any(
+                            row["event_id"] in confirmed and self._duplicate_metadata_diff(item, None, row["counterparty"], row["purpose"]) and not any(
+                                any(text) and not self._duplicate_metadata_diff(item, None, *text) for text in receipts[row["event_id"]])
+                            for row in rows)
+                        cut_day = (opening == movement.date or textless
+                                   or follows_printed_opening(connection, item, [row["event_id"] for row in rows]))
+                        known = bool(rows) and ignored_before(connection, item, [row["event_id"] for row in rows])
                     finally:
                         connection.close()
+                    if known:
+                        result.append(skip_ignored(item))
+                        continue
                     if rows:
                         comparable = tuple(row for row in rows if row["kind"] != "CASH_BOOKING" or row["event_id"] in confirmed
                                            or not self._duplicate_metadata_diff(item, row["bank_reference"], row["counterparty"], row["purpose"]))

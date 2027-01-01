@@ -256,6 +256,69 @@ class StockReturnFindingsTest(unittest.TestCase):
         self._prices(self.b, (date(2025, 3, 31), "44"), (date(2025, 4, 30), "44"))
         self.assertEqual([status for status, _ratio in self._months(date(2025, 4, 30))], ["complete", "unknown", "unknown", "complete"])
 
+    # V10-506
+    def _partial(self, left="10"):
+        self._empty_report()
+        self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
+        self._report(date(2025, 1, 31), (self.a, "40", "20"))
+        self._report(date(2025, 2, 28), *([(self.a, left, "20")] if left else [(self.b, "0", "20")]))
+        self._prices(self.a, (date(2025, 3, 31), "20"), (date(2025, 4, 30), "20"))
+
+    def test_partial_sale_shown_earlier_counts_once(self):
+        self._partial()
+        self._trade("s", "SELL", date(2025, 3, 3), "600", "-30")
+        self.assertEqual(self._index(self.a, date(2025, 3, 31)), ("10", "complete"))
+        self.assertEqual(self._months(date(2025, 3, 31))[1:], [("complete", R(0))] * 2)
+        self.assertEqual(self._bridge(date(2025, 1, 31), date(2025, 3, 31))[0]["neutral_transfers"], R(-600))
+
+    def test_two_partial_sales_shown_together_count_once(self):
+        self._partial()
+        self._trade("s1", "SELL", date(2025, 3, 3), "200", "-10")
+        self._trade("s2", "SELL", date(2025, 3, 4), "400", "-20")
+        self.assertEqual(self._index(self.a, date(2025, 3, 31)), ("10", "complete"))
+
+    def test_equal_sale_after_a_missing_one_counts_when_the_next_report_shows_it(self):
+        self._partial("35")
+        self._trade("s", "SELL", date(2025, 3, 3), "100", "-5")
+        self.assertEqual(self._index(self.a, date(2025, 3, 3)), ("35", "complete"), "ohne weiteren Report: der Report nennt ihn schon")
+        self._months(date(2025, 4, 30))
+        self._report(date(2025, 3, 31), (self.a, "30", "20"), feed=True)
+        self.assertEqual(self._index(self.a, date(2025, 3, 3)), ("30", "complete"), "der nächste Report zeigt einen zweiten Verkauf")
+        kept = self._months(date(2025, 4, 30))
+        bridge_module._MONTH_CACHE.clear()
+        self.assertEqual(kept, self._months(date(2025, 4, 30)))
+
+    def test_sale_long_after_a_gap_counts_for_itself(self):
+        self._partial("35")
+        self._trade("s", "SELL", date(2025, 4, 3), "100", "-5")
+        self.assertEqual(self._index(self.a, date(2025, 4, 30)), ("30", "complete"))
+
+    def test_purchase_between_the_report_and_the_booked_sale_stays(self):
+        self._partial("")
+        self._trade("n", "BUY", date(2025, 3, 2), "-200", "10")
+        self._trade("s", "SELL", date(2025, 3, 4), "800", "-40")
+        self.assertEqual(self._index(self.a, date(2025, 3, 31)), ("10", "complete"))
+        self.assertEqual(self._months(date(2025, 3, 31))[1:], [("complete", R(0))] * 2)
+
+    def test_later_exchange_rate_renews_the_month_of_the_early_report(self):
+        usd = self.store.save_account(AccountInput("USD", "cash", "settlement", "Testbank", "USD"), None).account_id
+        self._partial("")
+        rate = lambda day, value: self.store.save_exchange_rate(
+            ExchangeRateInput("EUR", "USD", day, ExactValue(value), "ezb", "2026-01-01T00:00:00+00:00"))
+        rate(date(2025, 2, 25), "1.25")
+        day = date(2025, 3, 20)
+        self.store.save_event(PersistedEventInput(
+            EventInput("s", "SELL", day),
+            (PositionInput("s-c", usd, day, "USD", ExactValue("1000")),
+             PositionInput("s-q", self.depot, day, instrument_id=self.a, quantity=ExactValue("-40"))),
+            (ComponentInput("s-t", "tax", ExactValue("0"), "USD", None),)))
+        before = self._months(date(2025, 3, 31))
+        rate(day, "1")
+        kept = self._months(date(2025, 3, 31))
+        bridge_module._MONTH_CACHE.clear()
+        self.assertEqual(kept, self._months(date(2025, 3, 31)))
+        self.assertNotEqual(kept[1], before[1])
+
     def test_early_report_imported_later_renews_the_months(self):
         self._empty_report()
         self._trade("k", "BUY", date(2025, 1, 10), "-800", "40")
